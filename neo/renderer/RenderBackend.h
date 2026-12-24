@@ -1028,8 +1028,9 @@ private:
 	bool				EnsureDepthInstanceBuffer();
 	void				ReleaseDepthInstanceBuffers();
 	void				UploadDepthInstances( uint32_t baseInstance, const depthInstance_t* data, uint32_t count );
-	void				RB_SetWindSwayParms( const viewEntity_t* space, const idMaterial* material );
-	static void			RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewEntity_t* space, idVec4& outDirPhase );
+	static float		RB_ComputeWindWorldBaseZ( const drawSurf_t* surf );
+	void				RB_SetWindSwayParms( const viewEntity_t* space, const idMaterial* material, float worldBaseZ = 0.0f );
+	static void			RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewEntity_t* space, idVec4& outDirPhase, float worldBaseZ = 0.0f );
 	static void			RB_ComputeWindAmpsTime( const viewDef_t* vd, const idMaterial* material, idVec4& outAmpsTime );
 	// ---- END WP-RR9 ----
 	int								prevBindingLayoutType;

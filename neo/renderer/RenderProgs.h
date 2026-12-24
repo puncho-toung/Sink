@@ -341,7 +341,7 @@ const idList<bindingLayoutType_t, TAG_RENDER> rpNominalSet3LayoutTypes = { BINDI
 const idList<renderParm_t, TAG_RENDER> rpNominalSet4 = { RENDERPARM_LOCALVIEWORIGIN, RENDERPARM_VERTEXCOLOR_MODULATE, RENDERPARM_VERTEXCOLOR_ADD, RENDERPARM_COLOR, RENDERPARM_MVPMATRIX_X, RENDERPARM_MVPMATRIX_Y, RENDERPARM_MVPMATRIX_Z, RENDERPARM_MVPMATRIX_W, RENDERPARM_PROJMATRIX_W, RENDERPARM_TEXTUREMATRIX_S, RENDERPARM_TEXTUREMATRIX_T, RENDERPARM_TEXGEN_0_S, RENDERPARM_TEXGEN_0_T, RENDERPARM_TEXGEN_0_ENABLED, RENDERPARM_ALPHA_TEST, RENDERPARM_PSX_DISTORTIONS, RENDERPARM_JOINT_OFFSET };
 
 // ---- TRACK T ( WP-T1 ) & WP-E1 ( Wave 2C ) & WP-RR9 & WP-RR10 ----
-const idList<bindingLayoutType_t, TAG_RENDER> rpNominalSet4LayoutTypes = { BINDING_LAYOUT_TEXTURE, BINDING_LAYOUT_TEXTURE_SKINNED, BINDING_LAYOUT_TEXTURE_FOG, BINDING_LAYOUT_TEXTURE_SKINNED_FOG, BINDING_LAYOUT_TEXTURE_SOFT, BINDING_LAYOUT_TEXTURE_SOFT_FOG, BINDING_LAYOUT_TEXTURE_EMISSIVE, BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG, BINDING_LAYOUT_TEXTURE_WINDSWAY, BINDING_LAYOUT_TEXTURE_WOUND, BINDING_LAYOUT_TEXTURE_WOUND_SKINNED };
+const idList<bindingLayoutType_t, TAG_RENDER> rpNominalSet4LayoutTypes = { BINDING_LAYOUT_TEXTURE, BINDING_LAYOUT_TEXTURE_SKINNED, BINDING_LAYOUT_TEXTURE_FOG, BINDING_LAYOUT_TEXTURE_SKINNED_FOG, BINDING_LAYOUT_TEXTURE_SOFT, BINDING_LAYOUT_TEXTURE_SOFT_FOG, BINDING_LAYOUT_TEXTURE_EMISSIVE, BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG, BINDING_LAYOUT_TEXTURE_WINDSWAY, BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG, BINDING_LAYOUT_TEXTURE_WOUND, BINDING_LAYOUT_TEXTURE_WOUND_SKINNED, BINDING_LAYOUT_TEXTURE_WOUND_FOG, BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG };
 // ---- END TRACK T & WP-E1 & WP-RR9 & WP-RR10 ----
 
 // SRS - Try to limit rpNominalSets to 15 idVec4 entries (15*16 = 240 bytes) to fit within D3D12 root constant limit, otherwise 16 entries is the max for non-Apple Vulkan
@@ -986,6 +986,22 @@ enum
 	BUILTIN_SMALL_GEOMETRY_BUFFER_SKINNED_SPLAT,
 	BUILTIN_SMALL_GEOMETRY_BUFFER_WINDSWAY_SPLAT,
 	// ---- END WP-RR11 ----
+	// ---- A-P2-14/15/16: wounded emissive/fog/glow & wind-sway fog/glow texture_color builtins ----
+	BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_FOG,
+	BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_FOG,
+	BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE,
+	BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_FOG,
+	BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_FOG,
+	// Contiguous glow twin range for IsGlowProgram():
+	BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_GLOW,
+	BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_GLOW,
+	BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_FOG_GLOW,
+	BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_FOG_GLOW,
+	BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_GLOW,
+	BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_FOG_GLOW,
+	BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_GLOW,
+	BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_FOG_GLOW,
+	// ---- END A-P2-14/15/16 ----
 	MAX_BUILTINS
 };
 
@@ -1391,6 +1407,11 @@ public:
 		BindShader_Builtin( BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY );
 	}
 
+	void	BindShader_TextureVertexColorWindSwayFog()
+	{
+		BindShader_Builtin( BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_FOG );
+	}
+
 	void	BindShader_TextureVertexColorA2CWindSway()
 	{
 		BindShader_Builtin( BUILTIN_TEXTURE_VERTEXCOLOR_A2C_WINDSWAY );
@@ -1781,16 +1802,24 @@ public:
 				return BINDING_LAYOUT_FORWARD;
 			case BINDING_LAYOUT_GLASS_PBR_SKINNED:
 				return BINDING_LAYOUT_FORWARD_SKINNED;
-			// ---- WP-RR9: depth instanced layouts share their non-instanced Set 0 volatile rings ----
+			// ---- WP-RR9: depth instanced & wind-sway fog layouts share their base volatile rings ----
 			case BINDING_LAYOUT_DEPTH_INSTANCED:
 				return BINDING_LAYOUT_CONSTANT_BUFFER_ONLY;
 			case BINDING_LAYOUT_DEPTH_INSTANCED_WINDSWAY:
 				return BINDING_LAYOUT_DEPTH_WINDSWAY;
+			case BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG:
+				return BINDING_LAYOUT_TEXTURE_WINDSWAY;
 			// ---- END WP-RR9 ----
-			// ---- WP-RR10: opaque flowmap layouts share forward Set 9 ring (wound depth/texture keep own CB rings so Vulkan never aliases NULL PC rings) ----
+			// ---- WP-RR10: opaque flowmap layouts share forward Set 9 ring; wound fog/emissive share wound Set 4 rings ----
 			case BINDING_LAYOUT_GBUFFER_FLOW:
 			case BINDING_LAYOUT_FORWARD_FLOW:
 				return BINDING_LAYOUT_FORWARD;
+			case BINDING_LAYOUT_TEXTURE_WOUND_FOG:
+			case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE:
+			case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG:
+				return BINDING_LAYOUT_TEXTURE_WOUND;
+			case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG:
+				return BINDING_LAYOUT_TEXTURE_WOUND_SKINNED;
 			// ---- END WP-RR10 ----
 			default:
 				return layoutType;
@@ -1836,6 +1865,24 @@ public:
 			case BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG:
 				return BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG_GLOW;
 			// ---- END WP-E1 ----
+			// ---- A-P2-14/15/16: wounded & wind-sway glow twins ----
+			case BUILTIN_TEXTURE_VERTEXCOLOR_WOUND:
+				return BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_GLOW;
+			case BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED:
+				return BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_GLOW;
+			case BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_FOG:
+				return BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_FOG_GLOW;
+			case BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_FOG:
+				return BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_FOG_GLOW;
+			case BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE:
+				return BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_GLOW;
+			case BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_FOG:
+				return BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_FOG_GLOW;
+			case BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY:
+				return BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_GLOW;
+			case BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_FOG:
+				return BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_FOG_GLOW;
+			// ---- END A-P2-14/15/16 ----
 			default:
 				return -1;
 		}
@@ -1856,11 +1903,12 @@ public:
 	// a program that writes the glow mask as its second output ( PipelineCache: the second target takes its blend )
 	static bool	IsGlowProgram( int program )
 	{
-		// ---- TRACK T ( WP-T1 ) & WP-E1 ( Wave 2C ) ----
+		// ---- TRACK T ( WP-T1 ) & WP-E1 ( Wave 2C ) & A-P2-14/15/16 ----
 		return ( program >= BUILTIN_TEXTURE_VERTEXCOLOR_GLOW && program <= BUILTIN_BINK_GLOW )
 			   || ( program >= BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_GLOW && program <= BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG_GLOW )
-			   || ( program >= BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW && program <= BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG_GLOW );
-		// ---- END TRACK T & WP-E1 ----
+			   || ( program >= BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW && program <= BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG_GLOW )
+			   || ( program >= BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_GLOW && program <= BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_FOG_GLOW );
+		// ---- END TRACK T & WP-E1 & A-P2-14/15/16 ----
 	}
 	// ---- END WP-J21 ----
 
@@ -2005,16 +2053,24 @@ public:
 	{
 		BindShader_Builtin( skinned ? BUILTIN_DEPTH_WOUND_SKINNED : BUILTIN_DEPTH_WOUND );
 	}
-	void	BindShader_TextureVertexColorWound( bool skinned, bool alphaToCoverage )
+	void	BindShader_TextureVertexColorWound( bool skinned, bool alphaToCoverage, bool fog = false )
 	{
 		if( alphaToCoverage )
 		{
 			BindShader_Builtin( skinned ? BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_A2C : BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_A2C );
 		}
+		else if( fog )
+		{
+			BindShader_Builtin( skinned ? BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_FOG : BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_FOG );
+		}
 		else
 		{
 			BindShader_Builtin( skinned ? BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED : BUILTIN_TEXTURE_VERTEXCOLOR_WOUND );
 		}
+	}
+	void	BindShader_TextureVertexColorWoundEmissive( bool fog )
+	{
+		BindShader_Builtin( fog ? BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_FOG : BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE );
 	}
 	// ---- END WP-RR10 ----
 
@@ -2100,6 +2156,10 @@ public:
 	ID_INLINE int							GetBuiltinProgramIndex( int builtin ) const
 	{
 		return ( builtin >= 0 && builtin < MAX_BUILTINS ) ? builtinShaders[builtin] : -1;
+	}
+	ID_INLINE const char*					GetShaderName( int shaderIndex ) const
+	{
+		return ( shaderIndex >= 0 && shaderIndex < shaders.Num() ) ? shaders[shaderIndex].name.c_str() : "";
 	}
 
 	idUniformBuffer									renderParmUbo;
@@ -2221,8 +2281,7 @@ private:
 	idStaticList< idVec4, RENDERPARM_TOTAL >	uniforms;
 	bool										uniformsChanged[NUM_BINDING_LAYOUTS];
 	int											frameCommits[NUM_BINDING_LAYOUTS];			// F3: this frame's commits of each layout's buffer ( CommitConstantBuffer counts, CheckFrameCommits reads and clears; the backend's thread only )
-	int											prevFrameCommits[NUM_BINDING_LAYOUTS];		// WP-RR7 (R-11): frame N-1 commits per ring for Vulkan 3-frame emergency GC check
-	int											prevPrevFrameCommits[NUM_BINDING_LAYOUTS];	// P0-4: frame N-2 commits per ring (NUM_FRAME_DATA == 3 in-flight tracking)
+	int											prevFrameCommits[NUM_BINDING_LAYOUTS];		// WP-RR7 (R-11) / A-P2-02: frame N-1 commits per ring for Vulkan 2-frame in-flight GC check
 	bool										frameCommitsWarned[NUM_BINDING_LAYOUTS];	// F3: a layout is warned about once a run
 	bool										ringCapWarned[NUM_BINDING_LAYOUTS];			// P0-4: warn once if a single frame hits maxVersions - 16
 	bool										drawWrittenThisFrame[NUM_BINDING_LAYOUTS];	// WP-RR7 Stage 2: ensures every volatile ring is written at least once per commandList open()
@@ -2230,10 +2289,14 @@ private:
 	bool										viewUniformsChanged[VIEW_PARM_COUNT];		// WP-RR7 Stage 2: dirty flag per view CB (b3)
 	bool										viewWrittenThisFrame[VIEW_PARM_COUNT];		// WP-RR7 Stage 2: guarantees writeBuffer after every commandList->open()
 	int											viewFrameCommits[VIEW_PARM_COUNT];			// WP-RR7 Stage 2: commits per view CB ring this frame
-	int											prevViewFrameCommits[VIEW_PARM_COUNT];		// WP-RR7 Stage 2: frame N-1 view CB commits for Vulkan 3-frame check
-	int											prevPrevViewFrameCommits[VIEW_PARM_COUNT];	// P0-4: frame N-2 view CB commits (NUM_FRAME_DATA == 3 in-flight tracking)
+	int											prevViewFrameCommits[VIEW_PARM_COUNT];		// WP-RR7 Stage 2 / A-P2-02: frame N-1 view CB commits for Vulkan 2-frame check
 	bool										viewFrameCommitsWarned[VIEW_PARM_COUNT];	// WP-RR7 Stage 2: warn once per view CB ring
 	bool										viewRingCapWarned[VIEW_PARM_COUNT];			// P0-4: warn once if a single frame view CB hits maxVersions - 16
+	nvrhi::EventQueryHandle						prevFrameEventQuery;						// A-P2-02: polls whether frame N-1's Vulkan graphics submission completed before waitForIdle()
+	bool										prevFrameEventQuerySet;						// A-P2-02: true while prevFrameEventQuery tracks frame N-1
+	int											emergencyGcLastWarnFrame;					// A-P2-02: rate-limits blocking emergency Vulkan GC warnings
+	int											emergencyGcSuppressedWarns;					// A-P2-02: suppressed blocking drain warnings since last print
+	void										DrainVulkanParmRingIfNeeded( bool isViewRing, int ringIdx, int currCommits, int prevCommits, uint32 maxVersions );
 	uint32_t									viewBufSize[VIEW_PARM_COUNT];				// WP-RR7 Stage 2: payload byte size of rpViewSet9 / rpViewSet11
 	nvrhi::ICommandList*						lastCommitCommandList;						// WP-RR7 Stage 2: detects commandList switch to force volatile CB re-write
 	// WP-RR7 Stage 2: per-frame volatile CB upload telemetry (r_showRenderParmStats)

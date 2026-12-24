@@ -2238,8 +2238,9 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 				// RB end
 			}
 
-			// WP-RR9 + OB-12: set per-surface GPU wind sway parms (disabled on skinned & wounded surfaces to match unswayed depth prepass)
-			RB_SetWindSwayParms( surf->space, ( surf->jointCache || R_SurfaceIsWounded( surf ) ) ? NULL : surfaceShader );
+			// WP-RR9 + OB-12 + A-P2-18: set per-surface GPU wind sway parms (disabled on skinned & wounded surfaces to match unswayed depth prepass)
+			const bool allowInterWind = !surf->jointCache && !R_SurfaceIsWounded( surf );
+			RB_SetWindSwayParms( surf->space, allowInterWind ? surfaceShader : NULL, ( allowInterWind && surf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f );
 
 			// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry;
 			// WP-RETRO ( Wave 1A ): nor for a retroreflective one in a retro view, whose packed parms it cannot carry either )

@@ -575,7 +575,7 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 
 		case renderParmSet4:
 		{
-			if( bindingLayoutType == BINDING_LAYOUT_TEXTURE_WINDSWAY )
+			if( bindingLayoutType == BINDING_LAYOUT_TEXTURE_WINDSWAY || bindingLayoutType == BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG )
 			{
 				const int baseCount = rpNominalSet4.Num() - 1;
 				for( int i = 0; i < baseCount; i++ )
@@ -728,6 +728,41 @@ idCVar r_decouplePushConstants( "r_decouplePushConstants", "1", CVAR_RENDERER | 
 idCVar r_parmViewSplit( "r_parmViewSplit", "1", CVAR_RENDERER | CVAR_BOOL, "WP-RR7 Stage 2: skip redundant per-draw uploads of Set 9 / Set 11 view & light CB (b3); 0 = upload view CB on every draw for parity verification" );
 idCVar r_showRenderParmStats( "r_showRenderParmStats", "0", CVAR_RENDERER | CVAR_INTEGER, "WP-RR7 Stage 2: log per-frame volatile render-parm CB upload stats (0 = off, 1 = every 60 frames, 2 = every frame)" );
 
+// A-P2-02: Non-blocking Vulkan GC first; escalate to waitForIdle() only when frame N-1 is still in flight.
+void idRenderProgManager::DrainVulkanParmRingIfNeeded( bool isViewRing, int ringIdx, int currCommits, int prevCommits, uint32 maxVersions )
+{
+	device->runGarbageCollection();
+	if( prevFrameEventQuerySet && prevFrameEventQuery != nullptr && device->pollEventQuery( prevFrameEventQuery ) )
+	{
+		device->runGarbageCollection();
+		prevFrameEventQuerySet = false;
+		memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
+		memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
+		return;
+	}
+
+	if( ( statsFrameCounter - emergencyGcLastWarnFrame ) >= 120 )
+	{
+		common->Warning( "render parms: emergency Vulkan GC drain on %s ring %d (frame=%d, prev=%d, maxVersions=%u, suppressed=%d)",
+						 isViewRing ? "view" : "draw", ringIdx, currCommits, prevCommits, maxVersions, emergencyGcSuppressedWarns );
+		emergencyGcLastWarnFrame = statsFrameCounter;
+		emergencyGcSuppressedWarns = 0;
+	}
+	else
+	{
+		emergencyGcSuppressedWarns++;
+	}
+	device->waitForIdle();
+	device->runGarbageCollection();
+	prevFrameEventQuerySet = false;
+	memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
+	memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
+	for( int v = 0; v < VIEW_PARM_COUNT; v++ )
+	{
+		viewUniformsChanged[v] = true;
+	}
+}
+
 // Only updates the constant buffer if it was updated at all
 bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList, bool bindingLayoutTypeChanged )
 {
@@ -781,23 +816,10 @@ bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList
 				const uint32 maxVersions = constantBuffer[bindingLayoutType]->getDesc().maxVersions;
 				if( maxVersions > 32u )
 				{
-					const int priorInFlight = prevFrameCommits[parmRing] + prevPrevFrameCommits[parmRing];
+					const int priorInFlight = prevFrameCommits[parmRing];
 					if( priorInFlight > 0 && frameCommits[parmRing] + priorInFlight >= ( int )maxVersions - 32 )
 					{
-						// P0-4 / WP-RR7 (R-11): 3-frame-in-flight emergency GC drain without closing commandList;
-						// clears prior frame N-1 and N-2 counts across all rings without disarming other rings.
-						common->Warning( "render parms: emergency Vulkan GC drain on ring %d (frame=%d, prev=%d, prevPrev=%d, maxVersions=%u)",
-										 parmRing, frameCommits[parmRing], prevFrameCommits[parmRing], prevPrevFrameCommits[parmRing], maxVersions );
-						device->waitForIdle();
-						device->runGarbageCollection();
-						memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
-						memset( prevPrevFrameCommits, 0, sizeof( prevPrevFrameCommits ) );
-						memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
-						memset( prevPrevViewFrameCommits, 0, sizeof( prevPrevViewFrameCommits ) );
-						for( int v = 0; v < VIEW_PARM_COUNT; v++ )
-						{
-							viewUniformsChanged[v] = true;
-						}
+						DrainVulkanParmRingIfNeeded( false, parmRing, frameCommits[parmRing], priorInFlight, maxVersions );
 					}
 					if( frameCommits[parmRing] >= ( int )maxVersions - 16 )
 					{
@@ -872,21 +894,10 @@ bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList
 				const uint32 maxVersions = viewConstantBuffer[viewSet]->getDesc().maxVersions;
 				if( maxVersions > 32u )
 				{
-					const int priorInFlight = prevViewFrameCommits[viewSet] + prevPrevViewFrameCommits[viewSet];
+					const int priorInFlight = prevViewFrameCommits[viewSet];
 					if( priorInFlight > 0 && viewFrameCommits[viewSet] + priorInFlight >= ( int )maxVersions - 32 )
 					{
-						common->Warning( "render parms: emergency Vulkan GC drain on view ring %d (frame=%d, prev=%d, prevPrev=%d, maxVersions=%u)",
-										 viewSet, viewFrameCommits[viewSet], prevViewFrameCommits[viewSet], prevPrevViewFrameCommits[viewSet], maxVersions );
-						device->waitForIdle();
-						device->runGarbageCollection();
-						memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
-						memset( prevPrevFrameCommits, 0, sizeof( prevPrevFrameCommits ) );
-						memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
-						memset( prevPrevViewFrameCommits, 0, sizeof( prevPrevViewFrameCommits ) );
-						for( int v = 0; v < VIEW_PARM_COUNT; v++ )
-						{
-							viewUniformsChanged[v] = true;
-						}
+						DrainVulkanParmRingIfNeeded( true, viewSet, viewFrameCommits[viewSet], priorInFlight, maxVersions );
 					}
 					if( viewFrameCommits[viewSet] >= ( int )maxVersions - 16 )
 					{
@@ -972,18 +983,17 @@ void idRenderProgManager::CheckFrameCommits()
 	{
 		if( ring && constantBuffer[i] != nullptr && !layoutTypeAttributes[i].pcEnabled && !layoutTypeAttributes[i].cbStatic )
 		{
-			// P0-4: steady-state Vulkan ring capacity is maxVersions / 3 under NUM_FRAME_DATA == 3;
-			// warn once at 3/4 of per-frame steady-state budget.
+			// A-P2-02: Present() waits on N-2 and GL_BlockingSwapBuffers immediately runs GC, so true steady-state
+			// Vulkan ring capacity is maxVersions / 2 (2 frames in flight); warn once at 3/4 of per-frame budget.
 			const uint32 maxVersions = constantBuffer[i]->getDesc().maxVersions;
-			const int steadyBudget = ( int )( maxVersions / 3u );
+			const int steadyBudget = ( int )( maxVersions / 2u );
 			const int loudThreshold = ( steadyBudget * 3 ) / 4;
 			if( loudThreshold > 0 && frameCommits[i] > loudThreshold && !frameCommitsWarned[i] )
 			{
 				frameCommitsWarned[i] = true;
-				common->Warning( "render parms: notice only, nothing has failed. Binding layout %d committed its constants %d times in one frame. This notice is printed once per layout, past %d commits, three quarters of the %d per-frame budget across 3 frames in flight (%d maxVersions)", i, frameCommits[i], loudThreshold, steadyBudget, ( int )maxVersions );
+				common->Warning( "render parms: notice only, nothing has failed. Binding layout %d committed its constants %d times in one frame. This notice is printed once per layout, past %d commits, three quarters of the %d per-frame budget across 2 frames in flight (%d maxVersions)", i, frameCommits[i], loudThreshold, steadyBudget, ( int )maxVersions );
 			}
 		}
-		prevPrevFrameCommits[i] = prevFrameCommits[i];
 		prevFrameCommits[i] = frameCommits[i];
 		frameCommits[i] = 0;
 	}
@@ -992,18 +1002,23 @@ void idRenderProgManager::CheckFrameCommits()
 		if( ring && viewConstantBuffer[v] != nullptr )
 		{
 			const uint32 maxVersions = viewConstantBuffer[v]->getDesc().maxVersions;
-			const int steadyBudget = ( int )( maxVersions / 3u );
+			const int steadyBudget = ( int )( maxVersions / 2u );
 			const int loudThreshold = ( steadyBudget * 3 ) / 4;
 			if( loudThreshold > 0 && viewFrameCommits[v] > loudThreshold && !viewFrameCommitsWarned[v] )
 			{
 				viewFrameCommitsWarned[v] = true;
-				common->Warning( "render parms: notice only, nothing has failed. View CB ring %d committed %d times in one frame (threshold %d of %d 3-frame budget, %d maxVersions)",
+				common->Warning( "render parms: notice only, nothing has failed. View CB ring %d committed %d times in one frame (threshold %d of %d 2-frame budget, %d maxVersions)",
 								 v, viewFrameCommits[v], loudThreshold, steadyBudget, ( int )maxVersions );
 			}
 		}
-		prevPrevViewFrameCommits[v] = prevViewFrameCommits[v];
 		prevViewFrameCommits[v] = viewFrameCommits[v];
 		viewFrameCommits[v] = 0;
+	}
+	if( ring && prevFrameEventQuery != nullptr )
+	{
+		device->resetEventQuery( prevFrameEventQuery );
+		device->setEventQuery( prevFrameEventQuery, nvrhi::CommandQueue::Graphics );
+		prevFrameEventQuerySet = true;
 	}
 
 	const int statsMode = r_showRenderParmStats.GetInteger();

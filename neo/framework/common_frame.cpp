@@ -291,26 +291,43 @@ static SIZE_T CopyStackSnapshotSafe( DWORD64 rsp, BYTE* dst, SIZE_T maxBytes )
 	{
 		return 0;
 	}
+	static const DWORD kReadableProtect = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY
+										  | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 	SIZE_T copied = 0;
-#if defined(_MSC_VER)
-	__try
-#endif
+	while( copied < maxBytes )
 	{
-		while( copied < maxBytes )
+		const DWORD64 addr = rsp + copied;
+		if( addr < rsp )
 		{
-			const DWORD64 addr = rsp + copied;
-			const SIZE_T toPageEnd = 4096u - static_cast<SIZE_T>( addr & 4095u );
-			const SIZE_T rem = maxBytes - copied;
-			const SIZE_T chunk = ( rem < toPageEnd ) ? rem : toPageEnd;
-			memcpy( dst + copied, reinterpret_cast<const void*>( static_cast<uintptr_t>( addr ) ), chunk );
-			copied += chunk;
+			break;
 		}
+		MEMORY_BASIC_INFORMATION mbi = {};
+		if( VirtualQuery( reinterpret_cast<LPCVOID>( static_cast<uintptr_t>( addr ) ), &mbi, sizeof( mbi ) ) == 0 )
+		{
+			break;
+		}
+		if( mbi.State != MEM_COMMIT
+				|| ( mbi.Protect & ( PAGE_NOACCESS | PAGE_GUARD ) ) != 0
+				|| ( mbi.Protect & kReadableProtect ) == 0 )
+		{
+			break;
+		}
+		const DWORD64 regionBase = static_cast<DWORD64>( reinterpret_cast<uintptr_t>( mbi.BaseAddress ) );
+		const DWORD64 regionEnd = regionBase + static_cast<DWORD64>( mbi.RegionSize );
+		if( regionEnd <= addr )
+		{
+			break;
+		}
+		const DWORD64 avail = regionEnd - addr;
+		const SIZE_T rem = maxBytes - copied;
+		const SIZE_T chunk = ( avail < static_cast<DWORD64>( rem ) ) ? static_cast<SIZE_T>( avail ) : rem;
+		if( chunk == 0 )
+		{
+			break;
+		}
+		memcpy( dst + copied, reinterpret_cast<const void*>( static_cast<uintptr_t>( addr ) ), chunk );
+		copied += chunk;
 	}
-#if defined(_MSC_VER)
-	__except( EXCEPTION_EXECUTE_HANDLER )
-	{
-	}
-#endif
 	return copied;
 }
 
@@ -2009,6 +2026,12 @@ void idCommonLocal::Frame()
 			static uint64	s_pacerOriginUs = 0;
 			static double	s_pacerDeadlineRelUs = 0.0;
 			static double	s_gameTimeResidualUs = 0.0;
+			static int		s_fastVsyncFrames = 0;
+			static bool		s_hwVsyncBypassDisabled = false;
+			static int		s_lastVsyncInterval = -1;
+			static double	s_lastDisplayHz = 0.0;
+			static bool		s_lastActiveApp = false;
+			static int		s_lastVrrPacing = -1;
 
 			if( r_vrrPacing.GetInteger() != 0 )
 			{
@@ -2025,8 +2048,24 @@ void idCommonLocal::Frame()
 					displayHz = ( double )glConfig.displayFrequency;
 				}
 
+				const int curVsyncInterval = r_swapInterval.GetInteger();
+				const int curVrrPacing = r_vrrPacing.GetInteger();
+				const bool curActiveApp = com_activeApp.GetBool();
+				if( curVsyncInterval != s_lastVsyncInterval
+						|| fabs( displayHz - s_lastDisplayHz ) > 0.05
+						|| curVrrPacing != s_lastVrrPacing
+						|| ( curActiveApp && !s_lastActiveApp ) )
+				{
+					s_fastVsyncFrames = 0;
+					s_hwVsyncBypassDisabled = false;
+				}
+				s_lastVsyncInterval = curVsyncInterval;
+				s_lastDisplayHz = displayHz;
+				s_lastVrrPacing = curVrrPacing;
+				s_lastActiveApp = curActiveApp;
+
 				const double ts = Max( 0.001, ( double )timescale.GetFloat() );
-				if( !IsMultiplayer() && !glConfig.displayIsVRR && displayHz >= 24.0 && com_activeApp.GetBool() && fabs( ts - 1.0 ) < 1e-4 )
+				if( !IsMultiplayer() && !glConfig.displayIsVRR && displayHz >= 24.0 && curActiveApp && fabs( ts - 1.0 ) < 1e-4 )
 				{
 					const double ratio = displayHz / targetHz;
 					const double nearestDiv = floor( ratio + 0.5 );
@@ -2049,7 +2088,8 @@ void idCommonLocal::Frame()
 					s_gameTimeResidualUs = ( double )gameTimeResidual * 1000.0;
 				}
 
-				const bool hwVsyncPaced = ( deviceManager != NULL )
+				const bool hwVsyncPaced = !s_hwVsyncBypassDisabled
+										  && ( deviceManager != NULL )
 										  && ( ( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12
 												 && cvarSystem->GetCVarInteger( "r_dxMaxFrameLatency" ) > 0 )
 											   || deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN );
@@ -2074,18 +2114,35 @@ void idCommonLocal::Frame()
 					s_lastPacerMicroSec = entryUs;
 					s_pacerOriginUs = entryUs;
 					s_pacerDeadlineRelUs = 0.0;
+					s_fastVsyncFrames = 0;
 				}
 				else if( hwVsyncPaced
-						 && r_swapInterval.GetInteger() == 2 && !glConfig.displayIsVRR && com_activeApp.GetBool()
+						 && !IsMultiplayer()
+						 && curVsyncInterval == 2 && !glConfig.displayIsVRR && curActiveApp
 						 && displayHz >= 24.0 && fabs( targetHz - displayHz ) < 0.5 && fabs( ts - 1.0 ) < 1e-4 )
 				{
 					// Hardware VSync (DX12 waitable swapchain or Vulkan eFifo with r_swapInterval 2) at native
 					// fixed-refresh rate already paces presentation to VBlank inside SwapCommandBuffers/Present;
-					// skip CPU sleep to avoid phase-ratcheting, while advancing game tics from clamped elapsed time.
+					// skip CPU sleep to avoid phase-ratcheting, while enforcing a wall-clock floor against
+					// driver-forced VSync off / Fast Sync / non-blocking Present.
 					const double deltaUs = ( entryUs >= s_lastPacerMicroSec ) ? ( double )( entryUs - s_lastPacerMicroSec ) : 0.0;
 					s_lastPacerMicroSec = entryUs;
+					uint64 endUs = entryUs;
 					const double clampedDeltaUs = Min( deltaUs, maxClampUs );
 					s_gameTimeResidualUs += clampedDeltaUs * ts;
+
+					if( deltaUs < periodUs * 0.75 )
+					{
+						s_fastVsyncFrames++;
+						if( s_fastVsyncFrames >= 3 )
+						{
+							s_hwVsyncBypassDisabled = true;
+						}
+					}
+					else if( deltaUs >= periodUs * 0.85 )
+					{
+						s_fastVsyncFrames = 0;
+					}
 
 					if( s_gameTimeResidualUs >= periodUs * 0.90 && s_gameTimeResidualUs <= periodUs * 1.10 )
 					{
@@ -2111,15 +2168,42 @@ void idCommonLocal::Frame()
 						}
 						else if( numGameFrames == 0 )
 						{
-							// Early VBlank wake or first frame after mode switch: emit 1 tic without spin-waiting.
-							numGameFrames = 1;
-							gameFrame++;
-							s_gameTimeResidualUs = 0.0;
+							if( s_gameTimeResidualUs < periodUs * 0.50 && !com_noSleep.GetBool() )
+							{
+								// Non-blocking Present woke far earlier than 1 VBlank period: sleep out the
+								// remaining real time so simulation speed can never exceed real time.
+								const double remainingRealUs = Max( 0.0, ( periodUs - s_gameTimeResidualUs ) / ts );
+								PacerSleepUntilUs( entryUs + ( uint64 )llround( remainingRealUs ) );
+								const uint64 nowUs = Sys_Microseconds();
+								const double sleepDeltaUs = ( nowUs >= s_lastPacerMicroSec ) ? ( double )( nowUs - s_lastPacerMicroSec ) : 0.0;
+								s_lastPacerMicroSec = nowUs;
+								endUs = nowUs;
+								s_gameTimeResidualUs += Min( sleepDeltaUs, maxClampUs ) * ts;
+								while( s_gameTimeResidualUs >= periodUs )
+								{
+									s_gameTimeResidualUs -= periodUs;
+									gameFrame++;
+									numGameFrames++;
+								}
+								if( numGameFrames == 0 )
+								{
+									numGameFrames = 1;
+									gameFrame++;
+									s_gameTimeResidualUs = 0.0;
+								}
+							}
+							else
+							{
+								// Mild early VBlank wake (>= 50% period elapsed): emit 1 tic without spin-waiting.
+								numGameFrames = 1;
+								gameFrame++;
+								s_gameTimeResidualUs = 0.0;
+							}
 						}
 					}
 
 					gameTimeResidual = ( int )( s_gameTimeResidualUs * 0.001 );
-					s_pacerOriginUs = entryUs;
+					s_pacerOriginUs = endUs;
 					s_pacerDeadlineRelUs = 0.0;
 				}
 				else
@@ -2212,6 +2296,9 @@ void idCommonLocal::Frame()
 			else
 			{
 				s_wasSubMsPacer = false;
+				s_fastVsyncFrames = 0;
+				s_hwVsyncBypassDisabled = false;
+				s_lastVrrPacing = 0;
 				for( ;; )
 				{
 					const int thisFrameTime = Sys_Milliseconds();

@@ -72,7 +72,8 @@ static const bindingLayoutType_t rpSkinnedLayoutTypes[] =
 	BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED,
 	// ---- WP-RR10 ----
 	BINDING_LAYOUT_DEPTH_WOUND_SKINNED,
-	BINDING_LAYOUT_TEXTURE_WOUND_SKINNED
+	BINDING_LAYOUT_TEXTURE_WOUND_SKINNED,
+	BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG
 };
 
 static bool R_LayoutHasWoundBindings( bindingLayoutType_t layoutType )
@@ -83,6 +84,10 @@ static bool R_LayoutHasWoundBindings( bindingLayoutType_t layoutType )
 		case BINDING_LAYOUT_DEPTH_WOUND_SKINNED:
 		case BINDING_LAYOUT_TEXTURE_WOUND:
 		case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_WOUND_FOG:
+		case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG:
+		case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE:
+		case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG:
 		case BINDING_LAYOUT_SSR_GBUFFER:
 		case BINDING_LAYOUT_SSR_GBUFFER_SKINNED:
 		case BINDING_LAYOUT_SSR_CENSUS:
@@ -168,7 +173,6 @@ idRenderProgManager::idRenderProgManager()
 	// WP-RR7 Stage 2 (R-11 / RR-D3): zero-init view/light CB state and telemetry
 	memset( frameCommits, 0, sizeof( frameCommits ) );
 	memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
-	memset( prevPrevFrameCommits, 0, sizeof( prevPrevFrameCommits ) );
 	memset( frameCommitsWarned, 0, sizeof( frameCommitsWarned ) );
 	memset( ringCapWarned, 0, sizeof( ringCapWarned ) );
 	memset( drawWrittenThisFrame, 0, sizeof( drawWrittenThisFrame ) );
@@ -177,9 +181,11 @@ idRenderProgManager::idRenderProgManager()
 	memset( viewWrittenThisFrame, 0, sizeof( viewWrittenThisFrame ) );
 	memset( viewFrameCommits, 0, sizeof( viewFrameCommits ) );
 	memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
-	memset( prevPrevViewFrameCommits, 0, sizeof( prevPrevViewFrameCommits ) );
 	memset( viewFrameCommitsWarned, 0, sizeof( viewFrameCommitsWarned ) );
 	memset( viewRingCapWarned, 0, sizeof( viewRingCapWarned ) );
+	prevFrameEventQuerySet = false;
+	emergencyGcLastWarnFrame = -1000;
+	emergencyGcSuppressedWarns = 0;
 	memset( viewBufSize, 0, sizeof( viewBufSize ) );
 	lastCommitCommandList = nullptr;
 	frameAllVolCommits = 0;
@@ -299,10 +305,9 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 
 	ZeroUniforms();
 
-	// F3 + WP-RR7 (R-11) + P0-4: the commit counters ( CheckFrameCommits )
+	// F3 + WP-RR7 (R-11) + A-P2-02: the commit counters ( CheckFrameCommits )
 	memset( frameCommits, 0, sizeof( frameCommits ) );
 	memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
-	memset( prevPrevFrameCommits, 0, sizeof( prevPrevFrameCommits ) );
 	memset( frameCommitsWarned, 0, sizeof( frameCommitsWarned ) );
 	memset( ringCapWarned, 0, sizeof( ringCapWarned ) );
 	memset( drawWrittenThisFrame, 0, sizeof( drawWrittenThisFrame ) );
@@ -311,9 +316,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	memset( viewWrittenThisFrame, 0, sizeof( viewWrittenThisFrame ) );
 	memset( viewFrameCommits, 0, sizeof( viewFrameCommits ) );
 	memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
-	memset( prevPrevViewFrameCommits, 0, sizeof( prevPrevViewFrameCommits ) );
 	memset( viewFrameCommitsWarned, 0, sizeof( viewFrameCommitsWarned ) );
 	memset( viewRingCapWarned, 0, sizeof( viewRingCapWarned ) );
+	prevFrameEventQuery = ( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN ) ? device->createEventQuery() : nullptr;
+	prevFrameEventQuerySet = false;
+	emergencyGcLastWarnFrame = -1000;
+	emergencyGcSuppressedWarns = 0;
 	viewBufSize[VIEW_PARM_SET9] = rpViewSet9.Num() * sizeof( idVec4 );
 	viewBufSize[VIEW_PARM_SET11] = rpViewSet11.Num() * sizeof( idVec4 );
 	lastCommitCommandList = nullptr;
@@ -504,7 +512,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		}
 		else if( rpNominalSet4LayoutTypes.Find( ( bindingLayoutType_t )layoutType ) )
 		{
-			if( layoutType == BINDING_LAYOUT_TEXTURE_WINDSWAY )
+			if( layoutType == BINDING_LAYOUT_TEXTURE_WINDSWAY || layoutType == BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG )
 			{
 				// WP-RR9: 16 base parms (no rpJointOffset) + 2 wind parms = 18 vec4s (288 B -> volatile CB, 0 impact on 2D/HUD & non-wind 256 B PC)
 				const int baseCount = rpNominalSet4.Num() - 1;
@@ -522,8 +530,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 			else
 			{
 				// A-P5 + WP-RR10: non-skinned Set 4 layouts omit rpJointOffset (16 vec4s = 256 B -> push constants on Vulkan);
-				// skinned Set 4 layouts and BINDING_LAYOUT_TEXTURE_WOUND keep all 17 vec4s (272 B -> volatile CB) so rpJointOffset.y carries woundSlot.
-				const bool keepJointOffset = R_IsSkinnedBindingLayout( ( bindingLayoutType_t )layoutType ) || layoutType == BINDING_LAYOUT_TEXTURE_WOUND;
+				// skinned and wound Set 4 layouts keep all 17 vec4s (272 B -> volatile CB) so rpJointOffset.y carries woundSlot.
+				const bool keepJointOffset = R_IsSkinnedBindingLayout( ( bindingLayoutType_t )layoutType ) || R_LayoutHasWoundBindings( ( bindingLayoutType_t )layoutType );
 				const int numParms = keepJointOffset ? rpNominalSet4.Num() : ( rpNominalSet4.Num() - 1 );
 				layoutTypeAttributes[layoutType].rpSubSet  = renderParmSet4;
 				layoutTypeAttributes[layoutType].rpBufSize = numParms * sizeof( idVec4 );
@@ -764,6 +772,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	// ---- WP-RR9: 288 B Set 3/4 wind twins always use volatile CB (never exceed 256 B VK PC limit) ----
 	layoutTypeAttributes[BINDING_LAYOUT_GBUFFER_WINDSWAY].pcEnabled = false;
 	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WINDSWAY].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG].pcEnabled = false;
 	// ---- END WP-RR9 ----
 	// ---- WP-RR10: opaque flowmap & wound depth/texture layouts always use volatile constant buffers ----
 	layoutTypeAttributes[BINDING_LAYOUT_GBUFFER_FLOW].pcEnabled = false;
@@ -773,6 +782,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	layoutTypeAttributes[BINDING_LAYOUT_DEPTH_WOUND_SKINNED].pcEnabled = false;
 	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND].pcEnabled = false;
 	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND_SKINNED].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND_FOG].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG].pcEnabled = false;
 	// ---- END WP-RR10 ----
 
 	auto defaultLayoutDesc = nvrhi::BindingLayoutDesc()
@@ -825,6 +838,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	bindingLayouts[BINDING_LAYOUT_TEXTURE] = { uniformsLayout( BINDING_LAYOUT_TEXTURE, false ), defaultLayout, samplerOneBindingLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_SKINNED] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_SKINNED, true ), defaultLayout, samplerOneBindingLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_WINDSWAY] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WINDSWAY, false ), defaultLayout, samplerOneBindingLayout };
+	bindingLayouts[BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG, false ), defaultLayout, samplerOneBindingLayout, froxelFogLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXGEN] = { uniformsLayout( BINDING_LAYOUT_TEXGEN, false ), defaultLayout, samplerOneBindingLayout };
 
 	// X0: the fog twins - the base layout plus the froxel-fog set as the fourth
@@ -835,12 +849,13 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_SOFT] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_SOFT, false ), defaultLayout, samplerOneBindingLayout, softParticleLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_SOFT_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_SOFT_FOG, false ), defaultLayout, samplerOneBindingLayout, froxelFogLayout, softParticleLayout };
 	// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants ( t0 base colour, t1 specular mask ) ----
+	nvrhi::BindingLayoutHandle emissiveMaterialLayout;
 	{
 		auto emissiveMaterialLayoutDesc = nvrhi::BindingLayoutDesc()
 										  .setVisibility( nvrhi::ShaderType::Pixel )
 										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) )
 										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 1 ) );
-		auto emissiveMaterialLayout = device->createBindingLayout( emissiveMaterialLayoutDesc );
+		emissiveMaterialLayout = device->createBindingLayout( emissiveMaterialLayoutDesc );
 		bindingLayouts[BINDING_LAYOUT_TEXTURE_EMISSIVE] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_EMISSIVE, false ), emissiveMaterialLayout, samplerOneBindingLayout };
 		bindingLayouts[BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG, false ), emissiveMaterialLayout, samplerOneBindingLayout, froxelFogLayout };
 	}
@@ -925,6 +940,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	bindingLayouts[BINDING_LAYOUT_DEPTH_WOUND_SKINNED] = { uniformsLayout( BINDING_LAYOUT_DEPTH_WOUND_SKINNED, true ) };
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND, false ), defaultLayout, samplerOneBindingLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND_SKINNED] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND_SKINNED, true ), defaultLayout, samplerOneBindingLayout };
+	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND_FOG, false ), defaultLayout, samplerOneBindingLayout, froxelFogLayout };
+	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG, true ), defaultLayout, samplerOneBindingLayout, froxelFogLayout };
+	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE, false ), emissiveMaterialLayout, samplerOneBindingLayout };
+	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG, false ), emissiveMaterialLayout, samplerOneBindingLayout, froxelFogLayout };
 	// ---- END WP-RR10 ----
 
 	auto defaultMaterialLayoutDesc = nvrhi::BindingLayoutDesc()
@@ -2201,6 +2220,21 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_SMALL_GEOMETRY_BUFFER_SKINNED_SPLAT, "builtin/gbuffer", "_skinned_splat", { { "USE_GPU_SKINNING", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_GBUFFER_SKINNED ) }, { "USE_WORLD_SPLATS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GBUFFER_SKINNED },
 		{ BUILTIN_SMALL_GEOMETRY_BUFFER_WINDSWAY_SPLAT, "builtin/gbuffer", "_wind_splat", { { "USE_GPU_SKINNING", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WIND_SWAY", "1" }, { "USE_WORLD_SPLATS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GBUFFER_WINDSWAY },
 		// ---- END WP-RR11 ----
+		// ---- A-P2-14/15/16: wounded emissive/fog/glow & wind-sway fog/glow texture_color builtins ----
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_FOG, "builtin/texture_color", "_wound_fog", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WOUND_CUTOUT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_FOG },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_FOG, "builtin/texture_color", "_wound_skinned_fog", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WOUND_CUTOUT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE, "builtin/texture_color", "_wound_emissive", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_EMISSIVE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_FOG, "builtin/texture_color", "_wound_emissive_fog", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_EMISSIVE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_FOG, "builtin/texture_color", "_wind_fog", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WIND_SWAY", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_GLOW, "builtin/texture_color", "_wound_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_GLOW, "builtin/texture_color", "_wound_skinned_glow", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_GLOW", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_SKINNED },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_FOG_GLOW, "builtin/texture_color", "_wound_fog_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_FOG },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_FOG_GLOW, "builtin/texture_color", "_wound_skinned_fog_glow", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_GLOW", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_GLOW, "builtin/texture_color", "_wound_emissive_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_FOG_GLOW, "builtin/texture_color", "_wound_emissive_fog_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_GLOW, "builtin/texture_color", "_wind_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_GLOW", "1" }, { "USE_WIND_SWAY", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WINDSWAY },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_FOG_GLOW, "builtin/texture_color", "_wind_fog_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_GLOW", "1" }, { "USE_WIND_SWAY", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG },
+		// ---- END A-P2-14/15/16 ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
@@ -2363,6 +2397,9 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		renderProgs[builtinShaders[BUILTIN_DEPTH_WOUND_SKINNED]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_A2C]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_FOG]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_GLOW]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_FOG_GLOW]].usesJoints = true;
 		// ---- END WP-RR10 ----
 	}
 
@@ -2672,6 +2709,8 @@ void idRenderProgManager::Shutdown()
 	{
 		viewConstantBuffer[v] = nullptr;
 	}
+	prevFrameEventQuery = nullptr;
+	prevFrameEventQuerySet = false;
 	lastCommitCommandList = nullptr;
 }
 
@@ -2804,6 +2843,20 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 	{
 		bool droppedShadingExt = false;
 		bool droppedEmissive = false;
+		bool droppedFog = false;
+		bool droppedGlow = false;
+		bool isWoundOrWindTexColor = false;
+		if( idStr::Icmp( shaderName, "builtin/texture_color" ) == 0 )
+		{
+			for( int i = 0; i < macros.Num(); i++ )
+			{
+				if( macros[i].name.Cmp( "USE_WOUND_CUTOUT" ) == 0 || macros[i].name.Cmp( "USE_WIND_SWAY" ) == 0 )
+				{
+					isWoundOrWindTexColor = true;
+					break;
+				}
+			}
+		}
 		for( int i = 0; i < macros.Num(); i++ )
 		{
 			if( macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_LIGHTFROXEL" ) == 0 || macros[i].name.Cmp( "USE_SLOT_MODE" ) == 0 || macros[i].name.Cmp( "USE_SSS" ) == 0 || macros[i].name.Cmp( "USE_FLOWMAP" ) == 0 || macros[i].name.Cmp( "USE_WORLD_SPLATS" ) == 0 )
@@ -2814,17 +2867,33 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 			{
 				droppedEmissive = true;
 			}
+			else if( isWoundOrWindTexColor && macros[i].name.Cmp( "USE_FROXEL_FOG" ) == 0 )
+			{
+				droppedFog = true;
+			}
+			else if( isWoundOrWindTexColor && macros[i].name.Cmp( "USE_GLOW" ) == 0 )
+			{
+				droppedGlow = true;
+			}
 			else
 			{
 				filteredMacros.Append( macros[i] );
 			}
 		}
-		if( droppedShadingExt || droppedEmissive )
+		if( droppedShadingExt || droppedEmissive || droppedFog || droppedGlow )
 		{
 			effectiveMacros = &filteredMacros;
 			if( droppedEmissive )
 			{
 				effectiveSuffix.Replace( "_emissive", "" );
+			}
+			if( droppedFog )
+			{
+				effectiveSuffix.Replace( "_fog", "" );
+			}
+			if( droppedGlow )
+			{
+				effectiveSuffix.Replace( "_glow", "" );
 			}
 			// Strip WP-SSS "_xsss" first so "_spot_fog_xsss" -> "_spot_fog"
 			if( droppedShadingExt && effectiveSuffix.Length() >= 5 && idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 5, "_xsss" ) == 0 )

@@ -91,6 +91,26 @@ float RefractDepthSample( int2 px, float2 viewOrigin, float2 invVpSize, float2 o
 	return RefractLinearizeDepth( t_CszBuffer.Load( int3( px, 0 ) ).r, px, viewOrigin, invVpSize, obliqueTerms, projZScale, projZOffset );
 }
 
+// A-P2-23: Evaluate blended room L2 diffuse SH irradiance (matches ambient_lighting_IBL.ps.hlsl normalization).
+float3 RefractEvalDiffuseSH( float3 n )
+{
+	const float x = n.x, yv = n.y, z = n.z;
+	const float c0 = 0.28209479;					// 1 / (2 * sqrt(PI))
+	const float c1 = 0.48860251;					// sqrt(3 / (4 * PI))
+	const float c2 = 1.09254843;					// sqrt(15 / (4 * PI))
+	const float c3 = 0.31539157;					// sqrt(5 / (16 * PI))
+	const float c4 = 0.54627422;					// sqrt(15 / (16 * PI))
+
+	float3 r = pv.rpSHIrradiance[0].rgb * c0;
+	r += ( pv.rpSHIrradiance[1].rgb * ( -c1 * yv ) + pv.rpSHIrradiance[2].rgb * ( c1 * z ) + pv.rpSHIrradiance[3].rgb * ( -c1 * x ) ) * ( 2.0 / 3.0 );
+	r += ( pv.rpSHIrradiance[4].rgb * ( c2 * yv * x )
+		 + pv.rpSHIrradiance[5].rgb * ( -c2 * yv * z )
+		 + pv.rpSHIrradiance[6].rgb * ( c3 * ( 3.0 * z * z - 1.0 ) )
+		 + pv.rpSHIrradiance[7].rgb * ( -c2 * x * z )
+		 + pv.rpSHIrradiance[8].rgb * ( c4 * ( x * x - yv * yv ) ) ) * 0.25;
+	return RefractScrub3( max( r, 0.0 ) );
+}
+
 void main( PS_IN fragment, out PS_OUT result )
 {
 	// Unpack Set 9 refract uniforms written by idRenderBackend::DrawRefractPass
@@ -291,11 +311,31 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 
 	// 5. Beer-Lambert absorption, Schlick Fresnel, WP-RR10 dual-regime sludge, WP-J14 energy conservation, WP-J25 hero mirror
-	// Estimate local scene illumination from the captured HDR scene so sludge never glows in dark rooms.
-	const float bgLuma = dot( bgColor, float3( 0.2126, 0.7152, 0.0722 ) );
-	const float3 sludgeIllum = lerp( float3( bgLuma, bgLuma, bgLuma ), bgColor, 0.35 );
+	// A-P2-23: Drive sludge illumination from ambient room L2 SH irradiance at geoN_ws (blended with clamped coarse
+	// frost-chain room bounce when available) rather than multiplying scum albedo by a single refracted floor texel.
+	float3 sludgeIllum = float3( 0.0, 0.0, 0.0 );
 	if( hasSludgeMap )
 	{
+		const float3 shN = backSide ? -geoN_ws : geoN_ws;
+		const float3 shIrrad = min( RefractEvalDiffuseSH( shN ), float3( 4.0, 4.0, 4.0 ) );
+		const bool hasShIrrad = ( dot( shIrrad, float3( 1.0, 1.0, 1.0 ) ) > 1e-4 );
+		if( hasFrostTex )
+		{
+			const float2 coarseUV = clamp( sceneUV0 * frostUvScale, frostMinUV, frostMaxUV );
+			const float3 coarseRaw = RefractScrub3( t_FrostChain.SampleLevel( s_LinearClamp, coarseUV, 4.0 ).rgb );
+			const float coarseLuma = dot( coarseRaw, float3( 0.2126, 0.7152, 0.0722 ) );
+			const float3 coarseBounce = min( lerp( float3( coarseLuma, coarseLuma, coarseLuma ), coarseRaw, 0.35 ), float3( 4.0, 4.0, 4.0 ) );
+			sludgeIllum = hasShIrrad ? max( shIrrad, coarseBounce * 0.5 ) : coarseBounce;
+		}
+		else if( hasShIrrad )
+		{
+			sludgeIllum = shIrrad;
+		}
+		else
+		{
+			const float bgLuma = dot( bgColor, float3( 0.2126, 0.7152, 0.0722 ) );
+			sludgeIllum = min( lerp( float3( bgLuma, bgLuma, bgLuma ), bgColor, 0.35 ), float3( 4.0, 4.0, 4.0 ) );
+		}
 		// Submerged sludge absorbs/tints the lit underwater background prior to Beer-Lambert water absorption
 		const float subW = flowSubmerged * ( 1.0 - flowFloating );
 		const float3 submergedLit = bgColor * lerp( float3( 1.0, 1.0, 1.0 ), flowSludgeRgb, 0.75 ) + ( flowSludgeRgb * sludgeIllum ) * 0.25;

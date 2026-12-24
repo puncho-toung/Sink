@@ -281,7 +281,13 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 #endif
 	// ---- END MS / TRACK J ----
+	// Hoist all remaining implicit-derivative ops (screen-space SSAO sample and world-position ddx/ddy for
+	// WorldSplatEvaluateWithGrad) BEFORE clip(woundClip) so Vulkan 1.2 OpKill cannot corrupt helper-lane derivatives.
+	const float2 screenTexCoord = fragment.position.xy * pv.rpWindowCoord.xy;
+	const float4 ssaoSample = t_Ssao.Sample( s_LinearClamp, screenTexCoord );
 #if MS_LIVE
+	const float3 splatDPdx = ddx( fragment.texcoord7.xyz );
+	const float3 splatDPdy = ddy( fragment.texcoord7.xyz );
 	float woundBloodMask = 0.0;
 	float woundBloodRoughness = 0.06;
 	const float woundClip = WoundEvalFragment( fragment.woundPos0, fragment.woundPos1, asuint( pc.rpJointOffset.y ), s_Material, woundBloodMask, woundBloodRoughness );
@@ -366,7 +372,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	if( ( shadingSwitches & 32768u ) != 0u )
 	{
 		WorldSplatSample ws;
-		if( WorldSplatEvaluate( globalPosition, Ng, globalNormal, globalView, true, s_LinearClamp, s_Material, ws ) )
+		if( WorldSplatEvaluateWithGrad( globalPosition, splatDPdx, splatDPdy, Ng, globalNormal, globalView, true, s_LinearClamp, s_Material, ws ) )
 		{
 			worldSplatEmissive = ws.emissive;
 			globalNormal = ws.normalWS;
@@ -387,13 +393,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	//diffuseColor = float3( 1.0, 1.0, 1.0 );
 	//diffuseColor = float3( 0.0, 0.0, 0.0 );
 
-	// calculate the screen texcoord in the 0.0 to 1.0 range
-	//float2 screenTexCoord = vposToScreenPosTexCoord( fragment.position.xy );
-	float2 screenTexCoord = fragment.position.xy * pv.rpWindowCoord.xy;
-
 	// ---- WP-R1 / WP-R2 / WP-R6: ambientFlags & GTAO bent-normal decode ( bit 256 gates RGBA8 .a=AO, .rgb=Nb ) ----
+	// screenTexCoord and ssaoSample are hoisted above clip(woundClip).
 	const uint ambientFlags = ( uint )( pv.rpWobbleSkyY.w + 0.5 );
-	const float4 ssaoSample = t_Ssao.Sample( s_LinearClamp, screenTexCoord );
 	const float ssaoScalar = ( ( ambientFlags & 256u ) != 0u ) ? ssaoSample.a : ssaoSample.r;
 	const float matAO = ao;
 	ao = min( ao, ssaoScalar );

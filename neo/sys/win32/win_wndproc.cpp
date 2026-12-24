@@ -323,15 +323,15 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 
 		case WM_ACTIVATEAPP:
 		{
-			const bool appActive = ( wParam != FALSE );
-			win32.activeApp = appActive;
-			if( appActive )
+			if( wParam == FALSE )
 			{
-				IN_UpdateRawMouseClip();
-			}
-			else
-			{
+				win32.activeApp = false;
 				ClipCursor( NULL );
+			}
+			else if( GetForegroundWindow() == hWnd )
+			{
+				win32.activeApp = true;
+				IN_UpdateRawMouseClip();
 			}
 		}
 		break;

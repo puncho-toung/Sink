@@ -404,6 +404,7 @@ public:
 	uint32					pbrStatusPacked = 0u;	// WP-RR1 (T1.8 / RR-D6): packed R8G8B8A8_UNORM (wetness, blood, char, frost); ephemeral, 0 B renderEntity_t growth
 	bool					needsPortalSky;
 	uint16					woundSlot = 0u;			// WP-RR10 (RR-D6): 1-based sparse slot into idRenderWorldLocal::entityWounds (0 = unwounded; fits in tail padding)
+	float					appliedWindPad = 0.0f;	// WP-RR9 (A-P2-17): nominal wind sway pad baked into localReferenceBounds in R_CreateEntityRefs
 };
 
 struct shadowOnlyEntity_t
@@ -1759,6 +1760,7 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_DEPTH_INSTANCED_WINDSWAY,
 	BINDING_LAYOUT_GBUFFER_WINDSWAY,
 	BINDING_LAYOUT_TEXTURE_WINDSWAY,
+	BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG,
 	// ---- END WP-RR9 ----
 	// ---- WP-RR10: opaque Forward+ flowmap layouts (reuse Set 1 t30..t32 dual slots) & wound-cutout depth/texture layouts ----
 	BINDING_LAYOUT_GBUFFER_FLOW,
@@ -1767,6 +1769,10 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_DEPTH_WOUND_SKINNED,
 	BINDING_LAYOUT_TEXTURE_WOUND,
 	BINDING_LAYOUT_TEXTURE_WOUND_SKINNED,
+	BINDING_LAYOUT_TEXTURE_WOUND_FOG,
+	BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG,
+	BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE,
+	BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG,
 	// ---- END WP-RR10 ----
 	NUM_BINDING_LAYOUTS
 };

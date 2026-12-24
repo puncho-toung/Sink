@@ -2488,6 +2488,8 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 	const sndFileHeader_t& meshHeader = *mesh.header;
 	header.compileId = meshHeader.compileId;
 	header.mapGeometryCRC = meshHeader.mapGeometryCRC;
+	// Keep header.bakerRevision exact (SND_BAKER_REVISION_BAKE) for both CPU and deterministic Q31.32 GPU bakes:
+	// runtime loading (snd_acoustics.cpp) and SndBakeStep1() strictly require exact equality with SND_BAKER_REVISION_BAKE.
 	header.bakerRevision = ( ( uint32 )SND_BAKER_REVISION_B << 16 ) | meshHeader.bakerRevision;
 	header.toolVersion = SND_TOOL_VERSION;
 	header.numBands = SND_NUM_BANDS;
@@ -2528,7 +2530,8 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 	const int finishMs = Sys_Milliseconds() - finishStartMs;
 #endif
 
-	common->Printf( "bakeAcoustics: %s wrote %s (%i bytes, %i zones, %i empty, bits 3/4/5 %i/%i/%i, %llu ceiling rays, %.1f s)\n", mapName, bakePath.c_str(), b.size, numZones,
+	common->Printf( "bakeAcoustics: %s wrote %s (%i bytes, tracer=%s, %i zones, %i empty, bits 3/4/5 %i/%i/%i, %llu ceiling rays, %.1f s)\n", mapName, bakePath.c_str(), b.size,
+					gpuBaked ? "gpu-fixed64" : "cpu-phonon", numZones,
 					numEmpty, numBit3, numBit4, numBit5, ( unsigned long long )ceilingRays, ( Sys_Milliseconds() - run.startMs ) * 0.001f );
 #ifdef USE_SOUND_MIXER
 	//puncho: R1b2 (R-R1-10): sumP, encoded bytes, capped and unsupported rooms, the codec's error bound, and the times

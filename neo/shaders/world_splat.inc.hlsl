@@ -79,9 +79,9 @@ SamplerState s_SplatWrap  : register( s8 VK_DESCRIPTOR_SET( 2 ) );
 #endif
 #endif
 
-// Per-type PBR palette (RR-D8): prevents matte scorch halos and preserves underlying relief.
-// Stored as three plain float4[8] tables (OA-03/OB-03) instead of a mixed float3/float struct array
-// so runtime indexing is 16-byte-stride aligned on both DX12 and NVIDIA Vulkan drivers.
+// Per-type PBR palette (RR-D8 / A-P2-20): prevents matte scorch halos and preserves underlying relief.
+// Emitted via immediate-literal switch instead of static const float4[8] arrays so SPIR-V emits zero
+// Function-scoped OpVariable / OpStore stack arrays before the splat-bit check in _ext shaders.
 struct SplatPaletteEntry
 {
 	float3 albedo;
@@ -92,79 +92,76 @@ struct SplatPaletteEntry
 	float  parallaxFleckStrength;
 };
 
-static const float4 kSplatAlbedoRough[8] =
-{
-	// 0: clean (unused)
-	float4( 0.0,   0.0,   0.0,   1.00 ),
-	// 1: arterial blood — deep crimson glossy liquid
-	float4( 0.14,  0.008, 0.006, 0.06 ),
-	// 2: glowing acid / ichor — vivid acid green glossy liquid
-	float4( 0.06,  0.28,  0.025, 0.10 ),
-	// 3: matte soot / scorch
-	float4( 0.018, 0.017, 0.016, 0.86 ),
-	// 4: corruption / ooze — dark violet-magenta semi-glossy
-	float4( 0.08,  0.015, 0.11,  0.22 ),
-	// 5: oil / dark water — mirror-glossy dark liquid
-	float4( 0.015, 0.018, 0.022, 0.04 ),
-	// 6: frost / rime — pale icy semi-rough crust
-	float4( 0.58,  0.72,  0.84,  0.32 ),
-	// 7: custom mud / rust palette entry
-	float4( 0.16,  0.09,  0.04,  0.68 )
-};
-
-static const float4 kSplatEmissiveMeniscus[8] =
-{
-	// 0: clean (unused)
-	float4( 0.0,   0.0,   0.0,   0.0 ),
-	// 1: arterial blood — raised meniscus rim
-	float4( 0.0,   0.0,   0.0,   3.6 ),
-	// 2: glowing acid / ichor — subtle emissive glow & meniscus
-	float4( 0.012, 0.11,  0.010, 3.2 ),
-	// 3: matte soot / scorch — ZERO meniscus rim
-	float4( 0.0,   0.0,   0.0,   0.0 ),
-	// 4: corruption / ooze — subtle emissive
-	float4( 0.040, 0.006, 0.055, 2.2 ),
-	// 5: oil / dark water — raised meniscus
-	float4( 0.0,   0.0,   0.0,   3.4 ),
-	// 6: frost / rime
-	float4( 0.0,   0.0,   0.0,   0.8 ),
-	// 7: custom mud / rust
-	float4( 0.0,   0.0,   0.0,   0.5 )
-};
-
-static const float4 kSplatKeepFleck[8] =
-{
-	// 0: clean (unused)
-	float4( 1.00, 0.00, 0.0, 0.0 ),
-	// 1: arterial blood — subtle interior flecks
-	float4( 0.25, 0.35, 0.0, 0.0 ),
-	// 2: glowing acid / ichor
-	float4( 0.30, 0.45, 0.0, 0.0 ),
-	// 3: matte soot / scorch — 100% preserved underlying brick/metal normals, 0 flecks
-	float4( 1.00, 0.00, 0.0, 0.0 ),
-	// 4: corruption / ooze
-	float4( 0.45, 0.30, 0.0, 0.0 ),
-	// 5: oil / dark water
-	float4( 0.25, 0.15, 0.0, 0.0 ),
-	// 6: frost / rime
-	float4( 0.72, 0.25, 0.0, 0.0 ),
-	// 7: custom mud / rust
-	float4( 0.78, 0.00, 0.0, 0.0 )
-};
-
 SplatPaletteEntry GetSplatPalette( uint idx )
 {
-	const uint i = idx & 7u;
-	const float4 ar = kSplatAlbedoRough[ i ];
-	const float4 em = kSplatEmissiveMeniscus[ i ];
-	const float4 kf = kSplatKeepFleck[ i ];
 	SplatPaletteEntry e;
-	e.albedo                = ar.rgb;
-	e.roughness             = ar.a;
-	e.emissive              = em.rgb;
-	e.meniscusScale         = em.a;
-	e.baseNormalKeep        = kf.x;
-	e.parallaxFleckStrength = kf.y;
+	switch( idx & 7u )
+	{
+		case 1u: // arterial blood - deep crimson glossy liquid, raised meniscus rim, subtle interior flecks
+			e.albedo                = float3( 0.14,  0.008, 0.006 );
+			e.roughness             = 0.06;
+			e.emissive              = float3( 0.0,   0.0,   0.0 );
+			e.meniscusScale         = 3.6;
+			e.baseNormalKeep        = 0.25;
+			e.parallaxFleckStrength = 0.35;
+			break;
+		case 2u: // glowing acid / ichor - vivid acid green glossy liquid, subtle emissive glow & meniscus
+			e.albedo                = float3( 0.06,  0.28,  0.025 );
+			e.roughness             = 0.10;
+			e.emissive              = float3( 0.012, 0.11,  0.010 );
+			e.meniscusScale         = 3.2;
+			e.baseNormalKeep        = 0.30;
+			e.parallaxFleckStrength = 0.45;
+			break;
+		case 3u: // matte soot / scorch - ZERO meniscus rim, 100% preserved underlying brick/metal normals, 0 flecks
+			e.albedo                = float3( 0.018, 0.017, 0.016 );
+			e.roughness             = 0.86;
+			e.emissive              = float3( 0.0,   0.0,   0.0 );
+			e.meniscusScale         = 0.0;
+			e.baseNormalKeep        = 1.00;
+			e.parallaxFleckStrength = 0.00;
+			break;
+		case 4u: // corruption / ooze - dark violet-magenta semi-glossy, subtle emissive
+			e.albedo                = float3( 0.08,  0.015, 0.11 );
+			e.roughness             = 0.22;
+			e.emissive              = float3( 0.040, 0.006, 0.055 );
+			e.meniscusScale         = 2.2;
+			e.baseNormalKeep        = 0.45;
+			e.parallaxFleckStrength = 0.30;
+			break;
+		case 5u: // oil / dark water - mirror-glossy dark liquid, raised meniscus
+			e.albedo                = float3( 0.015, 0.018, 0.022 );
+			e.roughness             = 0.04;
+			e.emissive              = float3( 0.0,   0.0,   0.0 );
+			e.meniscusScale         = 3.4;
+			e.baseNormalKeep        = 0.25;
+			e.parallaxFleckStrength = 0.15;
+			break;
+		case 6u: // frost / rime - pale icy semi-rough crust
+			e.albedo                = float3( 0.58,  0.72,  0.84 );
+			e.roughness             = 0.32;
+			e.emissive              = float3( 0.0,   0.0,   0.0 );
+			e.meniscusScale         = 0.8;
+			e.baseNormalKeep        = 0.72;
+			e.parallaxFleckStrength = 0.25;
+			break;
+		case 7u: // custom mud / rust palette entry
+			e.albedo                = float3( 0.16,  0.09,  0.04 );
+			e.roughness             = 0.68;
+			e.emissive              = float3( 0.0,   0.0,   0.0 );
+			e.meniscusScale         = 0.5;
+			e.baseNormalKeep        = 0.78;
+			e.parallaxFleckStrength = 0.00;
+			break;
+		default: // 0: clean (unused)
+			e.albedo                = float3( 0.0,   0.0,   0.0 );
+			e.roughness             = 1.00;
+			e.emissive              = float3( 0.0,   0.0,   0.0 );
+			e.meniscusScale         = 0.0;
+			e.baseNormalKeep        = 1.00;
+			e.parallaxFleckStrength = 0.00;
+			break;
+	}
 	return e;
 }
 

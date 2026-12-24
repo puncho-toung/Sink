@@ -64,14 +64,15 @@ float3 ApplyWindSwayOS( float3 posOS, float3 normalOS, float4 vertexColor, float
 		const float flutterAmp = f16tof32( packedZ & 0x7FFFu ) * windSpeed;
 		const float invHeightScale = f16tof32( ( packedZ >> 16 ) & 0x7FFFu );
 
-		// For static .proc world brushes, arbitrary world Z cannot serve as height above root (negative Z
-		// would freeze sway at 0 and high Z would detach the entire brush at h = 1). Anchor height via
-		// vertex color weight instead, and add a gentle low-frequency XY phase so separate bushes decorrelate.
+		// For static .proc world brushes (A-P2-18), CPU passes per-surface world baseZ in phase (dirPhase.w).
+		// Anchor height above baseZ and modulate by vertex color weight so uncolored brushes (opaqueWhite)
+		// anchor cleanly at baseZ while vertex-painted roots still attenuate to 0.
 		const float h = isWorldBrush
-			? saturate( max( vertexColor.b, max( vertexColor.r, vertexColor.g ) ) )
+			? ( saturate( ( posOS.z - phase ) * invHeightScale ) * saturate( max( vertexColor.b, max( vertexColor.r, vertexColor.g ) ) ) )
 			: saturate( max( posOS.z, 0.0 ) * invHeightScale );
 		const float hBend = h * h;
-		const float trunkPhase = isWorldBrush ? ( phase + dot( posOS.xy, float2( 0.008, 0.006 ) ) ) : phase;
+		const float entityPhase = isWorldBrush ? 0.0 : phase;
+		const float trunkPhase = isWorldBrush ? dot( posOS.xy, float2( 0.008, 0.006 ) ) : phase;
 
 		// Tier 1: primary trunk bend along wind direction + low-frequency gust modulation
 		const float trunkWave = sin( t * 1.35 + trunkPhase ) + 0.45 * sin( t * 0.61 + trunkPhase * 1.7 );
@@ -84,13 +85,13 @@ float3 ApplyWindSwayOS( float3 posOS, float3 normalOS, float4 vertexColor, float
 
 		// Tier 2: secondary branch sway
 		const float branchWeight = h * saturate( vertexColor.r );
-		const float branchPhase = phase * 1.31 + dot( posOS.xy, float2( 0.031, 0.027 ) );
+		const float branchPhase = entityPhase * 1.31 + dot( posOS.xy, float2( 0.031, 0.027 ) );
 		const float branchWave = sin( t * 2.45 + branchPhase ) + 0.35 * cos( t * 3.87 + branchPhase * 1.4 );
 		delta += ( ortho * 0.75 + float3( 0.0, 0.0, 0.25 ) ) * ( branchAmp * branchWeight * branchWave );
 
 		// Tier 3: high-frequency leaf edge flutter / scrumble
 		const float flutterWeight = h * saturate( vertexColor.g );
-		const float flutterPhase = phase * 2.13 + dot( posOS, float3( 0.11, 0.13, 0.09 ) );
+		const float flutterPhase = entityPhase * 2.13 + dot( posOS, float3( 0.11, 0.13, 0.09 ) );
 		const float flutterWave = sin( t * 6.8 + flutterPhase ) * cos( t * 4.3 + flutterPhase * 0.7 );
 		const float nLen = length( normalOS );
 		const float3 flutterAxis = ( nLen > 1e-4 ) ? ( normalOS / nLen ) : ortho;

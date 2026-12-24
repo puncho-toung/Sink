@@ -1409,6 +1409,17 @@ static bool StaticGrowBuffer( _bufferType_& live, const int64 newBytes, const in
 }
 //puncho end
 
+static void WarnOversizedDynamicAlloc( uint64 bytes )
+{
+	static std::atomic<int> s_oversizeWarnCount{ 0 };
+	const int prev = s_oversizeWarnCount.fetch_add( 1, std::memory_order_relaxed );
+	if( prev < 8 || ( ( prev + 1 ) & prev ) == 0 )
+	{
+		idLib::Warning( "idVertexCache: %llu bytes exceeds %d-byte handle limit; skipping allocation",
+						( unsigned long long )bytes, ( int )VERTCACHE_SIZE_MASK );
+	}
+}
+
 /*
 ==============
 idVertexCache::ActuallyAlloc
@@ -1416,8 +1427,13 @@ idVertexCache::ActuallyAlloc
 */
 vertCacheHandle_t idVertexCache::ActuallyAlloc( geoBufferSet_t& vcs, const void* data, int bytes, cacheType_t type, nvrhi::ICommandList* commandList )
 {
-	if( bytes <= 0 || bytes > VERTCACHE_SIZE_MASK )
+	if( bytes <= 0 )
 	{
+		return ( vertCacheHandle_t )0;
+	}
+	if( bytes > VERTCACHE_SIZE_MASK )
+	{
+		WarnOversizedDynamicAlloc( ( uint64 )bytes );
 		return ( vertCacheHandle_t )0;
 	}
 
@@ -1856,11 +1872,17 @@ idVertexCache::AllocVertex
 */
 vertCacheHandle_t idVertexCache::AllocVertex( const void* data, int num, size_t size /*= sizeof( idDrawVert ) */, nvrhi::ICommandList* commandList )
 {
-	if( num <= 0 || size == 0 || ( uint64 )num * ( uint64 )size > VERTCACHE_SIZE_MASK )
+	if( num <= 0 || size == 0 )
 	{
 		return ( vertCacheHandle_t )0;
 	}
-	return ActuallyAlloc( frameData[ listNum ], data, ( int )( ( uint64 )num * ( uint64 )size ), CACHE_VERTEX, commandList );
+	const uint64 bytes = ( uint64 )num * ( uint64 )size;
+	if( ( uint64 )size > VERTCACHE_SIZE_MASK || bytes > VERTCACHE_SIZE_MASK )
+	{
+		WarnOversizedDynamicAlloc( ( ( uint64 )size > VERTCACHE_SIZE_MASK ) ? ( uint64 )size : bytes );
+		return ( vertCacheHandle_t )0;
+	}
+	return ActuallyAlloc( frameData[ listNum ], data, ( int )bytes, CACHE_VERTEX, commandList );
 }
 
 /*
@@ -1870,11 +1892,17 @@ idVertexCache::AllocIndex
 */
 vertCacheHandle_t idVertexCache::AllocIndex( const void* data, int num, size_t size /*= sizeof( triIndex_t ) */, nvrhi::ICommandList* commandList )
 {
-	if( num <= 0 || size == 0 || ( uint64 )num * ( uint64 )size > VERTCACHE_SIZE_MASK )
+	if( num <= 0 || size == 0 )
 	{
 		return ( vertCacheHandle_t )0;
 	}
-	return ActuallyAlloc( frameData[ listNum ], data, ( int )( ( uint64 )num * ( uint64 )size ), CACHE_INDEX, commandList );
+	const uint64 bytes = ( uint64 )num * ( uint64 )size;
+	if( ( uint64 )size > VERTCACHE_SIZE_MASK || bytes > VERTCACHE_SIZE_MASK )
+	{
+		WarnOversizedDynamicAlloc( ( ( uint64 )size > VERTCACHE_SIZE_MASK ) ? ( uint64 )size : bytes );
+		return ( vertCacheHandle_t )0;
+	}
+	return ActuallyAlloc( frameData[ listNum ], data, ( int )bytes, CACHE_INDEX, commandList );
 }
 
 /*
@@ -1884,11 +1912,17 @@ idVertexCache::AllocJoint
 */
 vertCacheHandle_t idVertexCache::AllocJoint( const void* data, int num, size_t size /*= sizeof( idJointMat ) */, nvrhi::ICommandList* commandList )
 {
-	if( num <= 0 || size == 0 || ( uint64 )num * ( uint64 )size > VERTCACHE_SIZE_MASK )
+	if( num <= 0 || size == 0 )
 	{
 		return ( vertCacheHandle_t )0;
 	}
-	return ActuallyAlloc( frameData[ listNum ], data, ( int )( ( uint64 )num * ( uint64 )size ), CACHE_JOINT, commandList );
+	const uint64 bytes = ( uint64 )num * ( uint64 )size;
+	if( ( uint64 )size > VERTCACHE_SIZE_MASK || bytes > VERTCACHE_SIZE_MASK )
+	{
+		WarnOversizedDynamicAlloc( ( ( uint64 )size > VERTCACHE_SIZE_MASK ) ? ( uint64 )size : bytes );
+		return ( vertCacheHandle_t )0;
+	}
+	return ActuallyAlloc( frameData[ listNum ], data, ( int )bytes, CACHE_JOINT, commandList );
 }
 
 /*

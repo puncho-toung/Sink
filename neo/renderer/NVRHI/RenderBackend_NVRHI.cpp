@@ -847,6 +847,8 @@ void idRenderBackend::UploadDepthInstances( uint32_t baseInstance, const depthIn
 	}
 	const int slot = depthInstanceFrameSlot % NUM_FRAME_DATA;
 	commandList->writeBuffer( depthInstanceBuffers[slot], data, ( size_t )count * sizeof( depthInstance_t ), ( size_t )baseInstance * sizeof( depthInstance_t ) );
+	commandList->setBufferState( depthInstanceBuffers[slot], nvrhi::ResourceStates::ShaderResource );
+	commandList->commitBarriers();
 	ResetGraphicsStateCache();
 }
 

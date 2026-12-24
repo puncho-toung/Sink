@@ -205,7 +205,11 @@ protected:
 
 	nvrhi::ITexture* GetCurrentBackBuffer() override
 	{
-		return m_SwapChainImages[m_SwapChainIndex].rhiHandle;
+		if( m_SwapChainIndex < m_SwapChainImages.size() )
+		{
+			return m_SwapChainImages[m_SwapChainIndex].rhiHandle;
+		}
+		return nullptr;
 	}
 	nvrhi::ITexture* GetBackBuffer( uint32_t index ) override
 	{
@@ -401,6 +405,8 @@ private:
 	std::vector<vk::Semaphore> m_AcquireSemaphores;
 	std::vector<vk::Semaphore> m_RenderFinishedSemaphores;
 	size_t m_AcquireSemaphoreIndex = 0;
+	bool m_SwapChainSuboptimalOrOutOfDate = false;
+	bool m_AcquiredThisFrame = false;
 
 	nvrhi::EventQueryHandle m_FrameWaitQuery;
 
@@ -444,9 +450,9 @@ private:
 	{
 		if( !m_SwapChain )
 		{
-			return false;
+			return m_SwapChainSuboptimalOrOutOfDate;
 		}
-		return ChoosePresentMode( m_RequestedVSync ) != m_ActivePresentMode;
+		return m_SwapChainSuboptimalOrOutOfDate || ( ChoosePresentMode( m_RequestedVSync ) != m_ActivePresentMode );
 	}
 
 	// SRS - flag indicating support for presentation timing via VK_GOOGLE_display_timing extension
@@ -1714,6 +1720,8 @@ void DeviceManager_VK::destroySwapChain()
 		sci.rhiHandle = nullptr;
 	}
 
+	m_AcquiredThisFrame = false;
+
 	if( m_SwapChain )
 	{
 		m_VulkanDevice.destroySwapchainKHR( m_SwapChain );
@@ -1733,6 +1741,11 @@ bool DeviceManager_VK::createSwapChain()
 	auto surfaceCaps = m_VulkanPhysicalDevice.getSurfaceCapabilitiesKHR( m_WindowSurface );
 	m_DeviceParams.backBufferWidth = idMath::ClampInt( surfaceCaps.minImageExtent.width, surfaceCaps.maxImageExtent.width, m_DeviceParams.backBufferWidth );
 	m_DeviceParams.backBufferHeight = idMath::ClampInt( surfaceCaps.minImageExtent.height, surfaceCaps.maxImageExtent.height, m_DeviceParams.backBufferHeight );
+	if( m_DeviceParams.backBufferWidth == 0 || m_DeviceParams.backBufferHeight == 0 )
+	{
+		m_SwapChainSuboptimalOrOutOfDate = true;
+		return false;
+	}
 
 	vk::Extent2D extent = vk::Extent2D( m_DeviceParams.backBufferWidth, m_DeviceParams.backBufferHeight );
 
@@ -1810,6 +1823,8 @@ bool DeviceManager_VK::createSwapChain()
 	}
 
 	m_SwapChainIndex = 0;
+	m_SwapChainSuboptimalOrOutOfDate = false;
+	m_AcquiredThisFrame = false;
 
 	return true;
 }
@@ -2188,25 +2203,81 @@ void DeviceManager_VK::BeginFrame()
 	}
 	commonLocal.SetRendererGpuMemoryMB( gpuMemoryAllocated / 1024 / 1024 );
 
+	m_AcquiredThisFrame = false;
+
+	if( !m_SwapChain || m_SwapChainImages.empty() || m_AcquireSemaphores.empty() )
+	{
+		m_SwapChainSuboptimalOrOutOfDate = true;
+		return;
+	}
+
 	vk::Semaphore acquireSem = m_AcquireSemaphores[m_AcquireSemaphoreIndex];
 	m_AcquireSemaphoreIndex = ( m_AcquireSemaphoreIndex + 1 ) % m_AcquireSemaphores.size();
 
-	const vk::Result res = m_VulkanDevice.acquireNextImageKHR( m_SwapChain,
-						   std::numeric_limits<uint64_t>::max(), // timeout
-						   acquireSem,
-						   vk::Fence(),
-						   &m_SwapChainIndex );
+	vk::Result res = m_VulkanDevice.acquireNextImageKHR( m_SwapChain,
+					 std::numeric_limits<uint64_t>::max(), // timeout
+					 acquireSem,
+					 vk::Fence(),
+					 &m_SwapChainIndex );
 
-	assert( res == vk::Result::eSuccess || res == vk::Result::eSuboptimalKHR );
+	if( res == vk::Result::eErrorOutOfDateKHR )
+	{
+		m_SwapChainSuboptimalOrOutOfDate = true;
+		vk::SurfaceCapabilitiesKHR surfaceCaps = {};
+		if( m_VulkanPhysicalDevice.getSurfaceCapabilitiesKHR( m_WindowSurface, &surfaceCaps ) == vk::Result::eSuccess
+				&& surfaceCaps.maxImageExtent.width > 0 && surfaceCaps.maxImageExtent.height > 0 )
+		{
+			if( surfaceCaps.currentExtent.width != std::numeric_limits<uint32_t>::max()
+					&& surfaceCaps.currentExtent.width > 0 && surfaceCaps.currentExtent.height > 0 )
+			{
+				m_DeviceParams.backBufferWidth = surfaceCaps.currentExtent.width;
+				m_DeviceParams.backBufferHeight = surfaceCaps.currentExtent.height;
+			}
+			BackBufferResizing();
+			ResizeSwapChain();
+			GetWindowDimensions( glConfig.nativeScreenWidth, glConfig.nativeScreenHeight );
+			BackBufferResized();
 
-	m_NvrhiDevice->queueWaitForSemaphore( nvrhi::CommandQueue::Graphics, acquireSem, 0 );
+			if( m_SwapChain && !m_SwapChainImages.empty() && !m_AcquireSemaphores.empty() )
+			{
+				acquireSem = m_AcquireSemaphores[m_AcquireSemaphoreIndex];
+				m_AcquireSemaphoreIndex = ( m_AcquireSemaphoreIndex + 1 ) % m_AcquireSemaphores.size();
+				res = m_VulkanDevice.acquireNextImageKHR( m_SwapChain,
+					  std::numeric_limits<uint64_t>::max(), // timeout
+					  acquireSem,
+					  vk::Fence(),
+					  &m_SwapChainIndex );
+			}
+		}
+	}
+
+	if( res == vk::Result::eSuccess || res == vk::Result::eSuboptimalKHR )
+	{
+		m_AcquiredThisFrame = true;
+		if( res == vk::Result::eSuboptimalKHR )
+		{
+			m_SwapChainSuboptimalOrOutOfDate = true;
+		}
+		m_NvrhiDevice->queueWaitForSemaphore( nvrhi::CommandQueue::Graphics, acquireSem, 0 );
+	}
+	else
+	{
+		m_SwapChainSuboptimalOrOutOfDate = true;
+		if( !m_SwapChainImages.empty() && m_SwapChainIndex >= m_SwapChainImages.size() )
+		{
+			m_SwapChainIndex = 0;
+		}
+	}
 }
 
 void DeviceManager_VK::EndFrame()
 {
 	OPTICK_CATEGORY( "Vulkan_EndFrame", Optick::Category::Wait );
 
-	m_NvrhiDevice->queueSignalSemaphore( nvrhi::CommandQueue::Graphics, m_RenderFinishedSemaphores[m_SwapChainIndex], 0 );
+	if( m_AcquiredThisFrame && m_SwapChainIndex < m_RenderFinishedSemaphores.size() )
+	{
+		m_NvrhiDevice->queueSignalSemaphore( nvrhi::CommandQueue::Graphics, m_RenderFinishedSemaphores[m_SwapChainIndex], 0 );
+	}
 
 	// SRS - Don't need barrier commandlist if EndFrame() is called before executeCommandList() in idRenderBackend::GL_EndFrame()
 	//m_BarrierCommandList->open(); // umm...
@@ -2228,31 +2299,39 @@ void DeviceManager_VK::Present()
 	OPTICK_CATEGORY( "Vulkan_Present", Optick::Category::Wait );
 	OPTICK_TAG( "Frame", idLib::frameNumber - 1 );
 
-	void* pNext = nullptr;
-#if USE_OPTICK
-	// SRS - if display timing enabled, define the presentID for labeling the Optick GPU VSync / Present queue
-	vk::PresentTimeGOOGLE presentTime = vk::PresentTimeGOOGLE()
-										.setPresentID( idLib::frameNumber - 1 );
-	vk::PresentTimesInfoGOOGLE presentTimesInfo = vk::PresentTimesInfoGOOGLE()
-			.setSwapchainCount( 1 )
-			.setPTimes( &presentTime );
-	if( displayTimingEnabled )
+	if( m_AcquiredThisFrame && m_SwapChain && m_SwapChainIndex < m_RenderFinishedSemaphores.size() )
 	{
-		pNext = &presentTimesInfo;
-	}
+		void* pNext = nullptr;
+#if USE_OPTICK
+		// SRS - if display timing enabled, define the presentID for labeling the Optick GPU VSync / Present queue
+		vk::PresentTimeGOOGLE presentTime = vk::PresentTimeGOOGLE()
+											.setPresentID( idLib::frameNumber - 1 );
+		vk::PresentTimesInfoGOOGLE presentTimesInfo = vk::PresentTimesInfoGOOGLE()
+				.setSwapchainCount( 1 )
+				.setPTimes( &presentTime );
+		if( displayTimingEnabled )
+		{
+			pNext = &presentTimesInfo;
+		}
 #endif
 
-	vk::Semaphore renderFinishedSem = m_RenderFinishedSemaphores[m_SwapChainIndex];
-	vk::PresentInfoKHR info = vk::PresentInfoKHR()
-							  .setWaitSemaphoreCount( 1 )
-							  .setPWaitSemaphores( &renderFinishedSem )
-							  .setSwapchainCount( 1 )
-							  .setPSwapchains( &m_SwapChain )
-							  .setPImageIndices( &m_SwapChainIndex )
-							  .setPNext( pNext );
+		vk::Semaphore renderFinishedSem = m_RenderFinishedSemaphores[m_SwapChainIndex];
+		vk::PresentInfoKHR info = vk::PresentInfoKHR()
+								  .setWaitSemaphoreCount( 1 )
+								  .setPWaitSemaphores( &renderFinishedSem )
+								  .setSwapchainCount( 1 )
+								  .setPSwapchains( &m_SwapChain )
+								  .setPImageIndices( &m_SwapChainIndex )
+								  .setPNext( pNext );
 
-	const vk::Result res = m_PresentQueue.presentKHR( &info );
-	assert( res == vk::Result::eSuccess || res == vk::Result::eErrorOutOfDateKHR || res == vk::Result::eSuboptimalKHR );
+		const vk::Result res = m_PresentQueue.presentKHR( &info );
+		if( res == vk::Result::eErrorOutOfDateKHR || res == vk::Result::eSuboptimalKHR )
+		{
+			m_SwapChainSuboptimalOrOutOfDate = true;
+		}
+		assert( res == vk::Result::eSuccess || res == vk::Result::eErrorOutOfDateKHR || res == vk::Result::eSuboptimalKHR );
+	}
+	m_AcquiredThisFrame = false;
 
 	// SRS - The following event queries provide explicit CPU/GPU synchronization (supports validation layer if enabled)
 	if constexpr( NUM_FRAME_DATA > 2 )

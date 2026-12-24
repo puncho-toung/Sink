@@ -1480,26 +1480,10 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			const bool woundedStage = woundedSurf && !surf->space->isGuiSurface && !pStage->texture.cinematic && pStage->texture.texgen == TG_EXPLICIT;
 			idImage* emissiveMaskImg = NULL;
 			bool stageEmissiveBound = false;
-			if( emissiveStage && woundedStage )
+			if( emissiveStage )
 			{
-				// P1-WOUND-SHADING: clip emissive stages on wounded models so glowing eyes/emissives
-				// never float inside wound holes; preserve HDR emissiveScale via vertex/GL color.
-				idVec4 woundedEmissiveColor = color;
-				woundedEmissiveColor[0] *= emissiveScale;
-				woundedEmissiveColor[1] *= emissiveScale;
-				woundedEmissiveColor[2] *= emissiveScale;
-				GL_Color( woundedEmissiveColor );
-				renderProgManager.BindShader_TextureVertexColorWound( surf->jointCache != 0, false );
-				if( pStage->hasAlphaTest )
-				{
-					const idVec4 alphaParms( regs[ pStage->alphaTestRegister ], 0.0f, 0.0f, 0.0f );
-					renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, alphaParms.ToFloatPtr() );
-					alphaTestExtParmsDirty = true;
-				}
-			}
-			else if( emissiveStage )
-			{
-				// ---- WP-E1 ( Wave 2C ): emissive stage checked BEFORE soft-particle path ( mutual exclusion ) ----
+				// ---- WP-E1 ( Wave 2C ) + A-P2-14: emissive stage checked BEFORE soft-particle path ( mutual exclusion );
+				// wounded emissive stages keep HDR emissiveScale in rpAlphaTest.y, t_EmissiveMask, froxel fog, and GlowTwin(). ----
 				if( surf->softParticle != 0 )
 				{
 					static bool warnedSoftEmissive = false;
@@ -1509,7 +1493,11 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 						common->Warning( "material '%s': soft-particle skipped on emissive stage (mutually exclusive)", shader->GetName() );
 					}
 				}
-				if( fogKind >= 0 )
+				if( woundedStage )
+				{
+					renderProgManager.BindShader_TextureVertexColorWoundEmissive( fogKind >= 0 );
+				}
+				else if( fogKind >= 0 )
 				{
 					renderProgManager.BindShader_TextureVertexColorEmissiveFog();
 				}
@@ -1597,11 +1585,11 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			{
 				renderProgManager.BindShader_Bink();
 			}
-			else if( woundedStage )
+			else if( woundedStage && !surf->softParticle )
 			{
-				// P1-WOUND-SHADING: clip additive/blend shader stages on wounded models (skinned or unskinned)
-				// so emissive eyes/overlays/decals do not float inside cutout holes.
-				renderProgManager.BindShader_TextureVertexColorWound( surf->jointCache != 0, false );
+				// P1-WOUND-SHADING + A-P2-15: clip additive/blend stages on wounded models while preserving
+				// froxel fog, soft-particle fade (for surf->softParticle != 0), and GlowTwin() bloom mask.
+				renderProgManager.BindShader_TextureVertexColorWound( surf->jointCache != 0, false, fogKind >= 0 );
 				if( pStage->hasAlphaTest )
 				{
 					const idVec4 alphaParms( regs[ pStage->alphaTestRegister ], 0.0f, 0.0f, 0.0f );
@@ -1683,11 +1671,17 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 					// ---- END TRACK T ----
 					if( !woundedSurf && !surf->space->isGuiSurface && r_windSway.GetBool() && shader->HasWindSway() )
 					{
-						// P1-WINDSWAY + P1-WOUND-SHADING: guard wind sway with !R_SurfaceIsWounded(surf) and
-						// preserve wind sway even when froxel fog is active (fogKind >= 0) so swayed geometry
-						// matches the depth prepass EQUAL test instead of snapping to unswayed positions.
-						RB_SetWindSwayParms( surf->space, shader );
-						renderProgManager.BindShader_TextureVertexColorWindSway();
+						// P1-WINDSWAY + A-P2-16 + A-P2-18: preserve wind sway with froxel fog, GlowTwin() bloom mask,
+						// and per-surface world-space baseZ anchoring.
+						RB_SetWindSwayParms( surf->space, shader, ( surf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f );
+						if( fogKind >= 0 )
+						{
+							renderProgManager.BindShader_TextureVertexColorWindSwayFog();
+						}
+						else
+						{
+							renderProgManager.BindShader_TextureVertexColorWindSway();
+						}
 					}
 					else if( fogKind >= 0 )
 					{

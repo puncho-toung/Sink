@@ -219,6 +219,7 @@ namespace
 		HMONITOR				lastMonitor = NULL;
 		rationalRefreshInfo_t	lastRefreshInfo;
 		bool					hasLastRefreshInfo = false;
+		bool					stopTimedOut = false;
 		uint32					loggedGeneration = 0;
 		bool					lastLoggedVrr = false;
 		bool					hasLoggedAny = false;
@@ -635,26 +636,32 @@ namespace
 		return 0;
 	}
 
-	void StopVrrProbeThread()
+	void StopVrrProbeThread( bool isShutdown = false )
 	{
 		s_vrrProbe.threadGen.fetch_add( 1u, std::memory_order_acq_rel );
 		s_vrrProbe.stopRequested.store( true, std::memory_order_release );
 		if( s_vrrProbe.threadHandle != NULL )
 		{
-			// Wait cleanly up to 2000 ms for the blocking D3DKMT vblank wait to return and exit.
-			// Only close the handle once the thread has actually terminated so shutdown never races it.
-			const DWORD waitRes = WaitForSingleObject( s_vrrProbe.threadHandle, 2000 );
+			// Wait cleanly up to 2000 ms on shutdown, 250 ms once at runtime, and 0 ms on subsequent
+			// per-frame polls if a prior stop already timed out inside a hung kernel vblank wait.
+			const DWORD timeoutMs = isShutdown ? 2000u : ( s_vrrProbe.stopTimedOut ? 0u : 250u );
+			const DWORD waitRes = WaitForSingleObject( s_vrrProbe.threadHandle, timeoutMs );
 			if( waitRes == WAIT_OBJECT_0 )
 			{
 				CloseHandle( s_vrrProbe.threadHandle );
 				s_vrrProbe.threadHandle = NULL;
+				s_vrrProbe.stopTimedOut = false;
+			}
+			else if( waitRes == WAIT_TIMEOUT )
+			{
+				s_vrrProbe.stopTimedOut = true;
 			}
 		}
 	}
 
 	void StartVrrProbeThread( const rationalRefreshInfo_t& info )
 	{
-		StopVrrProbeThread();
+		StopVrrProbeThread( false );
 
 		s_vrrProbe.lastMonitor = ( win32.hWnd != NULL ) ? MonitorFromWindow( win32.hWnd, MONITOR_DEFAULTTOPRIMARY ) : NULL;
 		s_vrrProbe.lastRefreshInfo = info;
@@ -678,6 +685,7 @@ namespace
 			{
 				CloseHandle( s_vrrProbe.threadHandle );
 				s_vrrProbe.threadHandle = NULL;
+				s_vrrProbe.stopTimedOut = false;
 			}
 			else
 			{
@@ -712,6 +720,7 @@ namespace
 		s_vrrProbe.threadHandle = CreateThread( NULL, 0, VrrProbeThreadProc, pArgs, 0, &tid );
 		if( s_vrrProbe.threadHandle != NULL )
 		{
+			s_vrrProbe.stopTimedOut = false;
 			// Use ABOVE_NORMAL priority (never BELOW_NORMAL) so vblank timestamp measurements
 			// are not preempted by shader compilation or heavy game-thread bursts.
 			SetThreadPriority( s_vrrProbe.threadHandle, THREAD_PRIORITY_ABOVE_NORMAL );
@@ -756,17 +765,20 @@ uint64 Sys_GetLastVBlankMicroSec()
 
 void Sys_SyncDisplayPacingState()
 {
-	if( win32.hWnd != NULL )
+	const HMONITOR curMon = ( win32.hWnd != NULL ) ? MonitorFromWindow( win32.hWnd, MONITOR_DEFAULTTOPRIMARY ) : NULL;
+	if( curMon != NULL && curMon != s_vrrProbe.lastMonitor )
 	{
-		HMONITOR curMon = MonitorFromWindow( win32.hWnd, MONITOR_DEFAULTTOPRIMARY );
-		if( curMon != NULL && curMon != s_vrrProbe.lastMonitor )
-		{
-			s_vrrProbe.displayChanged.store( true, std::memory_order_release );
-		}
+		s_vrrProbe.displayChanged.store( true, std::memory_order_release );
 	}
 
 	if( s_vrrProbe.displayChanged.exchange( false, std::memory_order_acq_rel ) )
 	{
+		if( curMon != NULL )
+		{
+			s_vrrProbe.lastMonitor = curMon;
+		}
+		s_vrrProbe.probeFailed.store( false, std::memory_order_release );
+
 		rationalRefreshInfo_t info;
 		if( QueryRationalDisplayRefresh( win32.hWnd, NULL, info ) )
 		{
@@ -776,6 +788,16 @@ void Sys_SyncDisplayPacingState()
 							info.numerator, info.denominator );
 			StartVrrProbeThread( info );
 		}
+		else
+		{
+			if( s_vrrProbe.threadHandle != NULL )
+			{
+				StopVrrProbeThread( false );
+			}
+			s_vrrProbe.hasLastRefreshInfo = false;
+			s_vrrProbe.probedVrr.store( false, std::memory_order_release );
+			s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+		}
 	}
 
 	const int mode = r_vrrPacing.GetInteger();
@@ -783,7 +805,7 @@ void Sys_SyncDisplayPacingState()
 	{
 		if( s_vrrProbe.threadHandle != NULL )
 		{
-			StopVrrProbeThread();
+			StopVrrProbeThread( false );
 		}
 	}
 	else if( s_vrrProbe.threadHandle == NULL && !s_vrrProbe.probeFailed.load( std::memory_order_acquire ) )
@@ -794,10 +816,21 @@ void Sys_SyncDisplayPacingState()
 			info = s_vrrProbe.lastRefreshInfo;
 			StartVrrProbeThread( info );
 		}
-		else if( QueryRationalDisplayRefresh( win32.hWnd, NULL, info ) )
+		else
 		{
-			ApplyDisplayRefreshToConfig( info );
-			StartVrrProbeThread( info );
+			if( curMon != NULL )
+			{
+				s_vrrProbe.lastMonitor = curMon;
+			}
+			if( QueryRationalDisplayRefresh( win32.hWnd, NULL, info ) )
+			{
+				ApplyDisplayRefreshToConfig( info );
+				StartVrrProbeThread( info );
+			}
+			else
+			{
+				s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+			}
 		}
 	}
 
@@ -1887,6 +1920,8 @@ bool GLimp_Init( glimpParms_t parms )
 		}
 		else
 		{
+			s_vrrProbe.lastMonitor = ( win32.hWnd != NULL ) ? MonitorFromWindow( win32.hWnd, MONITOR_DEFAULTTOPRIMARY ) : NULL;
+			s_vrrProbe.probeFailed.store( true, std::memory_order_release );
 			glConfig.displayFrequency = GetDisplayFrequency( parms );
 			glConfig.displayRefreshNumerator = ( glConfig.displayFrequency > 0 ) ? ( uint32 )glConfig.displayFrequency : 60u;
 			glConfig.displayRefreshDenominator = 1u;
@@ -1983,6 +2018,8 @@ bool GLimp_SetScreenParms( glimpParms_t parms )
 		}
 		else
 		{
+			s_vrrProbe.lastMonitor = ( win32.hWnd != NULL ) ? MonitorFromWindow( win32.hWnd, MONITOR_DEFAULTTOPRIMARY ) : NULL;
+			s_vrrProbe.probeFailed.store( true, std::memory_order_release );
 			glConfig.displayFrequency = GetDisplayFrequency( parms );
 			glConfig.displayRefreshNumerator = ( glConfig.displayFrequency > 0 ) ? ( uint32 )glConfig.displayFrequency : 60u;
 			glConfig.displayRefreshDenominator = 1u;
@@ -2029,7 +2066,7 @@ subsystem.
 */
 void GLimp_Shutdown()
 {
-	StopVrrProbeThread();
+	StopVrrProbeThread( true );
 
 	if( deviceManager )
 	{

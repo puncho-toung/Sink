@@ -959,105 +959,110 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	break;
 	case BINDING_LAYOUT_TEXTURE_WOUND:
-	{
-		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
-										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
-										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
-		if( desc[0].bindings.empty() )
-		{
-			desc[0].bindings =
-			{
-				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
-				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
-			};
-		}
-		else
-		{
-			auto& bindings = desc[0].bindings;
-			bindings[0] = uniformsBindingSetItem;
-			bindings[1].resourceHandle = woundsBuf;
-			bindings[2].resourceHandle = woundMaskTex;
-		}
-
-		nvrhi::ITexture* tex0 = R_SafeBindTex( GetImageAt( 0 ), globalImages->blackImage );
-		nvrhi::ISampler* samp0 = R_SafeBindSampler( GetImageAt( 0 ), globalImages->blackImage, samplerCache );
-		if( desc[1].bindings.empty() )
-		{
-			desc[1].bindings =
-			{
-				nvrhi::BindingSetItem::Texture_SRV( 0, tex0 )
-			};
-		}
-		else
-		{
-			desc[1].bindings[0].resourceHandle = tex0;
-		}
-
-		if( desc[2].bindings.empty() )
-		{
-			desc[2].bindings =
-			{
-				nvrhi::BindingSetItem::Sampler( 0, samp0 )
-			};
-		}
-		else
-		{
-			desc[2].bindings[0].resourceHandle = samp0;
-		}
-	}
-	break;
+	case BINDING_LAYOUT_TEXTURE_WOUND_FOG:
 	case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED:
+	case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG:
+	case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE:
+	case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG:
 	{
+		const bool skinned = ( type == BINDING_LAYOUT_TEXTURE_WOUND_SKINNED || type == BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG );
+		const bool emissive = ( type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE || type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG );
+		const bool fog = ( type == BINDING_LAYOUT_TEXTURE_WOUND_FOG || type == BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG || type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG );
+
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
 		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
-		if( desc[0].bindings.empty() )
+		if( skinned )
 		{
-			desc[0].bindings =
+			if( desc[0].bindings.empty() )
 			{
-				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
-				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
-			};
+				desc[0].bindings =
+				{
+					uniformsBindingSetItem,
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+					nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
+				};
+			}
+			else
+			{
+				auto& bindings = desc[0].bindings;
+				bindings[0] = uniformsBindingSetItem;
+				bindings[1].resourceHandle = currentJointBuffer;
+				bindings[1].range = jointBufferRange;
+				bindings[2].resourceHandle = woundsBuf;
+				bindings[3].resourceHandle = woundMaskTex;
+			}
 		}
 		else
 		{
-			auto& bindings = desc[0].bindings;
-			bindings[0] = uniformsBindingSetItem;
-			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = jointBufferRange;
-			bindings[2].resourceHandle = woundsBuf;
-			bindings[3].resourceHandle = woundMaskTex;
+			if( desc[0].bindings.empty() )
+			{
+				desc[0].bindings =
+				{
+					uniformsBindingSetItem,
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+					nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
+				};
+			}
+			else
+			{
+				auto& bindings = desc[0].bindings;
+				bindings[0] = uniformsBindingSetItem;
+				bindings[1].resourceHandle = woundsBuf;
+				bindings[2].resourceHandle = woundMaskTex;
+			}
 		}
 
 		nvrhi::ITexture* tex0 = R_SafeBindTex( GetImageAt( 0 ), globalImages->blackImage );
 		nvrhi::ISampler* samp0 = R_SafeBindSampler( GetImageAt( 0 ), globalImages->blackImage, samplerCache );
-		if( desc[1].bindings.empty() )
+		if( emissive )
 		{
-			desc[1].bindings =
+			nvrhi::ITexture* tex1 = R_SafeBindTex( GetImageAt( 1 ), globalImages->blackImage );
+			if( desc[1].bindings.empty() )
 			{
-				nvrhi::BindingSetItem::Texture_SRV( 0, tex0 )
-			};
+				desc[1].bindings =
+				{
+					nvrhi::BindingSetItem::Texture_SRV( 0, tex0 ),
+					nvrhi::BindingSetItem::Texture_SRV( 1, tex1 )
+				};
+			}
+			else
+			{
+				desc[1].bindings[0].resourceHandle = tex0;
+				desc[1].bindings[1].resourceHandle = tex1;
+			}
 		}
 		else
 		{
-			desc[1].bindings[0].resourceHandle = tex0;
+			if( desc[1].bindings.empty() )
+			{
+				desc[1].bindings = { nvrhi::BindingSetItem::Texture_SRV( 0, tex0 ) };
+			}
+			else
+			{
+				desc[1].bindings[0].resourceHandle = tex0;
+			}
 		}
 
 		if( desc[2].bindings.empty() )
 		{
-			desc[2].bindings =
-			{
-				nvrhi::BindingSetItem::Sampler( 0, samp0 )
-			};
+			desc[2].bindings = { nvrhi::BindingSetItem::Sampler( 0, samp0 ) };
 		}
 		else
 		{
 			desc[2].bindings[0].resourceHandle = samp0;
+		}
+
+		if( fog )
+		{
+			desc[3].bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
+				nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
+				nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
+			};
 		}
 	}
 	break;
@@ -2825,6 +2830,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	break;
 	case BINDING_LAYOUT_TEXTURE_FOG:
+	case BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG:
 	{
 		if( desc[0].bindings.empty() )
 		{

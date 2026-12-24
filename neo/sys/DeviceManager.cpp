@@ -132,7 +132,7 @@ DefaultMessageCallback& DefaultMessageCallback::GetInstance()
 
 static thread_local int tlsSoftErrorDepth = 0;
 static thread_local int tlsSoftErrors = 0;
-static std::mutex g_nvrhiMessagePrintMutex;
+static std::recursive_mutex g_nvrhiMessagePrintMutex;
 
 void DefaultMessageCallback::BeginSoftErrors()
 {
@@ -160,13 +160,13 @@ void DefaultMessageCallback::message( nvrhi::MessageSeverity severity, const cha
 	{
 		case nvrhi::MessageSeverity::Info:
 		{
-			std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+			std::lock_guard<std::recursive_mutex> lock( g_nvrhiMessagePrintMutex );
 			common->Printf( "%s", text );
 			break;
 		}
 		case nvrhi::MessageSeverity::Warning:
 		{
-			std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+			std::lock_guard<std::recursive_mutex> lock( g_nvrhiMessagePrintMutex );
 			common->Warning( "%s", text );
 			break;
 		}
@@ -177,7 +177,7 @@ void DefaultMessageCallback::message( nvrhi::MessageSeverity severity, const cha
 			{
 				tlsSoftErrors++;
 				totalSoftErrors.fetch_add( 1, std::memory_order_relaxed );
-				std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+				std::lock_guard<std::recursive_mutex> lock( g_nvrhiMessagePrintMutex );
 				common->Warning( "%s", text );
 				break;
 			}
@@ -185,7 +185,7 @@ void DefaultMessageCallback::message( nvrhi::MessageSeverity severity, const cha
 			if( !mainThread )
 			{
 				totalSoftErrors.fetch_add( 1, std::memory_order_relaxed );
-				std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+				std::lock_guard<std::recursive_mutex> lock( g_nvrhiMessagePrintMutex );
 				common->Warning( "[NVRHI worker error] %s", text );
 				break;
 			}
@@ -195,7 +195,7 @@ void DefaultMessageCallback::message( nvrhi::MessageSeverity severity, const cha
 			if( !mainThread )
 			{
 				totalSoftErrors.fetch_add( 1, std::memory_order_relaxed );
-				std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+				std::lock_guard<std::recursive_mutex> lock( g_nvrhiMessagePrintMutex );
 				common->Warning( "[NVRHI worker fatal] %s", text );
 				break;
 			}

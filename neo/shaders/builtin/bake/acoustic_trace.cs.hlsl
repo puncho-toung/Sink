@@ -1,11 +1,12 @@
 // acoustic_trace.cs.hlsl - GPU Vulkan RayQuery acoustic reverb baker matching Steam Audio v4.8.1 + local patches 0001/0002.
 //
 // One 256-thread workgroup per probe:
-//   Phase A: Cooperatively zero ~19.5 KiB groupshared histogram, trace numRays paths with per-ray splitmix64 RNG
-//            (uint2 software 64-bit arithmetic, zero Int64/Float64 capabilities), accumulate order-1 SH x 3-band
-//            energy histograms via groupshared FP32 CAS, and track thread-local patch-0002 probe stats.
+//   Phase A: Cooperatively zero 39,936 B groupshared fixed-point histogram (lo + hi), trace numRays paths with per-ray
+//            splitmix64 RNG (uint2 software 64-bit arithmetic, zero Int64/Float64 capabilities), accumulate order-1 SH x 3-band
+//            energy histograms via associative signed 64-bit two's-complement Q31.32 InterlockedAdd, and track thread-local
+//            patch-0002 probe stats.
 //   Phase B: Cooperatively flush the 12 * numBins histogram to u_OutHist[localProbeIdx * histProbeStride + ...].
-//   Phase C: Reuse the same ~19.5 KiB groupshared buffer for deterministic 256->1 tree reduction of the 16-uint
+//   Phase C: Reuse gsBufLo (19,968 B) for deterministic 256->1 tree reduction of the 16-uint
 //            probe stats record, written by thread 0 to u_OutStats[localProbeIdx].
 //
 // Built only for Vulkan (SPIR-V, SM 6.0, --WX) via neo/shaders/bake.cfg.
@@ -13,7 +14,7 @@
 #include "vulkan.hlsli"
 
 #define ACOUSTIC_GPU_MAX_BINS	416u
-#define ACOUSTIC_GPU_HIST_SIZE	( 12u * ACOUSTIC_GPU_MAX_BINS )	// 4992 uints = 19,968 B (3 WGs per 64 KiB LDS)
+#define ACOUSTIC_GPU_HIST_SIZE	( 12u * ACOUSTIC_GPU_MAX_BINS )	// 4992 slots (gsBufLo + gsBufHi = 39,936 B LDS)
 
 static const float ACOUSTIC_PI					= 3.14159265358979323846f;
 static const float ACOUSTIC_SPEED_OF_SOUND		= 340.0f;
@@ -94,10 +95,12 @@ RWStructuredBuffer<float>					u_OutHist			: register( u0 VK_DESCRIPTOR_SET( 0 ) 
 RWStructuredBuffer<AcousticGpuProbeStats>	u_OutStats			: register( u1 VK_DESCRIPTOR_SET( 0 ) );
 // *INDENT-ON*
 
-// Single groupshared buffer (19,968 bytes):
-//   Phases A-B: 12 * numBins FP32 histogram values stored as uint bits for CAS atomic accumulation.
-//   Phase C:    256 * 16 = 4,096 uints for deterministic 256->1 binary tree reduction of probe stats.
-groupshared uint gsBuf[ACOUSTIC_GPU_HIST_SIZE];
+// Dual groupshared buffers (39,936 bytes total: 2 * 4992 * 4 B):
+//   Phases A-B: 12 * numBins deterministic signed Q31.32 two's-complement fixed-point sums
+//               (gsBufLo = low 32-bit unsigned fractional limb, gsBufHi = high 32-bit signed integer limb).
+//   Phase C:    gsBufLo reused for 256 * 16 = 4,096 uints deterministic 256->1 binary tree reduction of probe stats.
+groupshared uint gsBufLo[ACOUSTIC_GPU_HIST_SIZE];
+groupshared uint gsBufHi[ACOUSTIC_GPU_HIST_SIZE];
 
 // --------------------------------------------------------------------------------------------------------------------
 // Pure 32-bit uint2 (lo=x, hi=y) 64-bit unsigned arithmetic & splitmix64 (no Int64/Float64 capability)
@@ -181,7 +184,7 @@ float rngUniformNormalized( inout uint2 state )
 }
 
 // --------------------------------------------------------------------------------------------------------------------
-// Math & Groupshared FP32 CAS Helper
+// Math & Groupshared Deterministic Fixed-Point 64-Bit Accumulation Helper
 // --------------------------------------------------------------------------------------------------------------------
 
 float3 SafeUnit( float3 v )
@@ -190,25 +193,40 @@ float3 SafeUnit( float3 v )
 	return ( len > 1e-12f ) ? ( v / len ) : float3( 0.0f, 0.0f, 0.0f );
 }
 
-void AtomicAddFloatGS( uint slot, float val )
+void AtomicAddFixed64GS( uint slot, float val )
 {
 	const uint uval = asuint( val );
-	if( ( uval & 0x7FFFFFFFu ) == 0u || ( uval & 0x7F800000u ) == 0x7F800000u )
+	if( ( uval & 0x7F800000u ) == 0x7F800000u || abs( val ) < 1e-12f )
+	{
+		return;
+	}
+	val = clamp( val, -1.0e8f, 1.0e8f );
+
+	const float fl = floor( val );
+	int qHi = int( fl );
+	const float frac = val - fl; // strictly in [0.0, 1.0)
+	uint qLo;
+	if( frac >= 0.99999994f )
+	{
+		qLo = 0u;
+		qHi += 1;
+	}
+	else
+	{
+		qLo = uint( frac * 4294967296.0f + 0.5f );
+	}
+	if( qLo == 0u && qHi == 0 )
 	{
 		return;
 	}
 
-	uint expected = gsBuf[slot];
-	for( ; ; )
+	uint oldLo;
+	InterlockedAdd( gsBufLo[slot], qLo, oldLo );
+	const uint carry = ( ( oldLo + qLo ) < oldLo ) ? 1u : 0u;
+	const uint addHi = asuint( qHi ) + carry;
+	if( addHi != 0u )
 	{
-		const uint desired = asuint( asfloat( expected ) + val );
-		uint original;
-		InterlockedCompareExchange( gsBuf[slot], expected, desired, original );
-		if( original == expected )
-		{
-			break;
-		}
-		expected = original;
+		InterlockedAdd( gsBufHi[slot], addHi );
 	}
 }
 
@@ -233,7 +251,8 @@ void main( uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID )
 	// ---- Phase A: Zero groupshared histogram, trace rays, accumulate energy & thread-local stats ----
 	for( uint idx = tid; idx < histLen; idx += 256u )
 	{
-		gsBuf[idx] = 0u;
+		gsBufLo[idx] = 0u;
+		gsBufHi[idx] = 0u;
 	}
 	GroupMemoryBarrierWithGroupSync();
 
@@ -391,7 +410,7 @@ void main( uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID )
 								[unroll]
 								for( uint band = 0u; band < 3u; ++band )
 								{
-									AtomicAddFloatGS( ( ch * 3u + band ) * clampedBins + ubin, c * energy[band] );
+									AtomicAddFixed64GS( ( ch * 3u + band ) * clampedBins + ubin, c * energy[band] );
 								}
 							}
 						}
@@ -431,29 +450,29 @@ void main( uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID )
 	const uint outBase = localProbeIdx * histProbeStride;
 	for( uint idx = tid; idx < histLen; idx += 256u )
 	{
-		u_OutHist[outBase + idx] = asfloat( gsBuf[idx] );
+		u_OutHist[outBase + idx] = float( asint( gsBufHi[idx] ) ) + float( gsBufLo[idx] ) * ( 1.0f / 4294967296.0f );
 	}
 
 	GroupMemoryBarrierWithGroupSync();
 
-	// ---- Phase C: Reuse gsBuf for deterministic 256->1 binary tree reduction of probe stats ----
+	// ---- Phase C: Reuse gsBufLo for deterministic 256->1 binary tree reduction of probe stats ----
 	const uint myBase = tid * 16u;
-	gsBuf[myBase + 0u]	= localEscapedRays;
-	gsBuf[myBase + 1u]	= localSegments;
-	gsBuf[myBase + 2u]	= localSegmentMm.x;
-	gsBuf[myBase + 3u]	= localSegmentMm.y;
-	gsBuf[myBase + 4u]	= localFirstEscapeKey.x;
-	gsBuf[myBase + 5u]	= localFirstEscapeKey.y;
-	gsBuf[myBase + 6u]	= asuint( localEscapeOrigin.x );
-	gsBuf[myBase + 7u]	= asuint( localEscapeOrigin.y );
-	gsBuf[myBase + 8u]	= asuint( localEscapeOrigin.z );
-	gsBuf[myBase + 9u]	= asuint( localEscapeDir.x );
-	gsBuf[myBase + 10u]	= asuint( localEscapeDir.y );
-	gsBuf[myBase + 11u]	= asuint( localEscapeDir.z );
-	gsBuf[myBase + 12u]	= localCeilingPathMm.x;
-	gsBuf[myBase + 13u]	= localCeilingPathMm.y;
-	gsBuf[myBase + 14u]	= localCeilingRays;
-	gsBuf[myBase + 15u]	= 0u;
+	gsBufLo[myBase + 0u]	= localEscapedRays;
+	gsBufLo[myBase + 1u]	= localSegments;
+	gsBufLo[myBase + 2u]	= localSegmentMm.x;
+	gsBufLo[myBase + 3u]	= localSegmentMm.y;
+	gsBufLo[myBase + 4u]	= localFirstEscapeKey.x;
+	gsBufLo[myBase + 5u]	= localFirstEscapeKey.y;
+	gsBufLo[myBase + 6u]	= asuint( localEscapeOrigin.x );
+	gsBufLo[myBase + 7u]	= asuint( localEscapeOrigin.y );
+	gsBufLo[myBase + 8u]	= asuint( localEscapeOrigin.z );
+	gsBufLo[myBase + 9u]	= asuint( localEscapeDir.x );
+	gsBufLo[myBase + 10u]	= asuint( localEscapeDir.y );
+	gsBufLo[myBase + 11u]	= asuint( localEscapeDir.z );
+	gsBufLo[myBase + 12u]	= localCeilingPathMm.x;
+	gsBufLo[myBase + 13u]	= localCeilingPathMm.y;
+	gsBufLo[myBase + 14u]	= localCeilingRays;
+	gsBufLo[myBase + 15u]	= 0u;
 	GroupMemoryBarrierWithGroupSync();
 
 	[unroll]
@@ -464,38 +483,38 @@ void main( uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID )
 			const uint dst = tid * 16u;
 			const uint src = ( tid + stride ) * 16u;
 
-			gsBuf[dst + 0u] += gsBuf[src + 0u];
-			gsBuf[dst + 1u] += gsBuf[src + 1u];
+			gsBufLo[dst + 0u] += gsBufLo[src + 0u];
+			gsBufLo[dst + 1u] += gsBufLo[src + 1u];
 
 			const uint2 segSum = u64_add(
-				uint2( gsBuf[dst + 2u], gsBuf[dst + 3u] ),
-				uint2( gsBuf[src + 2u], gsBuf[src + 3u] ) );
-			gsBuf[dst + 2u] = segSum.x;
-			gsBuf[dst + 3u] = segSum.y;
+				uint2( gsBufLo[dst + 2u], gsBufLo[dst + 3u] ),
+				uint2( gsBufLo[src + 2u], gsBufLo[src + 3u] ) );
+			gsBufLo[dst + 2u] = segSum.x;
+			gsBufLo[dst + 3u] = segSum.y;
 
-			const uint2 dstEscKey = uint2( gsBuf[dst + 4u], gsBuf[dst + 5u] );
-			const uint2 srcEscKey = uint2( gsBuf[src + 4u], gsBuf[src + 5u] );
+			const uint2 dstEscKey = uint2( gsBufLo[dst + 4u], gsBufLo[dst + 5u] );
+			const uint2 srcEscKey = uint2( gsBufLo[src + 4u], gsBufLo[src + 5u] );
 			if( u64_lt( srcEscKey, dstEscKey ) )
 			{
-				gsBuf[dst + 4u]		= srcEscKey.x;
-				gsBuf[dst + 5u]		= srcEscKey.y;
-				gsBuf[dst + 6u]		= gsBuf[src + 6u];
-				gsBuf[dst + 7u]		= gsBuf[src + 7u];
-				gsBuf[dst + 8u]		= gsBuf[src + 8u];
-				gsBuf[dst + 9u]		= gsBuf[src + 9u];
-				gsBuf[dst + 10u]	= gsBuf[src + 10u];
-				gsBuf[dst + 11u]	= gsBuf[src + 11u];
+				gsBufLo[dst + 4u]		= srcEscKey.x;
+				gsBufLo[dst + 5u]		= srcEscKey.y;
+				gsBufLo[dst + 6u]		= gsBufLo[src + 6u];
+				gsBufLo[dst + 7u]		= gsBufLo[src + 7u];
+				gsBufLo[dst + 8u]		= gsBufLo[src + 8u];
+				gsBufLo[dst + 9u]		= gsBufLo[src + 9u];
+				gsBufLo[dst + 10u]		= gsBufLo[src + 10u];
+				gsBufLo[dst + 11u]		= gsBufLo[src + 11u];
 			}
 
-			const uint2 dstCeil = uint2( gsBuf[dst + 12u], gsBuf[dst + 13u] );
-			const uint2 srcCeil = uint2( gsBuf[src + 12u], gsBuf[src + 13u] );
+			const uint2 dstCeil = uint2( gsBufLo[dst + 12u], gsBufLo[dst + 13u] );
+			const uint2 srcCeil = uint2( gsBufLo[src + 12u], gsBufLo[src + 13u] );
 			if( u64_lt( srcCeil, dstCeil ) )
 			{
-				gsBuf[dst + 12u]	= srcCeil.x;
-				gsBuf[dst + 13u]	= srcCeil.y;
+				gsBufLo[dst + 12u]	= srcCeil.x;
+				gsBufLo[dst + 13u]	= srcCeil.y;
 			}
 
-			gsBuf[dst + 14u] += gsBuf[src + 14u];
+			gsBufLo[dst + 14u] += gsBufLo[src + 14u];
 		}
 		GroupMemoryBarrierWithGroupSync();
 	}
@@ -503,21 +522,21 @@ void main( uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID )
 	if( tid == 0u )
 	{
 		AcousticGpuProbeStats outStats;
-		outStats.escapedRays		= gsBuf[0u];
-		outStats.segments			= gsBuf[1u];
-		outStats.segmentMmLo		= gsBuf[2u];
-		outStats.segmentMmHi		= gsBuf[3u];
-		outStats.firstEscapeKeyLo	= gsBuf[4u];
-		outStats.firstEscapeKeyHi	= gsBuf[5u];
-		outStats.escapeOriginX		= asfloat( gsBuf[6u] );
-		outStats.escapeOriginY		= asfloat( gsBuf[7u] );
-		outStats.escapeOriginZ		= asfloat( gsBuf[8u] );
-		outStats.escapeDirX			= asfloat( gsBuf[9u] );
-		outStats.escapeDirY			= asfloat( gsBuf[10u] );
-		outStats.escapeDirZ			= asfloat( gsBuf[11u] );
-		outStats.ceilingPathMmLo	= gsBuf[12u];
-		outStats.ceilingPathMmHi	= gsBuf[13u];
-		outStats.ceilingRays		= gsBuf[14u];
+		outStats.escapedRays		= gsBufLo[0u];
+		outStats.segments			= gsBufLo[1u];
+		outStats.segmentMmLo		= gsBufLo[2u];
+		outStats.segmentMmHi		= gsBufLo[3u];
+		outStats.firstEscapeKeyLo	= gsBufLo[4u];
+		outStats.firstEscapeKeyHi	= gsBufLo[5u];
+		outStats.escapeOriginX		= asfloat( gsBufLo[6u] );
+		outStats.escapeOriginY		= asfloat( gsBufLo[7u] );
+		outStats.escapeOriginZ		= asfloat( gsBufLo[8u] );
+		outStats.escapeDirX			= asfloat( gsBufLo[9u] );
+		outStats.escapeDirY			= asfloat( gsBufLo[10u] );
+		outStats.escapeDirZ			= asfloat( gsBufLo[11u] );
+		outStats.ceilingPathMmLo	= gsBufLo[12u];
+		outStats.ceilingPathMmHi	= gsBufLo[13u];
+		outStats.ceilingRays		= gsBufLo[14u];
 		outStats.reserved0			= 0u;
 		u_OutStats[localProbeIdx]	= outStats;
 	}

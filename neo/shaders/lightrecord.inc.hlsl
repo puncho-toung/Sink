@@ -184,36 +184,11 @@ float LL_TapShadowAtlas( bool useCache, float2 uv, float cmpZ )
 		: t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, uv, cmpZ );
 }
 
-uint LL_SelectBallotWord( uint4 b, uint wordIdx )
-{
-#if USE_WAVE_OPS
-	// On 32-lane waves (NVIDIA / RDNA Wave32 / Intel), WaveGetLaneCount() <= 32 folds to true so b.y/z/w die completely.
-	if( WaveGetLaneCount() <= 32u )
-	{
-		return b.x;
-	}
-#endif
-	return ( b.x & ( 0u - uint( wordIdx == 0u ) ) )
-		 | ( b.y & ( 0u - uint( wordIdx == 1u ) ) )
-		 | ( b.z & ( 0u - uint( wordIdx == 2u ) ) )
-		 | ( b.w & ( 0u - uint( wordIdx == 3u ) ) );
-}
-
-// WP-RR3 (RR-D7): 2x2 SM 6.0 quad-agreement test on the 6-tap {0, N-5..N-1} early-out sum.
-// Uses sequential WaveActiveBallot across the 4 aligned quad lanes (avoids SPIR-V OpGroupNonUniformQuadSwap cliff
-// and keeps only one uint4 ballot live at a time; WaveGetLaneCount() <= 32 folds b.y/z/w out on 32-lane waves).
+// Per-lane 6-tap {0, N-5..N-1} Vogel PCF early-out test (A-P1-02).
+// Avoids divergent subgroup ballots in Forward+ control flow (zero implicit derivatives or subgroup ops run downstream).
 bool LL_QuadUniformEarlyOut( float earlySum )
 {
-#if USE_WAVE_OPS
-	const uint quadBase = WaveGetLaneIndex() & ~3u;
-	const uint wordIdx = quadBase >> 5u;
-	const uint bitShift = quadBase & 31u;
-	const uint mDark = ( LL_SelectBallotWord( WaveActiveBallot( earlySum <= 0.0001 ), wordIdx ) >> bitShift ) & 0xFu;
-	const uint mLit  = ( LL_SelectBallotWord( WaveActiveBallot( earlySum >= 5.9999 ), wordIdx ) >> bitShift ) & 0xFu;
-	return ( ( mDark == 0xFu ) | ( mLit == 0xFu ) );
-#else
 	return ( earlySum <= 0.0001 ) || ( earlySum >= 5.9999 );
-#endif
 }
 
 // Immediate-literal Vogel disk tap helpers (bit-identical to VOGEL64[0..15] without any array variable in DXIL or SPIR-V).

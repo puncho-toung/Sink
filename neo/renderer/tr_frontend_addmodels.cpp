@@ -659,7 +659,7 @@ static ID_INLINE float R_ComputeWindSwayCullPad( const idMaterial* shader, float
 	return rawAmp * windIntensity;
 }
 
-static float R_ComputeEntityWindSwayPad( const idRenderEntityLocal* entityDef, float windIntensity )
+float R_ComputeEntityWindSwayPad( const idRenderEntityLocal* entityDef, float windIntensity )
 {
 	if( entityDef == NULL || windIntensity <= 0.0f || entityDef->parms.joints != NULL )
 	{
@@ -997,11 +997,12 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			idBounds entityLocalCullBounds = entityDef->localReferenceBounds;
 			if( r_windSway.GetBool() && viewDef->windIntensity > 0.0f && renderEntity->joints == NULL )
 			{
-				const float entityWindPad = R_ComputeEntityWindSwayPad( entityDef, viewDef->windIntensity );
-				if( entityWindPad > 0.0f )
+				const float viewWindPad = R_ComputeEntityWindSwayPad( entityDef, viewDef->windIntensity );
+				const float extraPad = Max( 0.0f, viewWindPad - entityDef->appliedWindPad );
+				if( extraPad > 0.0f )
 				{
-					entityGlobalCullBounds.ExpandSelf( entityWindPad );
-					entityLocalCullBounds.ExpandSelf( entityWindPad );
+					entityGlobalCullBounds.ExpandSelf( extraPad );
+					entityLocalCullBounds.ExpandSelf( extraPad );
 				}
 			}
 

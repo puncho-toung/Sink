@@ -160,7 +160,7 @@ void idRenderBackend::DrawMotionVectorMask()
 
 		// this could just be a color, but we don't have a skinned color-only prog
 		const bool useWind = !R_SurfaceIsWounded( surf ) && !surf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
-		RB_SetWindSwayParms( surf->space, useWind ? shader : NULL );
+		RB_SetWindSwayParms( surf->space, useWind ? shader : NULL, ( useWind && surf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f );
 		if( surf->jointCache )
 		{
 			renderProgManager.BindShader_TextureVertexColorSkinned();
@@ -838,6 +838,7 @@ void idRenderBackend::DrawObjectMotionVectors()
 	const viewEntity_t* lastSpace = NULL;
 	int lastCbMode = -1;
 	uint64 lastWindKey = 0ull;
+	float lastWorldBaseZ = 0.0f;
 	vertCacheHandle_t lastCurrJointCache = 0;
 	vertCacheHandle_t lastPrevJointCache = 0;
 	nvrhi::IGraphicsPipeline* lastPipeline = nullptr;
@@ -952,12 +953,18 @@ void idRenderBackend::DrawObjectMotionVectors()
 
 		const uint64 surfWindKey = ( mode == 0 && !R_SurfaceIsWounded( surf ) && r_windSway.GetBool() && surf->material->HasWindSway() && viewDef->windIntensity > 0.0f )
 								   ? surf->material->GetWindSwayKey() : 0ull;
+		const bool worldBrushMode1 = ( surfWindKey != 0ull && surf->space == &viewDef->worldSpace && surf->material->GetWindSwayMode() != 2 );
+		const float surfWorldBaseZ = worldBrushMode1 ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f;
 		const bool needCbUpdate = ( surf->space != lastSpace )
-								  || ( mode == 0 && ( lastCbMode != 0 || surfWindKey != lastWindKey ) )
+								  || ( mode == 0 && ( lastCbMode != 0 || surfWindKey != lastWindKey || ( worldBrushMode1 && surfWorldBaseZ != lastWorldBaseZ ) ) )
 								  || ( mode == 1 && ( lastCbMode != 1 || surf->jointCache != lastCurrJointCache || surf->space->prevJointCache != lastPrevJointCache ) );
-		if( needCbUpdate && cbWrites >= OBJ_MV_MAX_CB_VERSIONS )
+		// A-P2-19: Reserve the last 512 CB slots exclusively for real rigid/skinned/cloth movers and
+		// continue instead of breaking so surfaces reusing the cached CB still draw with zero extra writes.
+		const bool isWindOnlyMover = ( mode == 0 && surfWindKey != 0ull && !surf->space->rigidMotionChanged );
+		const uint32_t cbLimit = isWindOnlyMover ? ( OBJ_MV_MAX_CB_VERSIONS - 512u ) : OBJ_MV_MAX_CB_VERSIONS;
+		if( needCbUpdate && cbWrites >= cbLimit )
 		{
-			break;
+			continue;
 		}
 
 		if( !passStarted )
@@ -1013,11 +1020,11 @@ void idRenderBackend::DrawObjectMotionVectors()
 			}
 			else if( mode == 0 && surfWindKey != 0ull )
 			{
-				// WP-RR9: pack curr windDirPhaseOS (pad[0]), curr windAmpsAndTime (pad[1]),
+				// WP-RR9 + A-P2-18: pack curr windDirPhaseOS (pad[0]), curr windAmpsAndTime (pad[1]),
 				// prev windDirOS + prevWindTime (pad[2]), and prevWindPhase (viewportSize.z) for exact TAA motion vectors.
-				RB_ComputeWindDirPhaseOS( viewDef, space, cb.pad[0] );
+				RB_ComputeWindDirPhaseOS( viewDef, space, cb.pad[0], surfWorldBaseZ );
 				RB_ComputeWindAmpsTime( viewDef, surf->material, cb.pad[1] );
-				if( space == &viewDef->worldSpace && surf->material->GetWindSwayMode() != 2 )
+				if( worldBrushMode1 )
 				{
 					uint32_t packedZ = 0u;
 					memcpy( &packedZ, &cb.pad[1].z, sizeof( packedZ ) );
@@ -1029,7 +1036,7 @@ void idRenderBackend::DrawObjectMotionVectors()
 				if( space == &viewDef->worldSpace )
 				{
 					prevLocalDir = viewDef->windDirWorld * viewDef->windIntensity;
-					prevPhase = 0.0f;
+					prevPhase = surfWorldBaseZ;
 				}
 				else
 				{
@@ -1065,6 +1072,7 @@ void idRenderBackend::DrawObjectMotionVectors()
 			lastSpace = space;
 			lastCbMode = mode;
 			lastWindKey = surfWindKey;
+			lastWorldBaseZ = surfWorldBaseZ;
 		}
 
 		if( needCbUpdate || pipeline != lastPipeline || bindingSet != lastBindingSet || vb != lastVB || vbOffset != lastVBOffset
@@ -1496,7 +1504,7 @@ bool idRenderBackend::DrawGtaoMask( const viewDef_t* _viewDef )
 
 		// a colour alone would do, but there is no skinned colour-only program ( as DrawMotionVectorMask )
 		const bool useWind = !R_SurfaceIsWounded( surf ) && !surf->jointCache && r_windSway.GetBool() && surf->material->HasWindSway();
-		RB_SetWindSwayParms( surf->space, useWind ? surf->material : NULL );
+		RB_SetWindSwayParms( surf->space, useWind ? surf->material : NULL, ( useWind && surf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f );
 		if( surf->jointCache )
 		{
 			renderProgManager.BindShader_TextureVertexColorSkinned();
@@ -2204,7 +2212,7 @@ void idRenderBackend::MotionBlur()
 
 		// this could just be a color, but we don't have a skinned color-only prog
 		const bool useWind = !R_SurfaceIsWounded( surf ) && !surf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
-		RB_SetWindSwayParms( surf->space, useWind ? shader : NULL );
+		RB_SetWindSwayParms( surf->space, useWind ? shader : NULL, ( useWind && surf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f );
 		if( surf->jointCache )
 		{
 			renderProgManager.BindShader_TextureVertexColorSkinned();

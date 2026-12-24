@@ -612,6 +612,34 @@ void IN_ActivateMouse()
 		IN_UpdateRawMouseClip();
 		IN_DrainRawInputBuffer();
 		IN_ResetRawMouseState();
+		static const int kVkMouseButtons[RAW_MOUSE_NUM_BUTTONS] =
+		{
+			VK_LBUTTON,
+			VK_RBUTTON,
+			VK_MBUTTON,
+			VK_XBUTTON1,
+			VK_XBUTTON2
+		};
+		uint32_t seedMask = 0u;
+		for( int b = 0; b < RAW_MOUSE_NUM_BUTTONS; b++ )
+		{
+			if( idKeyInput::IsDown( K_MOUSE1 + b ) )
+			{
+				if( ( GetAsyncKeyState( kVkMouseButtons[b] ) & 0x8000 ) != 0 )
+				{
+					s_rawMouse.emittedDown[b] = true;
+					seedMask |= ( 1u << b );
+				}
+				else
+				{
+					Sys_QueEvent( SE_KEY, K_MOUSE1 + b, 0, 0, NULL, 0 );
+				}
+			}
+		}
+		if( seedMask != 0u )
+		{
+			s_rawMouse.downMask.fetch_or( seedMask, std::memory_order_release );
+		}
 		s_rawMouse.activateTick = GetTickCount();
 		return;
 	}
@@ -1134,10 +1162,11 @@ int Sys_PollMouseInputEvents( int mouseEvents[MAX_MOUSE_EVENTS][2] )
 					s_rawMouse.emittedDown[b] = false;
 					s_rawMouse.consumedRelease[b] = releases;
 
-					if( physDown )
+					if( newPresses > 0 || physDown )
 					{
-						// DOWN->UP->DOWN within one frame and button is still physically held:
-						// re-press immediately if room remains, otherwise next poll sees !emittedDown && physDown.
+						// DOWN->UP->DOWN (or DOWN->UP->DOWN->UP) within one frame:
+						// re-press immediately if room remains (next poll emits final UP if !physDown),
+						// otherwise leave consumedPress unadvanced so next poll emits the pending press.
 						if( numEvents < MAX_MOUSE_EVENTS )
 						{
 							mouseEvents[numEvents][0] = M_ACTION1 + b;
@@ -1147,10 +1176,6 @@ int Sys_PollMouseInputEvents( int mouseEvents[MAX_MOUSE_EVENTS][2] )
 							s_rawMouse.emittedDown[b] = true;
 							s_rawMouse.consumedPress[b] = presses;
 						}
-					}
-					else
-					{
-						s_rawMouse.consumedPress[b] = presses;
 					}
 				}
 				else if( newPresses > 0 )

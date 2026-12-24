@@ -191,9 +191,23 @@ void R_CreateEntityRefs( idRenderEntityLocal* entity )
 	// some models, like empty particles, may not need to be added at all
 	if( entity->localReferenceBounds.IsCleared() )
 	{
+		entity->appliedWindPad = 0.0f;
 		entity->world->EnsureCullHotCapacity( entity->index + 1 );
 		entity->world->SyncEntityCullHot( entity );
 		return;
+	}
+
+	// WP-RR9 (A-P2-17): expand entity reference bounds by nominal wind sway pad before R_DeriveEntityData
+	// so hot.globalBounds, inverseBaseModelProject (CullEntityByPortals), distance fade, and BSP area refs include sway.
+	const float windPad = R_ComputeEntityWindSwayPad( entity, 1.0f );
+	if( windPad > 0.0f )
+	{
+		entity->localReferenceBounds.ExpandSelf( windPad );
+		entity->appliedWindPad = windPad;
+	}
+	else
+	{
+		entity->appliedWindPad = 0.0f;
 	}
 
 	if( r_showUpdates.GetBool() &&

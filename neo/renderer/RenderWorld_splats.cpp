@@ -52,10 +52,12 @@ static ID_INLINE bool R_SplatFiniteVec3( const idVec3& v )
 // Auxiliary per-atlas synchronization, compact active-slot index, cached BSP areas, and atomic telemetry.
 // Stored out-of-line so RenderWorld_splats.h's ABI stays unchanged while eliminating exclusive mutex serialization
 // across parallel R_AddSingleModel jobs and 3,600-tile BSP BoundsInAreas() eviction storms.
+static const int SPLAT_TILE_AREA_CACHE_CAP = 32;
+
 struct SplatTileAreaCache
 {
-	int count;		// -1 = uncached, 0..16 = cached area indices
-	int areas[16];
+	int count;		// -1 = uncached (including > SPLAT_TILE_AREA_CACHE_CAP overflow), 0..32 = cached area indices
+	int areas[SPLAT_TILE_AREA_CACHE_CAP];
 };
 
 struct SplatAtlasExt
@@ -1149,6 +1151,7 @@ void idWorldSplatAtlas::AddTileToAreaBounds( idRenderWorldLocal* world, const ti
 
 	int areas[64];
 	const int numAreas = world->BoundsInAreas( tile.worldBounds, areas, 64 );
+	bool cacheOverflow = false;
 	if( cache != NULL )
 	{
 		cache->count = 0;
@@ -1162,9 +1165,16 @@ void idWorldSplatAtlas::AddTileToAreaBounds( idRenderWorldLocal* world, const ti
 			areaSplats[a].tileCount++;
 			areaSplats[a].bounds.AddBounds( tile.worldBounds );
 			world->portalAreas[a].areaHasSplats = true;
-			if( cache != NULL && cache->count < 16 )
+			if( cache != NULL && !cacheOverflow )
 			{
-				cache->areas[cache->count++] = a;
+				if( cache->count < SPLAT_TILE_AREA_CACHE_CAP )
+				{
+					cache->areas[cache->count++] = a;
+				}
+				else
+				{
+					cacheOverflow = true;
+				}
 			}
 			if( a == tile.areaHint )
 			{
@@ -1177,10 +1187,21 @@ void idWorldSplatAtlas::AddTileToAreaBounds( idRenderWorldLocal* world, const ti
 		areaSplats[tile.areaHint].tileCount++;
 		areaSplats[tile.areaHint].bounds.AddBounds( tile.worldBounds );
 		world->portalAreas[tile.areaHint].areaHasSplats = true;
-		if( cache != NULL && cache->count < 16 )
+		if( cache != NULL && !cacheOverflow )
 		{
-			cache->areas[cache->count++] = tile.areaHint;
+			if( cache->count < SPLAT_TILE_AREA_CACHE_CAP )
+			{
+				cache->areas[cache->count++] = tile.areaHint;
+			}
+			else
+			{
+				cacheOverflow = true;
+			}
 		}
+	}
+	if( cache != NULL && cacheOverflow )
+	{
+		cache->count = -1;
 	}
 }
 
@@ -1403,8 +1424,14 @@ bool idWorldSplatAtlas::ProjectSplatOnSurface( idRenderWorldLocal* world, const 
 			}
 			if( anyEvicted )
 			{
+				totalActiveTiles.store( activeTileCount, std::memory_order_release );
 				RebuildHashTable();
 				RebuildAreaSplatBounds( world );
+				if( activeTileCount <= 0 && ( gpuAllocatedPages > 0 || tileTableBuffer != nullptr ) )
+				{
+					pendingGpuClear = true;
+					hasPendingGpuWork.store( true, std::memory_order_release );
+				}
 				anyEvicted = false;
 			}
 		}
@@ -1668,6 +1695,7 @@ void idWorldSplatAtlas::FlushToGpu( nvrhi::ICommandList* commandList, const view
 			}
 			if( trimmedAny )
 			{
+				totalActiveTiles.store( activeTileCount, std::memory_order_release );
 				RebuildHashTable();
 				RebuildAreaSplatBounds( viewDef->renderWorld );
 				if( activeTileCount <= 0 && ( gpuAllocatedPages > 0 || tileTableBuffer != nullptr ) )
@@ -1701,6 +1729,12 @@ void idWorldSplatAtlas::FlushToGpu( nvrhi::ICommandList* commandList, const view
 			tableDirtyMin = ( int )WORLD_SPLAT_TABLE_ELEMENTS;
 			tableDirtyMax = 0;
 			pendingGpuClear = false;
+			headerUploaded = false;
+			hasPendingGpuWork.store( false, std::memory_order_release );
+		}
+		else
+		{
+			tableDirty = false;
 			headerUploaded = false;
 			hasPendingGpuWork.store( false, std::memory_order_release );
 		}

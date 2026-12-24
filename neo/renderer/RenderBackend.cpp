@@ -499,7 +499,16 @@ static ID_INLINE uint16_t R_WindFloatToHalfNonNeg( float v )
 	return ( uint16_t )( ( ( uint32_t )exp << 10 ) | ( mant >> 13 ) );
 }
 
-void idRenderBackend::RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewEntity_t* space, idVec4& outDirPhase )
+float idRenderBackend::RB_ComputeWindWorldBaseZ( const drawSurf_t* surf )
+{
+	if( surf != NULL && surf->frontEndGeo != NULL && !surf->frontEndGeo->bounds.IsCleared() )
+	{
+		return surf->frontEndGeo->bounds[0].z;
+	}
+	return 0.0f;
+}
+
+void idRenderBackend::RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewEntity_t* space, idVec4& outDirPhase, float worldBaseZ )
 {
 	if( vd == NULL || space == NULL || vd->windIntensity <= 0.0f )
 	{
@@ -509,7 +518,7 @@ void idRenderBackend::RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewE
 	if( space == &vd->worldSpace )
 	{
 		const idVec3 dir = vd->windDirWorld * vd->windIntensity;
-		outDirPhase.Set( dir.x, dir.y, dir.z, 0.0f );
+		outDirPhase.Set( dir.x, dir.y, dir.z, worldBaseZ );
 		return;
 	}
 	const float* m = space->modelMatrixAbs;
@@ -562,7 +571,7 @@ void idRenderBackend::RB_ComputeWindAmpsTime( const viewDef_t* vd, const idMater
 	}
 }
 
-void idRenderBackend::RB_SetWindSwayParms( const viewEntity_t* space, const idMaterial* material )
+void idRenderBackend::RB_SetWindSwayParms( const viewEntity_t* space, const idMaterial* material, float worldBaseZ )
 {
 	const bool wantWind = r_windSway.GetBool() && viewDef != NULL && viewDef->viewEntitys != NULL
 						  && space != NULL && !space->isGuiSurface
@@ -576,11 +585,12 @@ void idRenderBackend::RB_SetWindSwayParms( const viewEntity_t* space, const idMa
 		}
 		return;
 	}
+	const bool worldBrushMode1 = ( space == &viewDef->worldSpace && material->GetWindSwayMode() != 2 );
 	idVec4 dirPhase;
 	idVec4 ampsTime;
-	RB_ComputeWindDirPhaseOS( viewDef, space, dirPhase );
+	RB_ComputeWindDirPhaseOS( viewDef, space, dirPhase, worldBrushMode1 ? worldBaseZ : 0.0f );
 	RB_ComputeWindAmpsTime( viewDef, material, ampsTime );
-	if( space == &viewDef->worldSpace && material->GetWindSwayMode() != 2 )
+	if( worldBrushMode1 )
 	{
 		// Bit 15 of packedZ (unused sign bit of non-negative f16 flutterAmp) flags static world-space .proc brushes.
 		uint32_t packedZ = 0u;
@@ -2378,6 +2388,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 				ResetGraphicsStateCache();
 				ResetViewportAndScissorToDefaultCamera( _viewDef );
 
+				// A-P2-23: Upload blended room L2 RGB SH irradiance so refract.ps.hlsl sludge illumination
+				// reads actual room lighting even when opaque passes uploaded lightgrid probeGuardSH.
+				SetVertexParms( RENDERPARM_SH_IRRADIANCE_0, _viewDef->shIrradiance[0].ToFloatPtr(), 9 );
+
 				refractPassDrew = DrawRefractPass( drawSurfs, numDrawSurfs, stereoEye, frostMinUV, frostMaxUV, frostMip0InvSize, frostUvScale );
 				if( refractPassDrew || usedScissoredCapture )
 				{
@@ -2543,6 +2557,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 				idScreenRect postUnionRect;
 				postUnionRect.Clear();
 				bool forceFullCopy = false;
+				int padPx = Max( 64, idMath::Ftoi( 64.0f * ( float )h / 1080.0f + 0.5f ) );
+				const int maxDim = Max( w, h );
 				for( int i = processed; i < numDrawSurfs; i++ )
 				{
 					const drawSurf_t* surf = drawSurfs[i];
@@ -2550,6 +2566,59 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 					{
 						forceFullCopy = true;
 						break;
+					}
+					// A-P2-11: Size copy pad from each active heatHaze stage's deformMagnitude (0.02 * mag * max(w, h) + 4)
+					// and fall back to a full copy for unknown custom post-process stages.
+					const idMaterial* mat = surf->material;
+					const float* regs = surf->shaderRegisters;
+					if( mat != NULL && regs != NULL )
+					{
+						const int numStages = mat->GetNumStages();
+						for( int s = 0; s < numStages; s++ )
+						{
+							const shaderStage_t* pStage = mat->GetStage( s );
+							if( pStage->lighting != SL_AMBIENT || pStage->newStage == NULL || regs[pStage->conditionRegister] == 0.0f )
+							{
+								continue;
+							}
+							const newShaderStage_t* ns = pStage->newStage;
+							if( ns->glslProgram < 0 )
+							{
+								continue;
+							}
+							const char* fragName = renderProgManager.GetShaderName( ns->fragmentProgram );
+							const bool isHeatHaze = ( idStr::Icmp( fragName, "heatHaze" ) == 0
+													  || idStr::Icmp( fragName, "heatHazeWithMask" ) == 0
+													  || idStr::Icmp( fragName, "heatHazeWithMaskAndVertex" ) == 0 );
+							if( isHeatHaze )
+							{
+								float mag = 0.0f;
+								if( ns->numVertexParms >= 2 )
+								{
+									const int rx = ns->vertexParms[1][0];
+									const int ry = ns->vertexParms[1][1];
+									const float mx = ( rx >= 0 ) ? idMath::Fabs( regs[rx] ) : 0.0f;
+									const float my = ( ry >= 0 ) ? idMath::Fabs( regs[ry] ) : 0.0f;
+									mag = Max( mx, my );
+								}
+								if( !( mag >= 0.0f && mag <= 50.0f ) )
+								{
+									forceFullCopy = true;
+									break;
+								}
+								const int stagePad = ( int )idMath::Ceil( 0.02f * mag * ( float )maxDim ) + 4;
+								padPx = Max( padPx, stagePad );
+							}
+							else
+							{
+								forceFullCopy = true;
+								break;
+							}
+						}
+						if( forceFullCopy )
+						{
+							break;
+						}
 					}
 					idScreenRect r;
 					r.Clear();
@@ -2564,7 +2633,6 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 				}
 				if( !forceFullCopy && !postUnionRect.IsEmpty() )
 				{
-					const int padPx = Max( 64, idMath::Ftoi( 64.0f * ( float )h / 1080.0f + 0.5f ) );
 					const int rx0 = idMath::ClampInt( 0, copyTarget->GetWidth() - 1, Max( ( int )_viewDef->viewport.x1, ( int )postUnionRect.x1 - padPx ) );
 					const int ry0 = idMath::ClampInt( 0, copyTarget->GetHeight() - 1, Max( ( int )_viewDef->viewport.y1, ( int )postUnionRect.y1 - padPx ) );
 					const int rx1 = idMath::ClampInt( rx0 + 1, copyTarget->GetWidth(), Min( ( int )_viewDef->viewport.x2, ( int )postUnionRect.x2 + padPx ) + 1 );

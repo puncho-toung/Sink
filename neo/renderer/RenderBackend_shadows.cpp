@@ -736,7 +736,7 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 				SetFragmentParm( RENDERPARM_ALPHA_TEST, alphaTestValue.ToFloatPtr() );
 
 				const bool useWind = !woundedSurf && !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
-				RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL );
+				RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL, ( useWind && drawSurf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( drawSurf ) : 0.0f );
 				if( woundedSurf )
 				{
 					renderProgManager.BindShader_TextureVertexColorWound( drawSurf->jointCache != 0, false );
@@ -784,7 +784,7 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 		{
 			GL_State( surfGLState );
 			const bool useWind = !woundedSurf && !drawSurf->jointCache && r_windSway.GetBool() && shader != NULL && shader->HasWindSway();
-			RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL );
+			RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL, ( useWind && drawSurf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( drawSurf ) : 0.0f );
 			if( woundedSurf )
 			{
 				renderProgManager.BindShader_DepthWound( drawSurf->jointCache != 0 );
@@ -1039,7 +1039,8 @@ void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs,
 
 		const bool skinned = ( drawSurf->jointCache != 0 );
 		const bool surfWind = !skinned && useWindSway && shader->HasWindSway();
-		RB_SetWindSwayParms( drawSurf->space, surfWind ? shader : NULL );
+		const float surfWorldBaseZ = ( surfWind && drawSurf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( drawSurf ) : 0.0f;
+		RB_SetWindSwayParms( drawSurf->space, surfWind ? shader : NULL, surfWorldBaseZ );
 
 		const int wantMode = skinned ? 1 : ( surfWind ? 2 : 0 );
 		if( wantMode != lastShaderMode )
@@ -1073,6 +1074,7 @@ void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs,
 			}
 			const drawSurf_t* next = drawSurfs[si + 1];
 			if( ( useWindSway && next->material->GetWindSwayKey() != surfWindKey )
+					|| ( surfWind && drawSurf->space == &viewDef->worldSpace && RB_ComputeWindWorldBaseZ( next ) != surfWorldBaseZ )
 					|| R_SurfaceIsWounded( next )
 					|| !RB_JoinTouching( runFirst, runIndexCache, runNumIndexes, next ) )
 			{

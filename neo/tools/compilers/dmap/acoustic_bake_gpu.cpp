@@ -13,6 +13,9 @@
 #include "renderer/RenderCommon.h"
 #include <sys/DeviceManager.h>
 #include <nvrhi/utils.h>
+#include <nvrhi/vulkan.h>
+#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
+#include <vulkan/vulkan.hpp>
 
 extern DeviceManager* deviceManager;
 extern idCVar r_rayTracing;
@@ -298,6 +301,31 @@ bool AcousticBakeGpu_Available( bool printWhy )
 							rayQuery ? "yes" : "no", accel ? "yes" : "no",
 							rtRequested ? " (r_rayTracing/r_bakeRayTracing enabled, but device lacks required Vulkan RT extensions/features)"
 										: " (start with +set r_rayTracing 1 or +set r_bakeRayTracing 1)" );
+		}
+		return false;
+	}
+
+	// acoustic_trace.cs.hlsl allocates 39,936 B of groupshared memory (2 * 4992 * 4 B fixed64 histogram);
+	// require >= 40 KiB maxComputeSharedMemorySize before enabling the GPU tracer.
+	static const uint32 ACOUSTIC_GPU_MIN_SHARED_MEMORY = 40960u;
+	VkPhysicalDevice physDev = ( VkPhysicalDevice )device->getNativeObject( nvrhi::ObjectTypes::VK_PhysicalDevice );
+	if( physDev == VK_NULL_HANDLE || VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceProperties == nullptr )
+	{
+		if( printWhy )
+		{
+			common->Printf( "bakeAcoustics: GPU unavailable (could not query Vulkan physical device shared memory limit); falling back to CPU phonon.dll\n" );
+		}
+		return false;
+	}
+	VkPhysicalDeviceProperties props = {};
+	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceProperties( physDev, &props );
+	if( props.limits.maxComputeSharedMemorySize < ACOUSTIC_GPU_MIN_SHARED_MEMORY )
+	{
+		if( printWhy )
+		{
+			common->Printf( "bakeAcoustics: GPU unavailable (maxComputeSharedMemorySize %u B < %u B required); falling back to CPU phonon.dll\n",
+							( unsigned int )props.limits.maxComputeSharedMemorySize,
+							( unsigned int )ACOUSTIC_GPU_MIN_SHARED_MEMORY );
 		}
 		return false;
 	}

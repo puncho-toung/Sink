@@ -755,4 +755,7 @@ void R_WorldSplatsShutdownWorlds();							// WP-RR11
 // X0 ( D42, D73 ): flags the one parallel light of the world that is its sun; per world, never per view
 void R_PickPrimarySun( idRenderWorldLocal* world );
 
+// WP-RR9 (A-P2-17): conservative local-space wind sway displacement pad for entity bounds & portal culling
+float R_ComputeEntityWindSwayPad( const idRenderEntityLocal* entity, float windIntensity );
+
 #endif /* !__RENDERWORLDLOCAL_H__ */
