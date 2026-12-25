@@ -836,7 +836,7 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 			}
 			else
 			{
-				static const char* apis[2][2] = { { "dx12", "DirectX 12" }, { "vulkan", "Vulkan" } };
+				static const char* apis[2][2] = { { "vulkan", "Vulkan" }, { "dx12", "DirectX 12" } };
 				for( int i = 0; i < 2; i++ )
 				{
 					const bool selected = idStr::Icmp( state.cvar->GetString(), apis[i][0] ) == 0;
@@ -844,6 +844,10 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 					{
 						state.cvar->SetString( apis[i][0] );
 						changed = true;
+					}
+					if( selected )
+					{
+						ImGui::SetItemDefaultFocus();
 					}
 				}
 			}
@@ -883,6 +887,12 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 			break;
 		case OPTION_CHOICE:
 			defaultText = ChoiceLabel( row, ( row.flags & OPTF_QUARTERS ) ? QuartersOf( defaultValue ) : idMath::Ftoi( defaultValue ) );		// TRACK J ( WP-J32 )
+			break;
+		case OPTION_SPECIAL:
+			if( row.special == SPECIAL_RENDER_API )
+			{
+				defaultText = idStr::Icmp( state.cvar->GetDefaultString(), "vulkan" ) == 0 ? "Vulkan" : "DirectX 12";
+			}
 			break;
 		default:
 			break;

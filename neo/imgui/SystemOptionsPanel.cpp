@@ -406,6 +406,10 @@ bool RowIsDefault( const optionRow_t& row, const optionState_t& state )
 	{
 		return true;	// no default: it is the screen the player has
 	}
+	if( row.special == SPECIAL_RENDER_API )
+	{
+		return idStr::Icmp( state.cvar->GetString(), state.cvar->GetDefaultString() ) == 0;
+	}
 	if( idStr::Icmp( state.cvar->GetString(), state.cvar->GetDefaultString() ) != 0 &&
 			idMath::Fabs( state.cvar->GetFloat() - atof( state.cvar->GetDefaultString() ) ) > 1e-5f )
 	{

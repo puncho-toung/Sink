@@ -161,6 +161,13 @@ bool idPlayerProfile::Serialize( idSerializer& ser )
 		cvarDict.Delete( "r_antiAliasing" );
 		cvarDict.Delete( "r_supersample" );		// TRACK J ( WP-J32 ): as r_antiAliasing, the method's factor
 		cvarDict.Delete( "r_msaa" );			// TRACK J ( WP-J17 ): as r_antiAliasing, MSAA's count
+		cvarDict.Delete( "r_graphicsAPI" );
+		cvarDict.Delete( "r_graphicsAdapter" );
+		cvarDict.Delete( "r_rayTracing" );
+		cvarDict.Delete( "r_dxMaxFrameLatency" );
+		cvarDict.Delete( "r_vkPreferFastSync" );
+		cvarDict.Delete( "r_shadowCacheSize" );
+		cvarDict.Delete( "r_renderParmVersions" );
 		cvarDict.Delete( "com_engineHz" );
 		cvarSystem->SetCVarsFromDict( cvarDict );
 		common->StartupVariable( NULL );
