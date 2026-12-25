@@ -1414,8 +1414,11 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		localBump.z = sqrt( abs( dot( localBump.xy, localBump.xy ) - 0.25 ) );
 		localBump = normalize( localBump );
 
+		const float rtSpecScale = max( g_Rt.pbrScaleParms.x, 0.0 );
+		const float rtRoughScale = ( g_Rt.pbrScaleParms.y > 0.0 ) ? g_Rt.pbrScaleParms.y : 1.0;
+
 		float3 diffuseNoSpec = diffuseMap;
-		float baseRough = max( 0.045, specMapSRGB.r );
+		float baseRough = max( 0.045, ApplyGlobalRoughnessScale( specMapSRGB.r, rtRoughScale ) );
 		float metallic = ( ( I.images.w & RT_INTER_SCALAR_METALLIC ) != 0u )
 			? ( float( ( I.images.w >> 8u ) & 255u ) * ( 1.0 / 255.0 ) )
 			: specMapSRGB.g;
@@ -1425,7 +1428,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 
 		const bool hasDualLayer = ( surf.extra.z != RT_NO_INDEX );
 		float3 effDiffStage = I.diffuseColor.rgb;
-		float3 effSpecStage = I.specularColor.rgb;
+		float3 effSpecStage = I.specularColor.rgb * rtSpecScale;
 		float bumpVar = bumpMap.x;
 		if( hasDualLayer )
 		{
@@ -1473,7 +1476,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			localBump = normalize( lerp( localBump, localBumpB, dlW ) );
 			bumpVar = lerp( bumpVar, bumpMapB.x, dlW );
 
-			const float baseRoughB = max( 0.045, specMapBSRGB.r );
+			const float baseRoughB = max( 0.045, ApplyGlobalRoughnessScale( specMapBSRGB.r, rtRoughScale ) );
 			const float metallicB = specMapBSRGB.g;
 			const float3 diffuseColorB = diffuseMapB * ( 1.0 - metallicB );
 			const float3 specularColorB = lerp( float3( 0.04, 0.04, 0.04 ), diffuseMapB, metallicB );
@@ -1486,7 +1489,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			metallic = lerp( metallic, metallicB, dlW );
 			hitAO = lerp( hitAO, hitAOB, dlW );
 			effDiffStage = lerp( effDiffStage, DL.diffuseColor.rgb, dlW );
-			effSpecStage = lerp( effSpecStage, DL.specularColor.rgb, dlW );
+			effSpecStage = lerp( effSpecStage, DL.specularColor.rgb * rtSpecScale, dlW );
 		}
 
 		// WP-RR1 (C-03): negate only the normal axis on backface hits, preserving T/B bump relief matching R_ReverseTriangles

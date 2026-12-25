@@ -1823,6 +1823,137 @@ static void SelfTestUnifiedGizmo( LightSelfTest& test )
 		test.Check( brightOK && dimOK && fineOK && clampSnapOK,
 					"UnifiedGizmo UG-06: ApplyIntensity brightens/dims along normal, scales with fineMode, clamps, snaps, updates _color & emitter auto-range" );
 	}
+
+	// 7. LightGizmoStepRotate: per-drag planar vs screen-tangent lock & zero-jump edge-on re-entry
+	{
+		// Subtest A: Edge-on start (planarRotate == false) crossing |denom| >= 0.08f stays smooth & monotonic
+		LightGizmoView edgeView;
+		SelfTestMakeGizmoView( idVec3( -200.0f, 0.0f, 0.0f ), vec3_zero, 70.0f, 1920.0f, 1080.0f, edgeView );
+		LightGizmoState edgeState;
+		edgeState.activePart = GIZMO_ROTATE_Z;
+		edgeState.startGizmoOrigin = vec3_zero;
+		edgeState.startFrameAxes = mat3_identity;
+		edgeState.startPlaneVec.Set( 1.0f, 0.0f, 0.0f );
+		edgeState.startNormalDir2D.Set( 1.0f, 0.0f );
+		edgeState.planarRotate = false;
+		edgeState.needReseedPlaneAngle = false;
+		const idVec2 edgeStart( 960.0f, 540.0f );
+		edgeState.startMouse = edgeStart;
+		edgeState.prevMouse = edgeStart;
+
+		float prevDeg = 0.0f;
+		float edgeMaxStep = 0.0f;
+		bool edgeMonotonic = true;
+		bool edgeSawBelow = false;
+		bool edgeSawAbove = false;
+		const idVec3 ringAxisZ( 0.0f, 0.0f, 1.0f );
+		for( int i = 1; i <= 20; i++ )
+		{
+			const idVec2 m( edgeStart.x + 10.0f * ( float )i, edgeStart.y - 10.0f * ( float )i );
+			idVec3 ro, rd;
+			LightGizmoScreenToRay( edgeView, m, ro, rd );
+			const float absDenom = idMath::Fabs( rd * ringAxisZ );
+			if( absDenom < 0.08f )
+			{
+				edgeSawBelow = true;
+			}
+			else
+			{
+				edgeSawAbove = true;
+			}
+			const float deg = LightGizmoStepRotate( edgeState, edgeView, m, false );
+			const float step = deg - prevDeg;
+			if( step <= 0.0f )
+			{
+				edgeMonotonic = false;
+			}
+			edgeMaxStep = Max( edgeMaxStep, idMath::Fabs( step ) );
+			prevDeg = deg;
+		}
+		const bool edgeOK = edgeSawBelow && edgeSawAbove && edgeMonotonic && edgeMaxStep < 10.0f && prevDeg > 100.0f;
+
+		// Subtest B: Planar start (planarRotate == true) crossing into |denom| < 0.08f and returning preserves angle with zero jump
+		LightGizmoView planarView;
+		SelfTestMakeGizmoView( idVec3( -200.0f, 0.0f, 32.0f ), vec3_zero, 70.0f, 1920.0f, 1080.0f, planarView );
+		const idVec2 planarStart( 1280.0f, 640.0f );
+		idVec3 ro0, rd0;
+		LightGizmoScreenToRay( planarView, planarStart, ro0, rd0 );
+		const float denom0 = rd0 * ringAxisZ;
+		const float t0 = ( ( vec3_zero - ro0 ) * ringAxisZ ) / denom0;
+		idVec3 v0 = ( ro0 + rd0 * t0 ) - vec3_zero;
+		v0 -= ringAxisZ * ( v0 * ringAxisZ );
+		v0.Normalize();
+
+		LightGizmoState planarState;
+		planarState.activePart = GIZMO_ROTATE_Z;
+		planarState.startGizmoOrigin = vec3_zero;
+		planarState.startFrameAxes = mat3_identity;
+		planarState.startPlaneVec = v0;
+		planarState.planarRotate = ( idMath::Fabs( denom0 ) >= 0.08f && t0 > 0.0f );
+		planarState.needReseedPlaneAngle = false;
+		planarState.startMouse = planarStart;
+		planarState.prevMouse = planarStart;
+		const float R = LightGizmoWorldRadius( planarView, vec3_zero );
+		const idVec3 handleWorld = v0 * ( 0.72f * R );
+		const idVec3 tangentWorld = ringAxisZ.Cross( v0 );
+		idVec2 hSc, tSc;
+		float hD = 0.0f, tD = 0.0f;
+		if( LightGizmoProjectPoint( planarView, handleWorld, hSc, hD )
+			&& LightGizmoProjectPoint( planarView, handleWorld + tangentWorld * ( 0.25f * R ), tSc, tD ) )
+		{
+			idVec2 tan2D = tSc - hSc;
+			const float len = tan2D.Length();
+			planarState.startNormalDir2D = ( len > 1e-3f ) ? ( tan2D / len ) : idVec2( 0.0f, -1.0f );
+		}
+		else
+		{
+			planarState.startNormalDir2D.Set( 0.0f, -1.0f );
+		}
+
+		bool sawPlanarBefore = planarState.planarRotate;
+		bool sawEdgeOn = false;
+		bool sawPlanarAfter = false;
+		float angleAtReentry = 0.0f;
+		float reentryStep = 999.0f;
+		float planarPrevDeg = 0.0f;
+		float planarMaxStep = 0.0f;
+
+		// Phase 1 & 2: sweep upward from y = 640 to y = 420 (planar -> edge-on |denom| < 0.08f)
+		for( int stepIdx = 1; stepIdx <= 55; stepIdx++ )
+		{
+			const idVec2 m( 1280.0f, 640.0f - 4.0f * ( float )stepIdx );
+			const float deg = LightGizmoStepRotate( planarState, planarView, m, false );
+			planarMaxStep = Max( planarMaxStep, idMath::Fabs( deg - planarPrevDeg ) );
+			planarPrevDeg = deg;
+			if( planarState.needReseedPlaneAngle )
+			{
+				sawEdgeOn = true;
+			}
+		}
+		// Phase 3: sweep back down from y = 420 to y = 640 (edge-on -> planar re-entry with reseed)
+		for( int stepIdx = 1; stepIdx <= 55; stepIdx++ )
+		{
+			const bool wasReseed = planarState.needReseedPlaneAngle;
+			const idVec2 m( 1280.0f, 420.0f + 4.0f * ( float )stepIdx );
+			const float deg = LightGizmoStepRotate( planarState, planarView, m, false );
+			const float stepAbs = idMath::Fabs( deg - planarPrevDeg );
+			planarMaxStep = Max( planarMaxStep, stepAbs );
+			if( wasReseed && !planarState.needReseedPlaneAngle )
+			{
+				sawPlanarAfter = true;
+				angleAtReentry = deg;
+				reentryStep = stepAbs;
+			}
+			planarPrevDeg = deg;
+		}
+		const bool planarOK = sawPlanarBefore && sawEdgeOn && sawPlanarAfter
+							  && idMath::Fabs( angleAtReentry ) > 30.0f
+							  && reentryStep < 1e-3f
+							  && planarMaxStep < 15.0f;
+
+		test.Check( edgeOK && planarOK,
+					"UnifiedGizmo UG-07: StepRotate locks edge-on vs planar per drag and reseeds cleanly across |denom| = 0.08 without jumps" );
+	}
 }
 
 } //namespace ImGuiTools

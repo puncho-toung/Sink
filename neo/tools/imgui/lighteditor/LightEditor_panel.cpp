@@ -1695,6 +1695,10 @@ void LightEditor::Draw()
 		}
 		ImGui::End();
 	}
+	else
+	{
+		gizmoState.Reset();
+	}
 	ImGui::End();
 
 	if( changes )

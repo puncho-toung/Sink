@@ -228,7 +228,7 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 	const bool unlitDielectric = ( surfFlags & ( 1u << 14u ) ) != 0u;
 	const float pprRough = unlitDielectric ? 0.02 : matRoughness;
 	const float3 pprF0 = unlitDielectric ? float3( 0.04, 0.04, 0.04 ) : matSpecF0;
-	const float3 pprStageTint = unlitDielectric ? float3( 1.0, 1.0, 1.0 ) : saturate( pc.rpSpecularModifier.xyz * pv.rpForwardView.z );
+	const float3 pprStageTint = unlitDielectric ? float3( 1.0, 1.0, 1.0 ) : max( pc.rpSpecularModifier.xyz * pv.rpForwardView.z, float3( 0.0, 0.0, 0.0 ) );
 
 	const float4 pprParms = t_PprTrans[0].pprParms;
 	const float cutoff = pprParms.x;

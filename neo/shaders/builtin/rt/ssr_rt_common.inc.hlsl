@@ -119,6 +119,7 @@ struct ssrRtConstants_t
 	float4	decalBoundsMax;	// xyz = world-rel max of active decal instances, w = reserved
 	float4	shadowBias;		// x = sunBiasScale, y = regBiasScale, z = numCascades (0 when atlas disabled), w = sunFade
 	float4	shadowFilter;	// x = desiredSamples, y = invAtlasSize, z = invCacheSize, w = jitterScale
+	float4	pbrScaleParms;	// x = r_specularScale, y = r_roughnessScale, zw = reserved
 };
 
 struct rtLightCull_t

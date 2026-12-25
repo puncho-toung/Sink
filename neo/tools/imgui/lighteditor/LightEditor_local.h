@@ -223,6 +223,7 @@ bool			LightGizmoProjectPoint( const LightGizmoView& view, const idVec3& worldPo
 void			LightGizmoScreenToRay( const LightGizmoView& view, const idVec2& screenPos, idVec3& outOrigin, idVec3& outDir );
 float			LightGizmoWorldRadius( const LightGizmoView& view, const idVec3& center );
 ELightGizmoPart	LightGizmoHitTest( const LightGizmoView& view, const idVec3& center, const idMat3& frameAxes, float worldRadius, const idVec2& mousePos );
+float			LightGizmoStepRotate( LightGizmoState& state, const LightGizmoView& view, const idVec2& mousePos, bool fineMode );
 void			LightGizmoApplyTranslate( LightInfo& cur, const LightInfo& base, const idVec3& startGizmoOrigin, const idVec3& axisDir, float deltaT, bool useSnap, float gridSnap );
 void			LightGizmoApplyRotate( LightInfo& cur, const LightInfo& base, const idVec3& startGizmoOrigin, const idMat3& startLightAxis, const idVec3& ringAxis, float deltaDeg, bool useSnap, float angleSnap );
 void			LightGizmoApplyUniformScale( LightInfo& cur, const LightInfo& base, float scaleFactor, bool useSnap, float scaleSnap );

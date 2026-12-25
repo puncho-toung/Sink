@@ -283,6 +283,9 @@ public:
 	idVec3			startPlaneVec;
 	float			accumAngleDeg;
 	float			prevPlaneAngleRad;
+	bool			planarRotate;
+	bool			needReseedPlaneAngle;
+	idVec2			prevMouse;
 	float			startCornerDistPx;
 	idVec3			startTint;
 	float			startIntensity;
@@ -319,6 +322,9 @@ public:
 		startPlaneVec.Zero();
 		accumAngleDeg = 0.0f;
 		prevPlaneAngleRad = 0.0f;
+		planarRotate = false;
+		needReseedPlaneAngle = false;
+		prevMouse.Zero();
 		startCornerDistPx = 0.0f;
 		startTint.Set( 1.0f, 1.0f, 1.0f );
 		startIntensity = 1.0f;

@@ -597,6 +597,75 @@ ELightGizmoPart LightGizmoHitTest( const LightGizmoView& view, const idVec3& cen
 	return GIZMO_NONE;
 }
 
+float LightGizmoStepRotate( LightGizmoState& state, const LightGizmoView& view, const idVec2& mousePos, bool fineMode )
+{
+	if( !IsRotatePart( state.activePart ) )
+	{
+		state.prevMouse = mousePos;
+		return state.accumAngleDeg;
+	}
+
+	idVec3 rayOrigin, rayDir;
+	LightGizmoScreenToRay( view, mousePos, rayOrigin, rayDir );
+
+	const int axisIdx = state.activePart - GIZMO_ROTATE_X;
+	const idVec3 ringAxis = state.startFrameAxes[ axisIdx ];
+	const idVec3 perpVec = ringAxis.Cross( state.startPlaneVec );
+	const float scale = fineMode ? 0.25f : 1.0f;
+
+	if( state.planarRotate )
+	{
+		const float denom = rayDir * ringAxis;
+		bool gotPlaneHit = false;
+		if( idMath::Fabs( denom ) >= 0.08f )
+		{
+			const float t = ( ( state.startGizmoOrigin - rayOrigin ) * ringAxis ) / denom;
+			if( t > 0.0f )
+			{
+				idVec3 v = ( rayOrigin + rayDir * t ) - state.startGizmoOrigin;
+				v -= ringAxis * ( v * ringAxis );
+				if( v.LengthSqr() > 1e-8f )
+				{
+					const float curAngleRad = idMath::ATan( v * perpVec, v * state.startPlaneVec );
+					if( state.needReseedPlaneAngle )
+					{
+						state.prevPlaneAngleRad = curAngleRad;
+						state.needReseedPlaneAngle = false;
+					}
+					else
+					{
+						float stepRad = curAngleRad - state.prevPlaneAngleRad;
+						while( stepRad > idMath::PI )
+						{
+							stepRad -= idMath::TWO_PI;
+						}
+						while( stepRad < -idMath::PI )
+						{
+							stepRad += idMath::TWO_PI;
+						}
+						state.prevPlaneAngleRad = curAngleRad;
+						state.accumAngleDeg += RAD2DEG( stepRad ) * scale;
+					}
+					gotPlaneHit = true;
+				}
+			}
+		}
+
+		if( !gotPlaneHit )
+		{
+			state.accumAngleDeg += ( ( mousePos - state.prevMouse ) * state.startNormalDir2D ) * 0.75f * scale;
+			state.needReseedPlaneAngle = true;
+		}
+	}
+	else
+	{
+		state.accumAngleDeg += ( ( mousePos - state.prevMouse ) * state.startNormalDir2D ) * 0.75f * scale;
+	}
+
+	state.prevMouse = mousePos;
+	return state.accumAngleDeg;
+}
+
 void LightGizmoApplyTranslate( LightInfo& cur, const LightInfo& base, const idVec3& startGizmoOrigin, const idVec3& axisDir, float deltaT, bool useSnap, float gridSnap )
 {
 	float d = deltaT;
@@ -875,6 +944,9 @@ bool DrawUnifiedLightGizmo( const LightGizmoView& view, LightGizmoState& state, 
 				{
 					state.startPlaneVec = state.startFrameAxes[ ( axisIdx + 1 ) % 3 ];
 				}
+				state.planarRotate = gotPlaneHit;
+				state.needReseedPlaneAngle = false;
+				state.prevMouse = mousePos;
 
 				const idVec3 handleWorld = state.startGizmoOrigin + state.startPlaneVec * ( GIZMO_RING_RADIUS * R );
 				const idVec3 tangentWorld = ringAxis.Cross( state.startPlaneVec );
@@ -954,11 +1026,13 @@ bool DrawUnifiedLightGizmo( const LightGizmoView& view, LightGizmoState& state, 
 	// Active drag update
 	if( state.IsUsing() )
 	{
-		idVec3 rayOrigin, rayDir;
-		LightGizmoScreenToRay( view, mousePos, rayOrigin, rayDir );
+		ImGui::SetNextFrameWantCaptureMouse( true );
 
 		if( IsTranslatePart( state.activePart ) )
 		{
+			idVec3 rayOrigin, rayDir;
+			LightGizmoScreenToRay( view, mousePos, rayOrigin, rayDir );
+
 			const int axisIdx = state.activePart - GIZMO_TRANSLATE_X;
 			const idVec3 axisDir = state.startFrameAxes[ axisIdx ];
 			float curT = 0.0f;
@@ -985,41 +1059,7 @@ bool DrawUnifiedLightGizmo( const LightGizmoView& view, LightGizmoState& state, 
 		{
 			const int axisIdx = state.activePart - GIZMO_ROTATE_X;
 			const idVec3 ringAxis = state.startFrameAxes[ axisIdx ];
-			const idVec3 perpVec = ringAxis.Cross( state.startPlaneVec );
-			const float denom = rayDir * ringAxis;
-			float totalDeg = state.accumAngleDeg;
-
-			if( idMath::Fabs( denom ) >= 0.08f )
-			{
-				const float t = ( ( state.startGizmoOrigin - rayOrigin ) * ringAxis ) / denom;
-				if( t > 0.0f )
-				{
-					idVec3 v = ( rayOrigin + rayDir * t ) - state.startGizmoOrigin;
-					v -= ringAxis * ( v * ringAxis );
-					if( v.LengthSqr() > 1e-8f )
-					{
-						const float curAngleRad = idMath::ATan( v * perpVec, v * state.startPlaneVec );
-						float stepRad = curAngleRad - state.prevPlaneAngleRad;
-						while( stepRad > idMath::PI )
-						{
-							stepRad -= idMath::TWO_PI;
-						}
-						while( stepRad < -idMath::PI )
-						{
-							stepRad += idMath::TWO_PI;
-						}
-						state.prevPlaneAngleRad = curAngleRad;
-						state.accumAngleDeg += RAD2DEG( stepRad ) * ( fineMode ? 0.25f : 1.0f );
-						totalDeg = state.accumAngleDeg;
-					}
-				}
-			}
-			else
-			{
-				// Edge-on fallback: project mouse delta along screen-space ring tangent
-				const float tangentPx = ( mousePos - state.startMouse ) * state.startNormalDir2D;
-				totalDeg = tangentPx * 0.75f * ( fineMode ? 0.25f : 1.0f );
-			}
+			const float totalDeg = LightGizmoStepRotate( state, view, mousePos, fineMode );
 
 			LightGizmoApplyRotate( cur, curNotMoving, state.startGizmoOrigin, state.startLightAxis, ringAxis, totalDeg, useSnap, angleSnap );
 			state.currentDeltaValue = ( useSnap && angleSnap > 1e-4f ) ? ( idMath::Rint( totalDeg / angleSnap ) * angleSnap ) : totalDeg;

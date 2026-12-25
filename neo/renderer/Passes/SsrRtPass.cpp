@@ -1687,6 +1687,11 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		invShadowAtlas,
 		invShadowCache,
 		r_shadowMapJitterScale.GetFloat() );
+	rtConst.pbrScaleParms.Set(
+		Max( 0.0f, r_specularScale.GetFloat() ),
+		idMath::ClampFloat( 0.1f, 2.0f, r_roughnessScale.GetFloat() ),
+		0.0f,
+		0.0f );
 
 	commandList->writeBuffer( m_RtConstants, &rtConst, sizeof( rtConst ) );
 
