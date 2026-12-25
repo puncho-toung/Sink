@@ -2396,6 +2396,9 @@ extern idCVar r_anisotropicSpecular;
 // ---- END MS ----
 
 extern idCVar r_exposure;
+extern idCVar r_tonemapCurve;
+extern idCVar r_tonemapAgxPower;
+extern idCVar r_tonemapAgxSat;
 
 // ---- WP-J1: one exposure ( the eye-adaptation routine is removed at the owner's word: "Just the one value for the
 // exposure default, but effects can modify it as a part of their chain" ) ----

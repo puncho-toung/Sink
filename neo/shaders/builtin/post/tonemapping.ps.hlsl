@@ -78,6 +78,102 @@ float Luminance( float3 color )
 	return 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
 }
 
+// Exact IEC 61966-2-1 piecewise sRGB encoding (matches texture linearize toe without pow(1/2.2) shadow lift).
+float3 TonemapLinearToSRGB( float3 c )
+{
+	c = saturate( c );
+	const float3 lo = c * 12.92;
+	const float3 hi = 1.055 * pow( max( c, 1e-10 ), 1.0 / 2.4 ) - 0.055;
+	return lerp( lo, hi, step( 0.0031308, c ) );
+}
+
+// Troy Sobotka / Benjamin Wrensch analytical 16.5-EV AgX with optional Doom Punchy CDL look.
+float3 TonemapAgX( float3 hdr, float gain, bool punchy, float power, float sat )
+{
+	static const float3x3 AGX_INSET_MAT = float3x3(
+		0.842479062253094,  0.0784335999999992, 0.0792237451477643,
+		0.0423282422610123, 0.878468636469772,  0.0791661274605434,
+		0.0423756549057051, 0.0784336,          0.879142973793104 );
+	static const float3x3 AGX_OUTSET_MAT = float3x3(
+		 1.19687900512017,   -0.0980208811401368, -0.0990297440797205,
+		-0.0528968517574562,  1.15190312990417,   -0.0989611768448433,
+		-0.0529716355144438, -0.0980434501171241,  1.15107367264116 );
+
+	const float minEv = -12.47393;
+	const float maxEv = 4.026069;
+	float3 v = mul( AGX_INSET_MAT, max( hdr * gain, 0.0 ) );
+	v = clamp( log2( max( v, 1e-10 ) ), minEv, maxEv );
+	const float3 x = ( v - minEv ) * ( 1.0 / ( maxEv - minEv ) );
+	const float3 x2 = x * x;
+	const float3 x4 = x2 * x2;
+	v = saturate( 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232 );
+
+	if( punchy )
+	{
+		v = pow( max( v, 1e-10 ), power ) * step( 1e-7, v );
+		const float luma = Luminance( v );
+		v = saturate( luma + sat * ( v - luma ) );
+	}
+
+	const float3 outEncoded = saturate( mul( AGX_OUTSET_MAT, v ) );
+	const float3 outLinear = pow( max( outEncoded, 1e-10 ), 2.2 ) * step( 1e-7, outEncoded );
+	return TonemapLinearToSRGB( outLinear );
+}
+
+// Stephen Hill real-time ACES 1.0 (sRGB -> AP1 inset, RRT+ODT rational fit, AP1 -> sRGB outset).
+float3 TonemapACES10( float3 hdr, float gain )
+{
+	static const float3x3 ACES_INPUT_MAT = float3x3(
+		0.59719, 0.35458, 0.04823,
+		0.07600, 0.90834, 0.01566,
+		0.02840, 0.13383, 0.83777 );
+	static const float3x3 ACES_OUTPUT_MAT = float3x3(
+		 1.60475, -0.53108, -0.07367,
+		-0.10208,  1.10813, -0.00605,
+		-0.00327, -0.07276,  1.07602 );
+
+	const float3 v = mul( ACES_INPUT_MAT, max( hdr * gain, 0.0 ) );
+	const float3 a = v * ( v + 0.0245786 ) - 0.000090537;
+	const float3 b = v * ( 0.983729 * v + 0.4329510 ) + 0.238081;
+	return TonemapLinearToSRGB( mul( ACES_OUTPUT_MAT, a / b ) );
+}
+
+// Uchimura 2017 (Gran Turismo) parametric curve + Frostbite-style highlight desaturation crosstalk.
+float TonemapUchimuraScalar( float x )
+{
+	const float P = 1.0;
+	const float a = 1.0;
+	const float m = 0.22;
+	const float l = 0.4;
+	const float c = 1.33;
+	const float l0 = ( ( P - m ) * l ) / a;
+	const float S0 = m + l0;
+	const float S1 = m + a * l0;
+	const float C2 = ( a * P ) / ( P - S1 );
+	const float CP = -C2 / P;
+
+	const float w0 = 1.0 - smoothstep( 0.0, m, x );
+	const float w2 = step( m + l0, x );
+	const float w1 = 1.0 - w0 - w2;
+	const float T = m * pow( max( x / m, 1e-10 ), c ) * step( 1e-7, x );
+	const float L = m + a * ( x - m );
+	const float S = P - ( P - S1 ) * exp( CP * ( x - S0 ) );
+	return saturate( T * w0 + L * w1 + S * w2 );
+}
+
+float3 TonemapUchimuraGT( float3 hdr, float gain )
+{
+	const float3 c = max( hdr * gain, 0.0 );
+	const float peak = max( c.r, max( c.g, c.b ) );
+	const float mappedPeak = TonemapUchimuraScalar( peak );
+	const float desat = saturate( ( peak - 0.8 ) / ( peak + 3.5 ) ) * 0.75;
+	const float3 perChan = float3(
+		TonemapUchimuraScalar( c.r ),
+		TonemapUchimuraScalar( c.g ),
+		TonemapUchimuraScalar( c.b ) );
+	return TonemapLinearToSRGB( lerp( perChan, mappedPeak.xxx, desat ) );
+}
+
 float3 ConvertToLDR( float3 color )
 {
 	float srcLuminance = Luminance( color );
@@ -454,30 +550,54 @@ void main(
 	HdrColor.rgb = HdrColor.rgb * g_ToneMapping.bloomMix.x + bloom * g_ToneMapping.bloomMix.y;
 #endif
 	// ---- END TRACK G ----
-	o_rgba.rgb = ConvertToLDR( HdrColor.rgb );
+	const int curveMode = int( g_ToneMapping.eyeAdaptationSpeedUp + 0.5 );
 	o_rgba.a = HdrColor.a;
 
-#if defined( FINISH ) || defined( LUT )
-	// TRACK J ( WP-J3 ): no colour strip in FINISH; the curve as without a strip ( TRACK K ( WP-K1 ): nor in LUT )
-	o_rgba.rgb = ACESFilm( o_rgba.rgb );
-#else
-	if( g_ToneMapping.colorLUTTextureSize.x > 0 )
+	[branch]
+	if( curveMode == 0 )
 	{
-		o_rgba.rgb = ApplyColorLUT( o_rgba.rgb );
+		o_rgba.rgb = ConvertToLDR( HdrColor.rgb );
+
+#if defined( FINISH ) || defined( LUT )
+		// TRACK J ( WP-J3 ): no colour strip in FINISH; the curve as without a strip ( TRACK K ( WP-K1 ): nor in LUT )
+		o_rgba.rgb = ACESFilm( o_rgba.rgb );
+#else
+		if( g_ToneMapping.colorLUTTextureSize.x > 0 )
+		{
+			o_rgba.rgb = ApplyColorLUT( o_rgba.rgb );
+		}
+		else
+		{
+			// Tonemapping curve is applied after exposure.
+			o_rgba.rgb = ACESFilm( o_rgba.rgb );
+		}
+#endif
+
+		// Gamma correction since we are not rendering to an sRGB render target.
+		const float hdrGamma = 2.2;
+		float gamma = 1.0 / hdrGamma;
+		o_rgba.r = pow( o_rgba.r, gamma );
+		o_rgba.g = pow( o_rgba.g, gamma );
+		o_rgba.b = pow( o_rgba.b, gamma );
+	}
+	else if( curveMode == 1 )
+	{
+		const float agxPower = max( g_ToneMapping.eyeAdaptationSpeedDown, 0.1 );
+		const float agxSat = max( g_ToneMapping.frameTime, 0.0 );
+		o_rgba.rgb = TonemapAgX( HdrColor.rgb, g_ToneMapping.exposureScale, true, agxPower, agxSat );
+	}
+	else if( curveMode == 2 )
+	{
+		o_rgba.rgb = TonemapAgX( HdrColor.rgb, g_ToneMapping.exposureScale * 0.70710678, false, 1.0, 1.0 );
+	}
+	else if( curveMode == 3 )
+	{
+		o_rgba.rgb = TonemapACES10( HdrColor.rgb, g_ToneMapping.exposureScale * 0.70710678 );
 	}
 	else
 	{
-		// Tonemapping curve is applied after exposure.
-		o_rgba.rgb = ACESFilm( o_rgba.rgb );
+		o_rgba.rgb = TonemapUchimuraGT( HdrColor.rgb, g_ToneMapping.exposureScale * 0.70710678 );
 	}
-#endif
-
-	// Gamma correction since we are not rendering to an sRGB render target.
-	const float hdrGamma = 2.2;
-	float gamma = 1.0 / hdrGamma;
-	o_rgba.r = pow( o_rgba.r, gamma );
-	o_rgba.g = pow( o_rgba.g, gamma );
-	o_rgba.b = pow( o_rgba.b, gamma );
 
 	// ---- TRACK K ( WP-K1 ): r_lutDebug's strip: the neutral cell read through the table and written as it is, without the
 	// response, the grain and the dither, so the corner holds the active table exactly ( lutProbe reads it back ) ----

@@ -1920,7 +1920,13 @@ void idRenderBackend::MsaaResolveColor( const viewDef_t* _viewDef )
 	constants.toneExposure = constants.weightExposure / TONEMAP_ADAPTED_LUMINANCE;
 	constants.whitePointInvSquared = 1.0f / ( toneParms.whitePoint * toneParms.whitePoint );
 	constants.maxRadiance = Max( r_taaMaxRadiance.GetFloat(), 1.0f );
-	constants.weightMode = ( float )idMath::ClampInt( 0, 2, r_msaaResolve.GetInteger() );
+	int resolveMode = idMath::ClampInt( 0, 2, r_msaaResolve.GetInteger() );
+	if( resolveMode == 2 && r_tonemapCurve.GetInteger() != 0 )
+	{
+		// Mode 2 hardcodes inverse Reinhard + Narkowicz ACES; use curve-agnostic Karis weighting for filmic curves.
+		resolveMode = 1;
+	}
+	constants.weightMode = ( float )resolveMode;
 	if( glow && r_glowRectOptimize.GetBool() && !glowMaskRect.IsEmpty() )
 	{
 		constants.glowRect[0] = glowMaskRect.x1;

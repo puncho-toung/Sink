@@ -37,6 +37,16 @@
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
 
+// Pack live tonemapping curve selection and AgX Punchy CDL parameters into unused eye-adaptation lanes of
+// ToneMappingConstants (keeping the 80-byte CB layout identical across all 8 PSO variants and compute shaders).
+static void R_FillTonemapCurveConstants( ToneMappingConstants& base )
+{
+	const int curve = idMath::ClampInt( 0, 4, r_tonemapCurve.GetInteger() );
+	base.eyeAdaptationSpeedUp = ( float )curve;
+	base.eyeAdaptationSpeedDown = idMath::ClampFloat( 0.8f, 2.0f, r_tonemapAgxPower.GetFloat() );
+	base.frameTime = idMath::ClampFloat( 0.5f, 2.0f, r_tonemapAgxSat.GetFloat() );
+}
+
 TonemapPass::TonemapPass()
 	: isLoaded( false )
 	, colorLut( nullptr )
@@ -288,6 +298,7 @@ void TonemapPass::Render(
 		toneMappingConstants.minAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 		toneMappingConstants.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 		toneMappingConstants.sourceSlice = 0;
+		R_FillTonemapCurveConstants( toneMappingConstants );
 		toneMappingConstants.colorLUTTextureSize = enableColorLUT ? idVec2( colorLutSize * colorLutSize, colorLutSize ) : idVec2( 0.f, 0.f );
 		toneMappingConstants.colorLUTTextureSizeInv = enableColorLUT ? 1.f / toneMappingConstants.colorLUTTextureSize : idVec2( 0.f, 0.f );
 
@@ -574,6 +585,7 @@ void TonemapPass::RenderBloom(
 		toneMappingBloomConstants.base.minAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;	// WP-J1, as the draw without bloom
 		toneMappingBloomConstants.base.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 		toneMappingBloomConstants.base.sourceSlice = 0;
+		R_FillTonemapCurveConstants( toneMappingBloomConstants.base );
 		toneMappingBloomConstants.base.colorLUTTextureSize = enableColorLUT ? idVec2( colorLutSize * colorLutSize, colorLutSize ) : idVec2( 0.f, 0.f );
 		toneMappingBloomConstants.base.colorLUTTextureSizeInv = enableColorLUT ? 1.f / toneMappingBloomConstants.base.colorLUTTextureSize : idVec2( 0.f, 0.f );
 		toneMappingBloomConstants.bloomMix = bloom->mix;
@@ -828,13 +840,15 @@ void TonemapPass::RenderFinish(
 	base.minAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 	base.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 	base.sourceSlice = 0;
+	R_FillTonemapCurveConstants( base );
 
 	ToneMappingFinish finish = {};
 	const float grain = viewDef->isMainView ? r_filmGrain.GetFloat() : 0.0f;
 	finish.grain = ( grain > 0.0f ) ? Min( grain, 0.1f ) : 0.0f;		// a NaN is none
 	finish.seed = ( uint32_t )viewDef->renderView.time[0];
 	finish.dither = ( viewDef->isMainView && r_outputDither.GetBool() ) ? 1 : 0;
-	finish.response = ( uint32_t )idMath::ClampInt( 0, 2, r_filmicResponse.GetInteger() );
+	const bool useLegacyCurve = ( r_tonemapCurve.GetInteger() == 0 );
+	finish.response = useLegacyCurve ? ( uint32_t )idMath::ClampInt( 0, 2, r_filmicResponse.GetInteger() ) : 0u;
 
 	ToneMappingFinishConstants plainConstants = {};
 	ToneMappingBloomFinishConstants bloomConstants = {};
@@ -1129,6 +1143,7 @@ void TonemapPass::RenderLut(
 	base.minAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 	base.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 	base.sourceSlice = 0;
+	R_FillTonemapCurveConstants( base );
 	base.colorLUTTextureSize = idVec2( ( COLOR_LUT_SIZE - 1.0f ) / COLOR_LUT_SIZE, 0.5f / COLOR_LUT_SIZE );
 	base.colorLUTTextureSizeInv = idVec2( ( float )::colorLut.DebugStrip(), 0.0f );	// 0, 1 the strip, 2 the grey ramp
 
@@ -1139,7 +1154,8 @@ void TonemapPass::RenderLut(
 		finish.grain = ( grain > 0.0f ) ? Min( grain, 0.1f ) : 0.0f;		// a NaN is none
 		finish.seed = ( uint32_t )viewDef->renderView.time[0];
 		finish.dither = ( viewDef->isMainView && r_outputDither.GetBool() ) ? 1 : 0;
-		finish.response = ( uint32_t )idMath::ClampInt( 0, 2, r_filmicResponse.GetInteger() );
+		const bool useLegacyCurve = ( r_tonemapCurve.GetInteger() == 0 );
+		finish.response = useLegacyCurve ? ( uint32_t )idMath::ClampInt( 0, 2, r_filmicResponse.GetInteger() ) : 0u;
 	}
 
 	ToneMappingBloomConstants bloomConstants = {};
