@@ -193,7 +193,7 @@ void idRenderBackend::Init()
 	}
 
 	// SRS - create deviceManager here to prevent allocation loop via R_SetNewMode( true )
-	nvrhi::GraphicsAPI api = nvrhi::GraphicsAPI::D3D12;
+	nvrhi::GraphicsAPI api = nvrhi::GraphicsAPI::VULKAN;
 	if( !idStr::Icmp( r_graphicsAPI.GetString(), "vulkan" ) )
 	{
 		api = nvrhi::GraphicsAPI::VULKAN;
