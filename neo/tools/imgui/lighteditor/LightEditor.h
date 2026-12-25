@@ -240,6 +240,93 @@ enum EEasyState
 	EASY_MODAL			// E3: Q, E, R or T toggled on; camera and movement locked
 };
 
+// Unified 4-in-1 3D light gizmo handles (Translate arrows, Rotate rings, Uniform Scale corners, Intensity faces)
+enum ELightGizmoPart
+{
+	GIZMO_NONE = 0,
+	GIZMO_TRANSLATE_X,
+	GIZMO_TRANSLATE_Y,
+	GIZMO_TRANSLATE_Z,
+	GIZMO_ROTATE_X,
+	GIZMO_ROTATE_Y,
+	GIZMO_ROTATE_Z,
+	GIZMO_SCALE_CORNER_0,
+	GIZMO_SCALE_CORNER_1,
+	GIZMO_SCALE_CORNER_2,
+	GIZMO_SCALE_CORNER_3,
+	GIZMO_SCALE_CORNER_4,
+	GIZMO_SCALE_CORNER_5,
+	GIZMO_SCALE_CORNER_6,
+	GIZMO_SCALE_CORNER_7,
+	GIZMO_INTENSITY_FACE_PX,
+	GIZMO_INTENSITY_FACE_NX,
+	GIZMO_INTENSITY_FACE_PY,
+	GIZMO_INTENSITY_FACE_NY,
+	GIZMO_INTENSITY_FACE_PZ,
+	GIZMO_INTENSITY_FACE_NZ
+};
+
+class LightGizmoState
+{
+public:
+	ELightGizmoPart	hoveredPart;
+	ELightGizmoPart	activePart;
+
+	idVec3			startGizmoOrigin;
+	idMat3			startLightAxis;
+	idMat3			startFrameAxes;
+	idVec2			startMouse;
+	idVec2			startCenterScreen;
+	idVec2			startHandleScreen;
+	idVec2			startNormalDir2D;
+	float			startAxisT;
+	idVec3			startPlaneVec;
+	float			accumAngleDeg;
+	float			prevPlaneAngleRad;
+	float			startCornerDistPx;
+	idVec3			startTint;
+	float			startIntensity;
+	float			currentDeltaValue;
+	float			startWorldRadius;
+
+	LightGizmoState()
+	{
+		Reset();
+	}
+
+	bool			IsUsing() const
+	{
+		return activePart != GIZMO_NONE;
+	}
+
+	bool			IsOver() const
+	{
+		return hoveredPart != GIZMO_NONE || activePart != GIZMO_NONE;
+	}
+
+	void			Reset()
+	{
+		hoveredPart = GIZMO_NONE;
+		activePart = GIZMO_NONE;
+		startGizmoOrigin.Zero();
+		startLightAxis.Identity();
+		startFrameAxes.Identity();
+		startMouse.Zero();
+		startCenterScreen.Zero();
+		startHandleScreen.Zero();
+		startNormalDir2D.Zero();
+		startAxisT = 0.0f;
+		startPlaneVec.Zero();
+		accumAngleDeg = 0.0f;
+		prevPlaneAngleRad = 0.0f;
+		startCornerDistPx = 0.0f;
+		startTint.Set( 1.0f, 1.0f, 1.0f );
+		startIntensity = 1.0f;
+		currentDeltaValue = 0.0f;
+		startWorldRadius = 1.0f;
+	}
+};
+
 class LightEditor
 {
 public:
@@ -302,17 +389,14 @@ private:
 	// editor closes, whatever a re-read of a light with equal radii says (RV-C-ET-08). Cleared by Open
 	bool				equilateralUnticked;
 
-	ImGuizmo::OPERATION mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
+	LightGizmoState		gizmoState;
 	ImGuizmo::MODE		mCurrentGizmoMode = ImGuizmo::WORLD;
 
 	bool				useSnap = false;
 	float				gridSnap[3] = { 4.0f, 4.0f, 4.0f };
 	float				angleSnap = 15.0f;
 	float				scaleSnap = 0.1f;
-	float				bounds[6] = { -0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f };
-	float				boundsSnap[3] = { 0.1f, 0.1f, 0.1f };
-	bool				boundSizing = false;
-	bool				boundSizingSnap = false;
+	float				intensitySnap = 0.1f;
 
 	bool				shortcutSaveMapEnabled;
 	bool				shortcutDuplicateLightEnabled;

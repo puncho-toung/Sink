@@ -206,7 +206,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float wearRoughShift;
 	float unusedRetroMask;
 	MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, baseAlpha, slotBaseColor, wearRoughShift, unusedRetroMask );
-	float roughness = saturate( specMapSRGB.r + wearRoughShift );
+	float roughness = saturate( ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w ) + wearRoughShift );
 #if SSR_CENSUS
 	float slotMetallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
 	MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), slotBaseColor, slotMetallic, roughness );
@@ -243,10 +243,10 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 	}
 #elif MS_DEF
-	const float roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );
+	const float roughness = ApplySpecularAA( ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w ), xSpecAdd );
 	const float gbufRoughness = roughness;
 #else
-	const float roughness = specMapSRGB.r;
+	const float roughness = ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w );
 	const float gbufRoughness = roughness;
 #endif
 

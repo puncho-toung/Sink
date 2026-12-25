@@ -1530,6 +1530,301 @@ static void SelfTestEmitTexture( LightSelfTest& test )
 }
 // ---- END TRACK J ----
 
+// ---- Unified 4-in-1 3D Light Gizmo self-tests ----
+static void SelfTestMakeGizmoView( const idVec3& camPos, const idVec3& target, float fovYDeg, float displayW, float displayH, LightGizmoView& outView )
+{
+	memset( &outView, 0, sizeof( outView ) );
+	outView.cameraPos = camPos;
+	outView.displayW = displayW;
+	outView.displayH = displayH;
+
+	idVec3 fwd = target - camPos;
+	fwd.Normalize();
+	idVec3 upRef( 0.0f, 0.0f, 1.0f );
+	if( idMath::Fabs( fwd * upRef ) > 0.99f )
+	{
+		upRef.Set( 0.0f, 1.0f, 0.0f );
+	}
+	idVec3 left = upRef.Cross( fwd );
+	left.Normalize();
+	idVec3 right = -left;
+	idVec3 up = fwd.Cross( left );
+	up.Normalize();
+
+	// Row-vector modelView matching R_SetupViewMatrix (OpenGL eye space: +X right, +Y up, -Z forward)
+	outView.m[0] = right.x;		outView.m[1] = up.x;	outView.m[2]  = -fwd.x;		outView.m[3]  = 0.0f;
+	outView.m[4] = right.y;		outView.m[5] = up.y;	outView.m[6]  = -fwd.y;		outView.m[7]  = 0.0f;
+	outView.m[8] = right.z;		outView.m[9] = up.z;	outView.m[10] = -fwd.z;		outView.m[11] = 0.0f;
+	outView.m[12] = -( camPos * right );
+	outView.m[13] = -( camPos * up );
+	outView.m[14] =  ( camPos * fwd );
+	outView.m[15] = 1.0f;
+
+	// Infinite reversed-Z projection matrix (verifies screen-to-ray immunity to infinite reversed-Z)
+	const float aspect = displayW / Max( displayH, 1.0f );
+	const float fy = 1.0f / idMath::Tan( DEG2RAD( fovYDeg * 0.5f ) );
+	const float fx = fy / aspect;
+	const float zNear = 3.0f;
+	outView.p[0]  = fx;
+	outView.p[5]  = fy;
+	outView.p[10] = 0.0f;
+	outView.p[11] = -1.0f;
+	outView.p[14] = zNear;
+	outView.p[15] = 0.0f;
+}
+
+static void SelfTestUnifiedGizmo( LightSelfTest& test )
+{
+	// 1. LightGizmoProjectPoint + LightGizmoScreenToRay round-trip (< 1e-2 px error) with infinite reversed-Z
+	{
+		LightGizmoView view;
+		SelfTestMakeGizmoView( idVec3( -220.0f, -160.0f, 140.0f ), vec3_zero, 70.0f, 1920.0f, 1080.0f, view );
+
+		static const idVec3 testPts[] =
+		{
+			idVec3( 0.0f, 0.0f, 0.0f ),
+			idVec3( 45.0f, -30.0f, 25.0f ),
+			idVec3( -20.0f, 60.0f, -15.0f ),
+			idVec3( 80.0f, 40.0f, 70.0f )
+		};
+		bool roundTripOK = true;
+		for( int i = 0; i < 4; i++ )
+		{
+			idVec2 sc1, sc2;
+			float d1 = 0.0f, d2 = 0.0f;
+			const bool vis1 = LightGizmoProjectPoint( view, testPts[ i ], sc1, d1 );
+			idVec3 rayO, rayD;
+			LightGizmoScreenToRay( view, sc1, rayO, rayD );
+			const float dist = ( testPts[ i ] - rayO ).Length();
+			const idVec3 reconstructed = rayO + rayD * dist;
+			const bool vis2 = LightGizmoProjectPoint( view, reconstructed, sc2, d2 );
+			roundTripOK &= vis1 && vis2 && rayO.Compare( view.cameraPos, 1e-4f )
+						   && ( sc2 - sc1 ).Length() < 1e-2f
+						   && ( reconstructed - testPts[ i ] ).Length() < 1e-2f;
+		}
+		// Point behind camera must fail projection
+		idVec2 behindSc;
+		float behindD = 0.0f;
+		const bool behindRejected = !LightGizmoProjectPoint( view, idVec3( -400.0f, -300.0f, 260.0f ), behindSc, behindD );
+		test.Check( roundTripOK && behindRejected,
+					"UnifiedGizmo UG-01: ProjectPoint + ScreenToRay round-trip (< 1e-2 px) under infinite reversed-Z, behind-camera rejected" );
+	}
+
+	// 2. LightGizmoHitTest: corner, arrow, ring, front face, back-face ignored, priority (corner > face, arrow > face)
+	{
+		LightGizmoView view;
+		SelfTestMakeGizmoView( idVec3( -220.0f, -160.0f, 140.0f ), vec3_zero, 70.0f, 1920.0f, 1080.0f, view );
+		const idVec3 center = vec3_zero;
+		const idMat3 frame = mat3_identity;
+		const float R = LightGizmoWorldRadius( view, center );
+		const float cubeHalf = 0.27f * R;
+
+		// Corner 4 is (-1, -1, +1) * cubeHalf (front-most corner)
+		idVec2 cornerSc, pzFaceSc, nxFaceSc, arrowZSc, ringZSc;
+		float d = 0.0f;
+		LightGizmoProjectPoint( view, idVec3( -cubeHalf, -cubeHalf, cubeHalf ), cornerSc, d );
+		LightGizmoProjectPoint( view, idVec3( 0.0f, 0.0f, cubeHalf ), pzFaceSc, d );
+		LightGizmoProjectPoint( view, idVec3( -cubeHalf, 0.0f, 0.0f ), nxFaceSc, d );
+		LightGizmoProjectPoint( view, idVec3( 0.0f, 0.0f, 1.12f * R ), arrowZSc, d );
+		LightGizmoProjectPoint( view, idVec3( -0.70710678f * 0.72f * R, -0.70710678f * 0.72f * R, 0.0f ), ringZSc, d );
+
+		const ELightGizmoPart hitCorner = LightGizmoHitTest( view, center, frame, R, cornerSc );
+		const ELightGizmoPart hitArrow  = LightGizmoHitTest( view, center, frame, R, arrowZSc );
+		const ELightGizmoPart hitRing   = LightGizmoHitTest( view, center, frame, R, ringZSc );
+		const ELightGizmoPart hitFace   = LightGizmoHitTest( view, center, frame, R, nxFaceSc );
+
+		// Priority: corner > face (3 px inside +Z face from corner 4 is still within 8.0 px corner radius)
+		idVec2 toFace = pzFaceSc - cornerSc;
+		toFace.Normalize();
+		const ELightGizmoPart hitCornerOverFace = LightGizmoHitTest( view, center, frame, R, cornerSc + toFace * 3.0f );
+
+		// Priority: arrow > face (view from +X slightly oblique so +X arrow passes across front-facing +X face)
+		LightGizmoView viewPX;
+		SelfTestMakeGizmoView( idVec3( 220.0f, 55.0f, 45.0f ), vec3_zero, 70.0f, 1920.0f, 1080.0f, viewPX );
+		const float RPX = LightGizmoWorldRadius( viewPX, center );
+		idVec2 arrowXShaftSc;
+		LightGizmoProjectPoint( viewPX, idVec3( 0.55f * RPX, 0.0f, 0.0f ), arrowXShaftSc, d );
+		const ELightGizmoPart hitArrowOverFace = LightGizmoHitTest( viewPX, center, frame, RPX, arrowXShaftSc );
+
+		// Back-facing face ignored: looking straight from -X toward center, +X face is back-facing;
+		// sample in bottom-right quadrant of both quads (clear of +X/+Y/+Z arrows and corners) -> must hit -X face, never +X
+		LightGizmoView viewNX;
+		SelfTestMakeGizmoView( idVec3( -220.0f, 0.0f, 0.0f ), vec3_zero, 70.0f, 1920.0f, 1080.0f, viewNX );
+		const float RNX = LightGizmoWorldRadius( viewNX, center );
+		idVec2 backFaceSampleSc;
+		LightGizmoProjectPoint( viewNX, idVec3( 0.27f * RNX, -0.14f * RNX, -0.14f * RNX ), backFaceSampleSc, d );
+		const ELightGizmoPart hitThroughBack = LightGizmoHitTest( viewNX, center, frame, RNX, backFaceSampleSc );
+
+		test.Check( hitCorner == GIZMO_SCALE_CORNER_4
+					&& hitArrow == GIZMO_TRANSLATE_Z
+					&& hitRing == GIZMO_ROTATE_Z
+					&& hitFace == GIZMO_INTENSITY_FACE_NX
+					&& hitCornerOverFace == GIZMO_SCALE_CORNER_4
+					&& hitArrowOverFace == GIZMO_TRANSLATE_X
+					&& hitThroughBack == GIZMO_INTENSITY_FACE_NX,
+					"UnifiedGizmo UG-02: HitTest detects corner/arrow/ring/front-face, ignores back-face, obeys corner>face and arrow>face priority" );
+	}
+
+	// 3. LightGizmoApplyTranslate: X/Y/Z translation, bulb offset preserved, gridSnap obeyed
+	{
+		LightInfo base;
+		base.DefaultPoint();
+		SeedEmitter( base.emitter, LIGHT_POINT );
+		base.origin.Set( 10.0f, 20.0f, 30.0f );
+		base.angles.Set( 0.0f, 90.0f, 0.0f );
+		base.hasCenter = true;
+		base.lightCenter.Set( 12.0f, 0.0f, 0.0f );
+		const idVec3 startGizmo = LightGizmoOrigin( base );		// (10, 32, 30)
+
+		LightInfo tx = base;
+		LightGizmoApplyTranslate( tx, base, startGizmo, idVec3( 1.0f, 0.0f, 0.0f ), 13.0f, false, 8.0f );
+		const bool xOK = LightGizmoOrigin( tx ).Compare( startGizmo + idVec3( 13.0f, 0.0f, 0.0f ), 1e-3f )
+						 && tx.lightCenter.Compare( base.lightCenter, 1e-4f );
+
+		LightInfo ty = base;
+		LightGizmoApplyTranslate( ty, base, startGizmo, idVec3( 0.0f, 1.0f, 0.0f ), 13.0f, true, 8.0f );
+		const bool ySnapOK = LightGizmoOrigin( ty ).Compare( startGizmo + idVec3( 0.0f, 16.0f, 0.0f ), 1e-3f );
+
+		LightInfo tz = base;
+		LightGizmoApplyTranslate( tz, base, startGizmo, idVec3( 0.0f, 0.0f, 1.0f ), -5.0f, true, 4.0f );
+		const bool zSnapOK = LightGizmoOrigin( tz ).Compare( startGizmo + idVec3( 0.0f, 0.0f, -4.0f ), 1e-3f );
+
+		test.Check( xOK && ySnapOK && zSnapOK,
+					"UnifiedGizmo UG-03: ApplyTranslate moves along X/Y/Z, preserves emitter bulb offset, obeys gridSnap" );
+	}
+
+	// 4. LightGizmoApplyRotate: +90 deg around Z cleanly, keeps LightGizmoOrigin invariant on offset-bulb emitter omni
+	{
+		LightInfo base;
+		base.DefaultPoint();
+		SeedEmitter( base.emitter, LIGHT_POINT );
+		base.origin.Set( 100.0f, 50.0f, 20.0f );
+		base.angles.Zero();
+		base.hasCenter = true;
+		base.lightCenter.Set( 16.0f, 0.0f, 0.0f );
+		const idVec3 startGizmo = LightGizmoOrigin( base );		// (116, 50, 20)
+		const idMat3 startAxis = base.angles.ToMat3();
+
+		LightInfo rot = base;
+		LightGizmoApplyRotate( rot, base, startGizmo, startAxis, idVec3( 0.0f, 0.0f, 1.0f ), 90.0f, false, 15.0f );
+		const bool rot90OK = SelfTestNear( rot.angles.yaw, 90.0f, 1e-2f )
+							 && SelfTestNear( rot.angles.pitch, 0.0f, 1e-2f )
+							 && SelfTestNear( rot.angles.roll, 0.0f, 1e-2f )
+							 && LightGizmoOrigin( rot ).Compare( startGizmo, 1e-3f )
+							 && rot.origin.Compare( idVec3( 116.0f, 34.0f, 20.0f ), 1e-3f );
+
+		LightInfo snapped = base;
+		LightGizmoApplyRotate( snapped, base, startGizmo, startAxis, idVec3( 0.0f, 0.0f, 1.0f ), 23.0f, true, 15.0f );
+		const bool rotSnapOK = SelfTestNear( snapped.angles.yaw, 30.0f, 1e-2f )
+							   && LightGizmoOrigin( snapped ).Compare( startGizmo, 1e-3f );
+
+		test.Check( rot90OK && rotSnapOK,
+					"UnifiedGizmo UG-04: ApplyRotate turns Z by +90 deg cleanly, obeys angleSnap, and keeps bulb LightGizmoOrigin invariant" );
+	}
+
+	// 5. LightGizmoApplyUniformScale: omni radius, emitter spot range, legacy spot frustum, >= 1.0f clamp, equalRadius preserved
+	{
+		// Texture omni (equalRadius = true and false, plus >= 1.0 clamp)
+		LightInfo omniEq;
+		omniEq.DefaultPoint();
+		omniEq.lightRadius.Set( 100.0f, 100.0f, 100.0f );
+		omniEq.equalRadius = true;
+		LightInfo omniEqOut = omniEq;
+		LightGizmoApplyUniformScale( omniEqOut, omniEq, 1.5f, false, 0.1f );
+		const bool omniEqOK = omniEqOut.lightRadius.Compare( idVec3( 150.0f, 150.0f, 150.0f ), 1e-3f ) && omniEqOut.equalRadius;
+
+		LightInfo omniSmall = omniEq;
+		omniSmall.lightRadius.Set( 4.0f, 8.0f, 2.0f );
+		omniSmall.equalRadius = false;
+		LightInfo omniSmallOut = omniSmall;
+		LightGizmoApplyUniformScale( omniSmallOut, omniSmall, 0.1f, false, 0.1f );
+		const bool omniClampOK = omniSmallOut.lightRadius.x >= 1.0f && omniSmallOut.lightRadius.y >= 1.0f && omniSmallOut.lightRadius.z >= 1.0f
+								 && !omniSmallOut.equalRadius;
+
+		// Emitter spot (range & size scaled uniformly, >= EMITTER_MIN_RANGE)
+		LightInfo emSpot;
+		emSpot.DefaultProjected();
+		SeedEmitter( emSpot.emitter, LIGHT_SPOT );
+		emSpot.autoRange = false;
+		emSpot.emitter.size = 64.0f;
+		SetEmitterRange( emSpot, 300.0f );
+		LightInfo emSpotOut = emSpot;
+		LightGizmoApplyUniformScale( emSpotOut, emSpot, 1.5f, false, 0.1f );
+		LightInfo emSpotMin = emSpot;
+		LightGizmoApplyUniformScale( emSpotMin, emSpot, 0.05f, false, 0.1f );
+		const bool emSpotOK = SelfTestNear( EM_Range( emSpotOut.lightRadius ), 450.0f, 1e-2f )
+							  && SelfTestNear( emSpotOut.emitter.size, 96.0f, 1e-2f )
+							  && EM_Range( emSpotMin.lightRadius ) >= EMITTER_MIN_RANGE - 1e-3f;
+
+		// Legacy projected spot (all 5 frustum vectors scaled uniformly + scaleSnap)
+		LightInfo legSpot;
+		legSpot.DefaultProjected();
+		legSpot.lightTarget.Set( 0.0f, 0.0f, -200.0f );
+		legSpot.lightRight.Set( 100.0f, 0.0f, 0.0f );
+		legSpot.lightUp.Set( 0.0f, 80.0f, 0.0f );
+		legSpot.lightStart.Set( 0.0f, 0.0f, -10.0f );
+		legSpot.lightEnd.Set( 0.0f, 0.0f, -200.0f );
+		LightInfo legSpotOut = legSpot;
+		LightGizmoApplyUniformScale( legSpotOut, legSpot, 1.33f, true, 0.25f );		// snaps to 1.25
+		const bool legSpotOK = legSpotOut.lightTarget.Compare( legSpot.lightTarget * 1.25f, 1e-3f )
+							   && legSpotOut.lightRight.Compare( legSpot.lightRight * 1.25f, 1e-3f )
+							   && legSpotOut.lightUp.Compare( legSpot.lightUp * 1.25f, 1e-3f )
+							   && legSpotOut.lightStart.Compare( legSpot.lightStart * 1.25f, 1e-3f )
+							   && legSpotOut.lightEnd.Compare( legSpot.lightEnd * 1.25f, 1e-3f );
+
+		test.Check( omniEqOK && omniClampOK && emSpotOK && legSpotOK,
+					"UnifiedGizmo UG-05: ApplyUniformScale scales omni, emitter spot, and legacy spot uniformly with clamps, snap, and equalRadius preserved" );
+	}
+
+	// 6. LightGizmoApplyIntensity: positive brightens, negative dims, fine mode, clamp, snap, color & auto-range updated
+	{
+		LightInfo em;
+		em.DefaultPoint();
+		SeedEmitter( em.emitter, LIGHT_POINT );
+		em.autoRange = true;
+		em.emitter.falloff = EMF_INVSQUARE;
+		em.emitter.size = 64.0f;
+		em.color.Set( 1.0f, 0.5f, 0.25f );
+		EmitterReachChanged( em );
+		const float rangeBefore = EM_Range( em.lightRadius );
+
+		const idVec3 startTint( 1.0f, 0.5f, 0.25f );
+		const float startInt = 1.0f;
+		idVec3 shown;
+
+		LightInfo bright = em;
+		const float brightInt = LightGizmoApplyIntensity( bright, startTint, startInt, 100.0f, false, false, 0.1f, 8.0f, shown );
+		const bool brightOK = brightInt > 1.5f
+							  && bright.color.Compare( startTint * brightInt, 1e-4f )
+							  && shown.Compare( bright.color, 1e-5f )
+							  && EM_Range( bright.lightRadius ) > rangeBefore;
+
+		LightInfo dim = em;
+		const float dimInt = LightGizmoApplyIntensity( dim, startTint, startInt, -100.0f, false, false, 0.1f, 8.0f, shown );
+		const bool dimOK = dimInt > 0.0f && dimInt < 0.7f
+						   && dim.color.Compare( startTint * dimInt, 1e-4f );
+
+		LightInfo fine = em;
+		LightInfo quarter = em;
+		const float fineInt = LightGizmoApplyIntensity( fine, startTint, startInt, 100.0f, true, false, 0.1f, 8.0f, shown );
+		const float quarterInt = LightGizmoApplyIntensity( quarter, startTint, startInt, 25.0f, false, false, 0.1f, 8.0f, shown );
+		const bool fineOK = SelfTestNear( fineInt, quarterInt, 1e-4f );
+
+		LightInfo clampedHi = em;
+		const float hiInt = LightGizmoApplyIntensity( clampedHi, startTint, startInt, 5000.0f, false, false, 0.1f, 8.0f, shown );
+		LightInfo clampedLo = em;
+		const float loInt = LightGizmoApplyIntensity( clampedLo, startTint, startInt, -5000.0f, false, false, 0.1f, 8.0f, shown );
+		LightInfo snapped = em;
+		const float snapInt = LightGizmoApplyIntensity( snapped, startTint, startInt, 100.0f, false, true, 0.5f, 8.0f, shown );
+		const bool clampSnapOK = SelfTestNear( hiInt, 8.0f, 1e-4f )
+								 && SelfTestNear( loInt, 0.0f, 1e-4f )
+								 && SelfTestNear( snapInt, idMath::Rint( snapInt / 0.5f ) * 0.5f, 1e-4f );
+
+		test.Check( brightOK && dimOK && fineOK && clampSnapOK,
+					"UnifiedGizmo UG-06: ApplyIntensity brightens/dims along normal, scales with fineMode, clamps, snaps, updates _color & emitter auto-range" );
+	}
+}
+
 } //namespace ImGuiTools
 
 CONSOLE_COMMAND( le_selfTest, "checks the easy-mode light geometry contracts and the map splice", NULL )
@@ -1555,6 +1850,7 @@ CONSOLE_COMMAND( le_selfTest, "checks the easy-mode light geometry contracts and
 	ImGuiTools::SelfTestTintAndSunAim( test );		// TRACK J ( J-d editor ): tint and intensity, the sun's aim and its keys
 	ImGuiTools::SelfTestReviewFixesJ( test );		// TRACK J ( J-d editor ): the Carbon and Neon reviews' fixes
 	ImGuiTools::SelfTestEmitTexture( test );		// TRACK J ( WP-J26 ): emit_texture in the game's parse and the editor
+	ImGuiTools::SelfTestUnifiedGizmo( test );		// Unified 4-in-1 3D light gizmo
 
 	common->Printf( "le_selfTest: %d checks, %d passed, %d failed\n", test.run, test.run - test.failed, test.failed );
 }

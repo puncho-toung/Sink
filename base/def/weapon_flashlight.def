@@ -56,7 +56,7 @@ entityDef weapon_flashlight {
 	"ammoRequired"				"0"
 	"clipSize"					"0"
 	"mtr_flashShader"			"lights/flashlight5"
-	"flashColor"				"1 1 1"
+	"flashColor"				"0.65 0.65 0.65"
 	"flashTime"					"0.016"
 	"flashRadius"				"400"
 	"silent_fire"				"1"

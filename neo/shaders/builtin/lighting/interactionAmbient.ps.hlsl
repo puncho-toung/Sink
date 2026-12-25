@@ -151,7 +151,7 @@ void main( PS_IN fragment, out PS_OUT result )
     float retroMaskUnused;
     MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, YCoCG.a, baseColor, wearRoughShift, retroMaskUnused );
 
-    float roughness = saturate( specMapSRGB.r + wearRoughShift );
+    float roughness = saturate( ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w ) + wearRoughShift );
     float metallic  = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
     MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), baseColor, metallic, roughness );
     WoundApplyWetBlood( woundBloodMask, woundBloodRoughness, baseColor, metallic, roughness );

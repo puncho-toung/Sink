@@ -2345,6 +2345,8 @@ extern idCVar r_probeReflectionDim;
 // ---- WP-RR1 ----
 extern idCVar r_ssrWeightFix;
 extern idCVar r_iblSpecularScale;
+extern idCVar r_specularScale;
+extern idCVar r_roughnessScale;
 extern idCVar r_probeContactFloor;
 extern idCVar r_pbrStatusOverrides;
 // ---- END WP-RR1 ----

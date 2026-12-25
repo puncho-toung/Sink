@@ -221,6 +221,7 @@ bool R_DualLayerDrawActive( const viewDef_t* viewDef, const drawSurf_t* surf, bo
 void idRenderBackend::SetupDualLayerParms( const drawInteraction_t* din, bool isDecalProj, const decalProjRuntime_t* rt, bool useSsr )
 {
 	const float lightScale = R_LightScaleForView( viewDef );
+	const float specLightScale = lightScale * Max( 0.0f, r_specularScale.GetFloat() );
 	const bool hasRmaodA = ( din->specularImage != NULL && din->specularImage->GetUsage() == TD_SPECULAR_PBR_RMAOD );
 
 	idImage* bumpB = globalImages->flatNormalMap;
@@ -254,7 +255,7 @@ void idRenderBackend::SetupDualLayerParms( const drawInteraction_t* din, bool is
 		dlFlags |= ( ( uint32 )rt->decalMode & 3u ) << 16u;
 
 		diffModB.Set( rt->diffuseColor.x * lightScale, rt->diffuseColor.y * lightScale, rt->diffuseColor.z * lightScale, -rt->heightSharpness );
-		specModB.Set( rt->specularColor.x * lightScale, rt->specularColor.y * lightScale, rt->specularColor.z * lightScale, 0.0f );
+		specModB.Set( rt->specularColor.x * specLightScale, rt->specularColor.y * specLightScale, rt->specularColor.z * specLightScale, 0.0f );
 		bumpS = rt->sPlane;
 		bumpT = rt->tPlane;
 		diffS = rt->farFadePlane;
@@ -277,7 +278,7 @@ void idRenderBackend::SetupDualLayerParms( const drawInteraction_t* din, bool is
 			dlFlags |= ( biasByte & 255u ) << 8u;
 
 			diffModB.Set( dl->diffuseColor.x * lightScale, dl->diffuseColor.y * lightScale, dl->diffuseColor.z * lightScale, dl->heightSharpness );
-			specModB.Set( dl->specularColor.x * lightScale, dl->specularColor.y * lightScale, dl->specularColor.z * lightScale, 0.0f );
+			specModB.Set( dl->specularColor.x * specLightScale, dl->specularColor.y * specLightScale, dl->specularColor.z * specLightScale, 0.0f );
 			bumpS = dl->bumpMatrix[0];
 			bumpT = dl->bumpMatrix[1];
 			diffS = dl->diffuseMatrix[0];
@@ -1965,8 +1966,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 		idVec4 diffuseColor = lightColor;
 
 		// RB: the BFG edition has exagerated specular lighting compared to vanilla Doom 3
-		// turn this back to 1.0
-		idVec4 specularColor = lightColor * 1.0f;
+		// global PBR specular intensity scale (r_specularScale)
+		idVec4 specularColor = lightColor * Max( 0.0f, r_specularScale.GetFloat() );
 // jmarshall
 		if( ( vLight->noSpecular & viewLight_t::VLSF_NOSPEC_MASK ) != 0 )	//puncho - E-R4-3 (L-D1): the view light's copy, not the definition
 		{

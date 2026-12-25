@@ -27,6 +27,13 @@ If you have questions concerning this license or the applicable additional terms
 ===========================================================================
 */
 
+// Global PBR texture roughness multiplier carried in pc.rpJointOffset.w (0 falls back to 1.0 identity)
+float ApplyGlobalRoughnessScale( float r, float scale )
+{
+	const float s = ( scale > 0.0 ) ? scale : 1.0;
+	return saturate( r * s );
+}
+
 // Normal Distribution Function ( NDF ) or D( h )
 // GGX ( Trowbridge-Reitz )
 float Distribution_GGX( float hdotN, float alpha )

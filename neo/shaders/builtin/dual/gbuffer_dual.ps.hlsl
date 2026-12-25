@@ -185,12 +185,12 @@ void main( PS_IN fragment, out PS_OUT result )
 		MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, diffuseAlphaA, unusedBase, wearRoughShiftA, unusedRetro );
 	}
 #endif
-	const float roughnessA = saturate( specMapSRGB.r + wearRoughShiftA );
+	const float roughnessA = saturate( ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w ) + wearRoughShiftA );
 
 	float roughness = roughnessA;
 	if( !( dlIsDecal && dlDecalMode == 1u ) )
 	{
-		const float roughnessB = specMapBSRGB.r;
+		const float roughnessB = ApplyGlobalRoughnessScale( specMapBSRGB.r, pc.rpJointOffset.w );
 		roughness = lerp( roughnessA, roughnessB, wB );
 	}
 

@@ -209,6 +209,28 @@ void		ModalRotate( LightInfo& light, const LightInfo& base, float mouseX, float 
 void		ModalColor( LightInfo& light, const LightInfo& base, float mouseX, float mouseY, float hueSens, float intSens, float maxIntensity );
 void		LightStoredFrameFromDict( const idDict& args, const idVec3& nowOrigin, const idMat3& nowAxis, LightStoredFrame& frame );
 
+// ---- Unified 4-in-1 3D gizmo (LightEditor_gizmo.cpp) ----
+struct LightGizmoView
+{
+	float		m[16];
+	float		p[16];
+	idVec3		cameraPos;
+	float		displayW;
+	float		displayH;
+};
+
+bool			LightGizmoProjectPoint( const LightGizmoView& view, const idVec3& worldPos, idVec2& outScreen, float& outDepth );
+void			LightGizmoScreenToRay( const LightGizmoView& view, const idVec2& screenPos, idVec3& outOrigin, idVec3& outDir );
+float			LightGizmoWorldRadius( const LightGizmoView& view, const idVec3& center );
+ELightGizmoPart	LightGizmoHitTest( const LightGizmoView& view, const idVec3& center, const idMat3& frameAxes, float worldRadius, const idVec2& mousePos );
+void			LightGizmoApplyTranslate( LightInfo& cur, const LightInfo& base, const idVec3& startGizmoOrigin, const idVec3& axisDir, float deltaT, bool useSnap, float gridSnap );
+void			LightGizmoApplyRotate( LightInfo& cur, const LightInfo& base, const idVec3& startGizmoOrigin, const idMat3& startLightAxis, const idVec3& ringAxis, float deltaDeg, bool useSnap, float angleSnap );
+void			LightGizmoApplyUniformScale( LightInfo& cur, const LightInfo& base, float scaleFactor, bool useSnap, float scaleSnap );
+float			LightGizmoApplyIntensity( LightInfo& cur, const idVec3& startTint, float startIntensity, float signedPx, bool fineMode, bool useSnap, float intensitySnap, float maxIntensity, idVec3& panelColorShown );
+bool			DrawUnifiedLightGizmo( const LightGizmoView& view, LightGizmoState& state, LightInfo& cur, const LightInfo& curNotMoving,
+									   bool localMode, bool useSnap, const float gridSnap[3], float angleSnap, float scaleSnap, float intensitySnap,
+									   bool& panelTintValid, idVec3& panelTint, float& panelIntensity, idVec3& panelColorShown );
+
 #if !defined( ID_RETAIL )
 // ---- Cross-TU self-test helpers & entry points defined in LightEditor_selftest_core.cpp ----
 bool		SelfTestNear( float a, float b, float epsilon );

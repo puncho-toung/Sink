@@ -1091,11 +1091,11 @@ void main( PS_IN fragment, out PS_OUT result )
 #if MS_LIVE
 	const float3 baseColorA = slotBaseColor;
 	const float metallicA = slotMetallic;
-	const float rawRoughnessA = saturate( specMapSRGB.r + wearRoughShift );
+	const float rawRoughnessA = saturate( ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w ) + wearRoughShift );
 #else
 	const float3 baseColorA = diffuseMap;
 	const float metallicA = specMapSRGB.g;
-	const float rawRoughnessA = specMapSRGB.r;
+	const float rawRoughnessA = ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w );
 #endif
 	// ---- END WP-BC7-SLOTS ----
 	const float aoA = specMapSRGB.b;
@@ -1103,7 +1103,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float3 specularColorA = lerp( dielectricColor, baseColorA, metallicA );
 
 	const float metallicB = specMapBSRGB.g;
-	const float rawRoughnessB = specMapBSRGB.r;
+	const float rawRoughnessB = ApplyGlobalRoughnessScale( specMapBSRGB.r, pc.rpJointOffset.w );
 	const float aoB = specMapBSRGB.b;
 	const float3 diffuseColorB = diffuseMapB * ( 1.0 - metallicB );
 	const float3 specularColorB = lerp( dielectricColor, diffuseMapB, metallicB );
@@ -1146,9 +1146,10 @@ void main( PS_IN fragment, out PS_OUT result )
 #if MS_LIVE
 	float metallic = slotMetallic;		// WP-BC7-SLOTS: scalar > spec.g ( specSlot metallic ) > 0
 	float3 baseColor = slotBaseColor;	// WP-BC7-SLOTS: tint / wear before the split
-	// WP-BC7-SLOTS + WP-RR1 (T1.8) + WP-RR10: wear shift, runtime PBR status, flowmap floating sludge, and wet-blood rim before T1 / J12
-	float roughness = saturate( specMapSRGB.r + wearRoughShift );
-	float llRoughness = clamp( max( 0.045, specMapSRGB.r ) + wearRoughShift, 0.045, 1.0 );
+	// WP-BC7-SLOTS + WP-RR1 (T1.8) + WP-RR10: global roughness scale, wear shift, runtime PBR status, flowmap floating sludge, and wet-blood rim before T1 / J12
+	const float scaledTexRough = ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w );
+	float roughness = saturate( scaledTexRough + wearRoughShift );
+	float llRoughness = clamp( max( 0.045, scaledTexRough ) + wearRoughShift, 0.045, 1.0 );
 	const uint pbrStatusPacked = asuint( pc.rpJointOffset.z );
 	MatSlotApplyPbrStatus( pbrStatusPacked, baseColor, metallic, roughness );
 	MatSlotApplyPbrStatusRoughness( pbrStatusPacked, llRoughness );
@@ -1169,13 +1170,15 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #elif MS_DEF
 	const float metallic = specMapSRGB.g;
-	const float roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );		// the _def rows: J12 on by ruling
-	const float llRoughness = ApplySpecularAA( max( 0.045, specMapSRGB.r ), xSpecAdd );
+	const float scaledTexRough = ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w );
+	const float roughness = ApplySpecularAA( scaledTexRough, xSpecAdd );		// the _def rows: J12 on by ruling
+	const float llRoughness = ApplySpecularAA( max( 0.045, scaledTexRough ), xSpecAdd );
 	const float3 baseColor = diffuseMap;
 #else
 	const float metallic = specMapSRGB.g;
-	const float roughness = specMapSRGB.r;
-	const float llRoughness = max( 0.045, specMapSRGB.r );
+	const float scaledTexRough = ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w );
+	const float roughness = scaledTexRough;
+	const float llRoughness = max( 0.045, scaledTexRough );
 	const float3 baseColor = diffuseMap;
 #endif
 	// ---- END MS ----

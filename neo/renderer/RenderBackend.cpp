@@ -1449,6 +1449,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		SetFragmentParm( RENDERPARM_SHADING, shading );
 		SetFragmentParm( RENDERPARM_SHADING_TUNE, shadingTune );
 		// ---- END MS ----
+
+		// Global PBR texture roughness multiplier carried in pc.rpJointOffset.w (preserved across draws by RenderBackend_NVRHI)
+		uint32_t jointBits[4];
+		memcpy( jointBits, renderProgManager.GetUniformValue( RENDERPARM_JOINT_OFFSET ), sizeof( jointBits ) );
+		const float roughScale = idMath::ClampFloat( 0.1f, 2.0f, r_roughnessScale.GetFloat() );
+		memcpy( &jointBits[3], &roughScale, sizeof( float ) );
+		renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, reinterpret_cast<const float*>( jointBits ) );
 	}
 
 	// ---- TRACK K ( WP-K4 ): whether this view records the reflections' inputs ----

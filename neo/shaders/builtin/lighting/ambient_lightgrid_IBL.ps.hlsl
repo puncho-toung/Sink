@@ -443,7 +443,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, YCoCG.a, baseColor, wearRoughShift, retroMask );
 	float metallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
 	const float slotSpecGMask = specMapSRGB.g;
-	float roughness = saturate( specMapSRGB.r + wearRoughShift );
+	float roughness = saturate( ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w ) + wearRoughShift );
 	MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), baseColor, metallic, roughness );
 	WoundApplyWetBlood( woundBloodMask, woundBloodRoughness, baseColor, metallic, roughness );
 	if( specAAOn )
@@ -452,11 +452,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #elif MS_DEF
 	const float metallic = specMapSRGB.g;
-	const float roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );		// the _def rows: J12 on by ruling
+	const float roughness = ApplySpecularAA( ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w ), xSpecAdd );		// the _def rows: J12 on by ruling
 	const float3 baseColor = diffuseMap;
 #else
 	const float metallic = specMapSRGB.g;
-	const float roughness = specMapSRGB.r;
+	const float roughness = ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w );
 	const float3 baseColor = diffuseMap;
 #endif
 	float glossiness = 1.0 - roughness;

@@ -310,7 +310,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const uint specGMode = MatSlotSpecGMode( shadingSwitches );
 	const float specGMask = specMapSRGB.g;
 	float metallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specGMask );
-	float roughness = clamp( max( 0.045, specMapSRGB.r ) + wearRoughShift, 0.045, 1.0 );
+	float roughness = clamp( max( 0.045, ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w ) ) + wearRoughShift, 0.045, 1.0 );
 	MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), baseColor, metallic, roughness );
 	WoundApplyWetBlood( woundBloodMask, woundBloodRoughness, baseColor, metallic, roughness );
 	if( specAAOn )
@@ -318,7 +318,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
 #else
-	float roughness = max( 0.045, specMapSRGB.r );
+	float roughness = max( 0.045, ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w ) );
 #if MS_DEF
 	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
 #endif

@@ -1044,22 +1044,6 @@ void LightEditor::Draw()
 			shortcutDuplicateLightEnabled = true;
 		}
 
-		// TRACK J ( J-d editor, C9 ): G, R and S pick the gizmo only as plain keys: Ctrl+S ( save ) switched it to Scale
-		// and Alt+R ( reset the rotation ) to Rotate, and typing did too
-		const bool gizmoKeys = lightKeys && !io.KeyCtrl && !io.KeyAlt;
-		if( gizmoKeys && io.KeysDown[K_G] )
-		{
-			mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
-		}
-		if( gizmoKeys && io.KeysDown[K_R] )
-		{
-			mCurrentGizmoOperation = ImGuizmo::ROTATE;
-		}
-		if( gizmoKeys && io.KeysDown[K_S] )
-		{
-			mCurrentGizmoOperation = ImGuizmo::SCALE;
-		}
-
 		/*
 		TRACK J ( J-d editor, the layout; the owner, 2026-12-02: "the layout of the options seems a little scattered" ). The
 		panel by purpose, after the Neon review's section 4: a header that stays ( the warning, the light's name, the Applies
@@ -1549,26 +1533,10 @@ void LightEditor::Draw()
 					ImGui::TextDisabled( "On a sun the angles turn its box, not its rays: aim it with Azimuth and Elevation." );
 				}
 
-				ImGui::SeparatorText( "Gizmo ( G, R, S )" );
+				ImGui::SeparatorText( "Gizmo" );
+				ImGui::TextDisabled( "Arrows: Move  |  Rings: Rotate  |  Corners: Uniform Scale  |  Faces: Intensity (drag normal)" );
+				ImGui::TextDisabled( "Hold Shift for fine precision" );
 
-				if( ImGui::RadioButton( "Translate", mCurrentGizmoOperation == ImGuizmo::TRANSLATE ) )
-				{
-					mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
-				}
-				ImGui::SameLine();
-				if( ImGui::RadioButton( "Rotate", mCurrentGizmoOperation == ImGuizmo::ROTATE ) )
-				{
-					mCurrentGizmoOperation = ImGuizmo::ROTATE;
-				}
-				ImGui::SameLine();
-				if( ImGui::RadioButton( "Scale", mCurrentGizmoOperation == ImGuizmo::SCALE ) )
-				{
-					mCurrentGizmoOperation = ImGuizmo::SCALE;
-				}
-
-				// C9: Scale works in the light's own axes, which Manipulate is told below; the chosen mode is no longer
-				// overwritten with Local, so World is still chosen after a scale
-				ImGui::BeginDisabled( mCurrentGizmoOperation == ImGuizmo::SCALE );
 				if( ImGui::RadioButton( "Local", mCurrentGizmoMode == ImGuizmo::LOCAL ) )
 				{
 					mCurrentGizmoMode = ImGuizmo::LOCAL;
@@ -1578,38 +1546,23 @@ void LightEditor::Draw()
 				{
 					mCurrentGizmoMode = ImGuizmo::WORLD;
 				}
-				ImGui::EndDisabled();
-				if( mCurrentGizmoOperation == ImGuizmo::SCALE )
-				{
-					ImGui::SameLine();
-					ImGui::TextDisabled( "( Scale is always in the light's own axes )" );
-				}
 
 				ImGui::Checkbox( "Use Snapping", &useSnap );
 
 				if( useSnap )
 				{
-					switch( mCurrentGizmoOperation )
-					{
-						// drags held to ranges the gizmo can take ( a snap of 0 or less, or a nan, reached ImGuizmo )
-						case ImGuizmo::TRANSLATE:
-							ImGui::DragFloat3( "Grid Snap", &gridSnap[0], 0.125f, 0.125f, 1024.0f, "%.3f units", ImGuiSliderFlags_AlwaysClamp );
-							break;
-						case ImGuizmo::ROTATE:
-							ImGui::DragFloat( "Angle Snap", &angleSnap, 0.5f, 0.5f, 90.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp );
-							break;
-						case ImGuizmo::SCALE:
-							ImGui::DragFloat( "Scale Snap", &scaleSnap, 0.01f, 0.01f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
-							break;
-						default:
-							break;
-					}
+					ImGui::DragFloat3( "Grid Snap", &gridSnap[0], 0.125f, 0.125f, 1024.0f, "%.3f units", ImGuiSliderFlags_AlwaysClamp );
+					ImGui::DragFloat( "Angle Snap", &angleSnap, 0.5f, 0.5f, 90.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp );
+					ImGui::DragFloat( "Scale Snap", &scaleSnap, 0.01f, 0.01f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
+					ImGui::DragFloat( "Intensity Snap", &intensitySnap, 0.01f, 0.01f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
+
 					for( int i = 0; i < 3; i++ )
 					{
 						gridSnap[ i ] = PanelFloatBad( gridSnap[ i ] ) ? 4.0f : gridSnap[ i ];
 					}
 					angleSnap = PanelFloatBad( angleSnap ) ? 15.0f : angleSnap;
 					scaleSnap = PanelFloatBad( scaleSnap ) ? 0.1f : scaleSnap;
+					intensitySnap = PanelFloatBad( intensitySnap ) ? 0.1f : intensitySnap;
 				}
 			}
 
@@ -1655,6 +1608,10 @@ void LightEditor::Draw()
 
 		viewDef_t viewDef;
 		const bool haveView = SetupToolView( viewDef );
+		if( !haveView || lightEntity == NULL )
+		{
+			gizmoState.Reset();
+		}
 		// TRACK J ( J-d editor, rough edges ): the ImGuizmo demo's lines ( the mouse position, "Over gizmo" ) are gone from
 		// under the buttons, and the gizmo's full-screen window has a name of its own
 
@@ -1708,153 +1665,31 @@ void LightEditor::Draw()
 			}
 
 			// backup state before moving the light
-			if( !ImGuizmo::IsUsing() )
+			if( !gizmoState.IsUsing() )
 			{
 				curNotMoving = cur;
 			}
 
 			//
-			// GIZMO
+			// UNIFIED 4-IN-1 GIZMO
 			//
-
-			//ImGuiIO& io = ImGui::GetIO();
-			ImGuizmo::SetRect( 0, 0, io.DisplaySize.x, io.DisplaySize.y );
-			ImGuizmo::SetOrthographic( false );
-			ImGuizmo::SetDrawlist();
-
-			ImGuizmo::SetID( 0 );
-
 
 			// UI-4: no gizmo and no cube at the world origin without a light
 			if( haveView && lightEntity != NULL )
 			{
-				float* cameraView = viewDef.worldSpace.modelViewMatrix;
-				float* cameraProjection = viewDef.unjitteredProjectionMatrix;
-#if ID_REVERSED_Z
-				// ImGuizmo unprojects ndc z = 0 for one end of its mouse ray ( ComputeCameraRay ), which
-				// is w = 0 with the exactly infinite reversed projection. The gizmo gets a reversed
-				// projection with a finite far plane instead; only the z row differs, so it draws where
-				// it did, and its ray runs from the far plane to the near plane
-				float gizmoProjection[16];
-				memcpy( gizmoProjection, viewDef.unjitteredProjectionMatrix, sizeof( gizmoProjection ) );
-				const float gizmoNear = gizmoProjection[3 * 4 + 2];
-				const float gizmoFar = 65536.0f;
-				gizmoProjection[2 * 4 + 2] = gizmoNear / ( gizmoFar - gizmoNear );
-				gizmoProjection[3 * 4 + 2] = gizmoFar * gizmoNear / ( gizmoFar - gizmoNear );
-				cameraProjection = gizmoProjection;
-#endif
+				LightGizmoView gizmoView;
+				memcpy( gizmoView.m, viewDef.worldSpace.modelViewMatrix, sizeof( gizmoView.m ) );
+				memcpy( gizmoView.p, viewDef.unjitteredProjectionMatrix, sizeof( gizmoView.p ) );
+				gizmoView.cameraPos = viewDef.renderView.vieworg;
+				gizmoView.displayW = io.DisplaySize.x;
+				gizmoView.displayH = io.DisplaySize.y;
 
-				idMat3 rotateMatrix = cur.angles.ToMat3();
-				idMat3 scaleMatrix = mat3_identity;
-				scaleMatrix[0][0] = 16;
-				scaleMatrix[1][1] = 16;
-				scaleMatrix[2][2] = 16;
-
-				// an emitter omni's gizmo sits on its bulb, which may be off the origin
-				const idVec3 gizmoOrigin = LightGizmoOrigin( cur );
-				idMat4 objectMatrix( scaleMatrix * rotateMatrix,  gizmoOrigin );
-				ImGuizmo::DrawCubes( cameraView, cameraProjection, objectMatrix.Transpose().ToFloatPtr(), 1 );
-
-				scaleMatrix[0][0] = 1;
-				scaleMatrix[1][1] = 1;
-				scaleMatrix[2][2] = 1;
-
-				idMat4 gizmoMatrix( scaleMatrix * rotateMatrix,  gizmoOrigin );
-				idMat4 manipMatrix = gizmoMatrix.Transpose();
-
-				const float* snap = NULL;
-				if( useSnap )
+				const bool localMode = ( mCurrentGizmoMode == ImGuizmo::LOCAL );
+				if( DrawUnifiedLightGizmo( gizmoView, gizmoState, cur, curNotMoving, localMode,
+										   useSnap, gridSnap, angleSnap, scaleSnap, intensitySnap,
+										   panelTintValid, panelTint, panelIntensity, panelColorShown ) )
 				{
-					switch( mCurrentGizmoOperation )
-					{
-						case ImGuizmo::TRANSLATE:
-							snap = &gridSnap[0];
-							break;
-						case ImGuizmo::ROTATE:
-							snap = &angleSnap;
-							break;
-						case ImGuizmo::SCALE:
-							snap = &scaleSnap;
-							break;
-					}
-				}
-
-				const ImGuizmo::MODE gizmoMode = ( mCurrentGizmoOperation == ImGuizmo::SCALE ) ? ImGuizmo::LOCAL : mCurrentGizmoMode;		// TRACK J ( J-d editor, C9 )
-				ImGuizmo::Manipulate( cameraView, cameraProjection, mCurrentGizmoOperation, gizmoMode, manipMatrix.ToFloatPtr(), NULL, useSnap ? snap : NULL, boundSizing ? bounds : NULL, boundSizingSnap ? boundsSnap : NULL );
-
-				if( ImGuizmo::IsUsing() )
-				{
-					//if( mCurrentGizmoOperation == ImGuizmo::TRANSLATE )
-					{
-						gizmoMatrix = manipMatrix.Transpose();
-						changes = true;
-					}
-
-					if( ( mCurrentGizmoOperation & ImGuizmo::SCALE ) == 0 )
-					{
-						idMat3 axis = gizmoMatrix.ToMat3();
-						cur.angles = axis.ToAngles();
-
-						changes = true;
-					}
-
-					// with the new angles: an emitter omni turns about its bulb
-					cur.origin = LightOriginFromGizmo( cur, gizmoMatrix.GetTranslation() );
-
-					if( mCurrentGizmoOperation == ImGuizmo::SCALE )
-					{
-						// Use DecomposeMatrixToComponents just for the scaling
-						float matrixTranslation[3], matrixRotation[3], matrixScale[3];
-						ImGuizmo::DecomposeMatrixToComponents( &manipMatrix[0][0], matrixTranslation, matrixRotation, matrixScale );
-
-						cur.scale.x = matrixScale[0];
-						cur.scale.y = matrixScale[1];
-						cur.scale.z = matrixScale[2];
-
-						if( matrixScale[0] != 1.0f || matrixScale[1] != 1.0f || matrixScale[2] != 1.0f )
-						{
-							if( cur.lightType == LIGHT_SPOT && cur.emitter.enabled )
-							{
-								// local x is the beam: it scales the range; y and z scale the two cone tangents
-								SetEmitterConeFromTan( cur.emitter, curNotMoving.emitter.tanHalfH * matrixScale[1], curNotMoving.emitter.tanHalfV * matrixScale[2] );
-								cur.emitter.size = curNotMoving.emitter.size;
-								SetEmitterRange( cur, EM_Range( curNotMoving.lightRadius ) * matrixScale[0] );
-								EmitterRangeEdited( cur, EM_Range( curNotMoving.lightRadius ) );
-							}
-							else if( cur.lightType == LIGHT_SPOT )
-							{
-								// TRACK J ( J-d editor, C12 ): each vector scaled by component in the light's axes, the
-								// gizmo's. Right * x, Up * y, Target * z was right only for a spot aimed down its z: one
-								// switched from an emitter aims down x, and its beam handle widened the cone. The start and
-								// the end follow, explicit or not ( as FromDict holds an implicit pair )
-								const idVec3 spotScale( matrixScale[0], matrixScale[1], matrixScale[2] );
-								idVec3* const spotNow[] = { &cur.lightRight, &cur.lightUp, &cur.lightTarget, &cur.lightStart, &cur.lightEnd };
-								const idVec3* const spotWas[] = { &curNotMoving.lightRight, &curNotMoving.lightUp, &curNotMoving.lightTarget, &curNotMoving.lightStart, &curNotMoving.lightEnd };
-								for( int v = 0; v < 5; v++ )
-								{
-									// PanelGuardEdits takes back a target, right or up scaled to nothing
-									spotNow[ v ]->Set( spotWas[ v ]->x * spotScale.x, spotWas[ v ]->y * spotScale.y, spotWas[ v ]->z * spotScale.z );
-								}
-							}
-							else //if( cur.lightType == LIGHT_POINT )
-							{
-								// TRACK J ( J-d editor, C8 ): never below 1, a handle dragged through the origin too
-								cur.lightRadius.x = Max( curNotMoving.lightRadius.x * matrixScale[0], 1.0f );
-								cur.lightRadius.y = Max( curNotMoving.lightRadius.y * matrixScale[1], 1.0f );
-								cur.lightRadius.z = Max( curNotMoving.lightRadius.z * matrixScale[2], 1.0f );
-
-								if( matrixScale[0] != matrixScale[1] || matrixScale[1] != matrixScale[2] )
-								{
-									cur.equalRadius = false;
-								}
-
-								// an emitter's radius is its range
-								EmitterRangeEdited( cur, EM_Range( curNotMoving.lightRadius ) );
-							}
-
-							changes = true;
-						}
-					}
+					changes = true;
 				}
 			}
 		}
