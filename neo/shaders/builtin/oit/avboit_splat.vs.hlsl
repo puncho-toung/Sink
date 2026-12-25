@@ -20,6 +20,7 @@ struct VS_OUT
 	float3 texcoord0	: TEXCOORD0_centroid;
 	float4 color		: COLOR0;
 	float  viewZ		: TEXCOORD1;
+	nointerpolation uint framePack : TEXCOORD2;
 };
 // *INDENT-ON*
 
@@ -73,4 +74,11 @@ void main( VS_IN vertex, out VS_OUT result )
 		vertexColor.rgb = sRGBToLinearRGB( vertexColor.rgb );
 	}
 	result.color = vertexColor * draw.color;
+
+	// WP-SFX1 Stage 1A: unpack RGBA8_UNORM color2[4] into packed (f0:12, f1:12, blendFrac:8) uint
+	const uint4 c2 = uint4( vertex.color2 * 255.0 + 0.5 );
+	const uint f0 = c2.x | ( ( c2.y & 0x0Fu ) << 8u );
+	const uint f1 = ( c2.y >> 4u ) | ( c2.z << 4u );
+	const uint bf = c2.w;
+	result.framePack = f0 | ( f1 << 12u ) | ( bf << 24u );
 }

@@ -590,6 +590,15 @@ static void R_ShadowCacheEmitOps( viewDef_t* viewDef )
 		shadowCacheLightRec_t& rec = *pick.rec;
 		if( ( pick.decision != SCD_REBUILD && pick.decision != SCD_REUSE ) || rec.size == 0 )
 		{
+			// WP-EMISSIVE-LIGHTS (P1-3): when the shadow cache atlas has no room for a proxy (retry backoff),
+			// degrade the proxy to unshadowed instead of burning uncached per-frame shadow draws.
+			if( rec.isProxy && tr.frameCount < rec.retryFrame )
+			{
+				if( pick.vLight != NULL )
+				{
+					pick.vLight->shadowLOD = -1;
+				}
+			}
 			// drawn without the cache ( also a light of this view that gave its place up in pass 2 ). A light
 			// that is changing shape was counted as moving in pass 1: do not count a light twice
 			if( !reuse || tr.frameCount - rec.shapeFrame >= staticFrames )

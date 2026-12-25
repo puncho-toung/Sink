@@ -794,6 +794,11 @@ void idRenderWorldLocal::AddAreaViewLights( int areaNum, const portalStack_t* ps
 	{
 		idRenderLightLocal* light = lref->light;
 
+		if( IsLightHandleEmissiveProxy( light->index ) && ( !AreEmissiveProxiesActive() || !emissiveProxyInteractionsBuilt ) )
+		{
+			continue;
+		}
+
 		// debug tool to allow viewing of only one light at a time
 		// RB: use this elsewhere in the backend debug drawing code
 #if 0

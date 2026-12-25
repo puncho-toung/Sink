@@ -160,6 +160,7 @@ void idMaterial::CommonInit()
 	emissiveBaseReg = -1;
 	emissiveMaskStrength = 0.0f;
 	emissiveMaskMode = EMISSIVE_MASK_NONE;
+	noEmissiveLight = false;
 	emissiveSpecImage = NULL;
 	// ---- END WP-E1 ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
@@ -226,8 +227,10 @@ void idMaterial::CommonInit()
 	glassPbrParms.dispersion = 0.0f;
 	glassPbrParms.normalScale = 1.0f;
 	glassPbrParms.baseRoughness = 0.038f;
-	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) + WP-SFX1 / WP-SFX4 ----
 	fxVolumeSpec = NULL;
+	spriteSheetSpec = NULL;
+	isFxSpriteLaneA = false;
 	// ---- WP-RR9: GPU procedural wind sway ----
 	windSwayMode = 0;
 	windSwayParms.Zero();
@@ -337,6 +340,12 @@ void idMaterial::FreeData()
 		Mem_Free( fxVolumeSpec );
 		fxVolumeSpec = NULL;
 	}
+	if( spriteSheetSpec != NULL )
+	{
+		Mem_Free( spriteSheetSpec );
+		spriteSheetSpec = NULL;
+	}
+	isFxSpriteLaneA = false;
 	if( fractalDecl != NULL )
 	{
 		if( fractalDecl->zero == 0 && fractalDecl->stageIndex != 0xFFFF )

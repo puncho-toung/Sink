@@ -454,6 +454,28 @@ typedef enum
 	// ---- END WP-RR10 ----
 } materialFlags_t;
 
+// ---- WP-SFX1 (SFX-D6): Material-level 2D GPU sprite sheet specification (0 new MF_* bits) ----
+enum spriteSheetPlayMode_t : uint8
+{
+	SPRITE_PLAY_LOOP		= 0,
+	SPRITE_PLAY_ONCE		= 1,
+	SPRITE_PLAY_PINGPONG	= 2,
+	SPRITE_PLAY_SCRUB		= 3
+};
+
+struct spriteSheetSpec_t
+{
+	uint16	cols;			// 1..64
+	uint16	rows;			// 1..64
+	uint16	frameCount;		// 1..(cols * rows)
+	uint8	playMode;		// 0 = loop, 1 = clamp/once, 2 = pingpong, 3 = scrubParm
+	uint8	crossFade;		// 0 = crisp frame step, 1 = GPU dual-tap cross-fade
+	float	fps;			// frames/sec (0 = life-fraction or scrubParm)
+	float	phase;			// initial frame offset
+	uint8	scrubParm;		// shaderParm index when playMode == 3 (0..7)
+};
+// ---- END WP-SFX1 ----
+
 // WP-SLOT ( Wave 4A ): mutually exclusive per-material usage of the 8-bit _rmaod alpha slot
 enum materialSlotMode_t : byte
 {
@@ -1063,6 +1085,10 @@ public:
 	{
 		return emissiveBaseReg >= 0;
 	}
+	bool				NoEmissiveLight() const
+	{
+		return noEmissiveLight;
+	}
 	int					GetEmissiveBaseReg() const
 	{
 		return emissiveBaseReg;
@@ -1417,8 +1443,10 @@ public:
 	int					GetRefractMirrorWidth() const { return refractMirrorWidth; }
 	int					GetRefractMirrorHeight() const { return refractMirrorHeight; }
 	// ---- END WP-J15 & WP-J25 ----
-	// ---- WP-SPRITE-FX ( Stage 4 ) ----
-	const fxVolumeSpec_t* GetFxVolumeSpec() const { return fxVolumeSpec; }
+	// ---- WP-SPRITE-FX ( Stage 4 ) + WP-SFX1 / WP-SFX4 ----
+	const fxVolumeSpec_t*		GetFxVolumeSpec() const { return fxVolumeSpec; }
+	const spriteSheetSpec_t*	GetSpriteSheetSpec() const { return spriteSheetSpec; }
+	bool						IsFxSpriteLaneA() const { return isFxSpriteLaneA; }
 	// ---- END WP-SPRITE-FX ----
 	// ---- WP-RR10: Dual-Phase FLOWMAP + Floating/Submerged Sludge & Retroreflective Eye Glow ----
 	bool				HasFlowMap() const { return TestMaterialFlag( MF_FLOWMAP ) && flowMapImage != NULL; }
@@ -1743,6 +1771,7 @@ private:
 	int					emissiveBaseReg;		// raw parsed emissive expression register, or -1
 	float				emissiveMaskStrength;	// 0 .. 1 lerp factor toward specular/roughness mask
 	byte				emissiveMaskMode;		// emissiveMaskMode_t
+	bool				noEmissiveLight;		// WP-EMISSIVE-LIGHTS: opt-out of Tier-1 proxy lights (0 MF_* bits)
 	idImage*			emissiveSpecImage;		// resolved SL_SPECULAR stage map, or NULL
 	// ---- END WP-E1 ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ): runtime _currentNormals decal stamp parameters ----
@@ -1781,8 +1810,10 @@ private:
 	short				refractMirrorHeight;
 	// ---- END WP-J15 & WP-J25 ----
 	glassPbrParms_t		glassPbrParms;
-	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) + WP-SFX1 / WP-SFX4 ----
 	fxVolumeSpec_t*		fxVolumeSpec;			// NULL for normal materials; freed in FreeData()
+	spriteSheetSpec_t*	spriteSheetSpec;		// WP-SFX1: NULL for non-flipbook materials (0 new MF_* bits); freed in FreeData()
+	bool				isFxSpriteLaneA;		// WP-SFX4: true when Material_finalize synthesized a Lane A SL_AMBIENT stage
 	// ---- END WP-SPRITE-FX ----
 	// ---- GX6: GPU fractal material ----
 	fractalDecl_t*		fractalDecl;			// NULL for normal materials; freed in FreeData()

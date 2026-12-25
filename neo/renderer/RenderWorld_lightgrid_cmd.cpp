@@ -493,6 +493,11 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	// WP-J33's refusals of a switch, as the probe bake prints it after its own switch refusals ----
 	// the integration with WP-J33 ( 2026-12-03 ): the switches a ray bake rests on, as parsed ( raySub as in force: 256 rays
 	// a face side when it was not given ); r_bakeRayTracing is in the line's cvars
+	// ---- WP-EMISSIVE-LIGHTS (P0-1, P1-2): ensure any pending emissive proxy rebuild or activation takes effect immediately
+	// on the main thread before R_LightSetsCollect / R_BakeMoment / R_RayBakeBuildScene or raster capture begins ----
+	commonLocal.WaitGameThread();
+	tr.primaryWorld->FlushPendingEmissiveProxyWork( true );
+
 	// ---- TRACK J ( WP-J29 ): the light sets of a ray bake ( RenderWorld_lightsets.cpp ) ----
 	lightSetBake_t setBake;
 	if( useRays && !rayInfo && rayCompare == 0 )
@@ -994,6 +999,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	{
 		// Carbon Minor 8: pause game thread & flush swapchain once before ray baking; keep tr.takingEnvprobe = false
 		commonLocal.WaitGameThread();
+		tr.primaryWorld->FlushPendingEmissiveProxyWork( true );
 		r_useScissor.SetBool( false );
 		extern idCVar r_useParallelAddModels;
 		extern idCVar r_useParallelAddShadows;
@@ -1446,6 +1452,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 			// make sure the game / draw thread has completed
 			commonLocal.WaitGameThread();
+			tr.primaryWorld->FlushPendingEmissiveProxyWork( true );
 
 			// disable scissor, so we don't need to adjust all those rects
 			r_useScissor.SetBool( false );

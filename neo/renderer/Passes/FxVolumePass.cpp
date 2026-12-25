@@ -25,6 +25,7 @@ GNU General Public License for more details.
 
 #include "renderer/RenderCommon.h"
 #include "renderer/FxVolume.h"
+#include "AvboitPass.h"
 #include "FxVolumePass.h"
 
 extern idCVar r_fxVolumesDebug;
@@ -157,11 +158,13 @@ static nvrhi::ITexture* FxResolveSlotTexture( idImage* img,
 		nvrhi::ITexture* fallbackTex,
 		bool& outHasTex,
 		bool& outIsYCoCg,
-		bool& outIsNormalSwizzle )
+		bool& outIsNormalSwizzle,
+		bool& outNeedsSrgbDecode )
 {
 	outHasTex = false;
 	outIsYCoCg = false;
 	outIsNormalSwizzle = false;
+	outNeedsSrgbDecode = false;
 	if( img == NULL )
 	{
 		return fallbackTex;
@@ -175,6 +178,8 @@ static nvrhi::ITexture* FxResolveSlotTexture( idImage* img,
 	const textureColor_t cf = img->GetOpts().colorFormat;
 	outIsYCoCg = ( cf == CFM_YCOCG_DXT5 );
 	outIsNormalSwizzle = ( cf == CFM_NORMAL_DXT5 || cf == CFM_NORMAL_DXT5_NV );
+	// WP-SFX4: UNORM / FMT_RGBA8 / TD_DEFAULT textures need explicit sRGB->linear decode in HLSL
+	outNeedsSrgbDecode = ( img->GetOpts().format != FMT_BC7_SRGB && !outIsYCoCg && !outIsNormalSwizzle );
 	return tex;
 }
 
@@ -184,28 +189,54 @@ FxVolumePass::FxVolumePass( nvrhi::IDevice* device, CommonRenderPasses* commonPa
 	, m_WorldSerial( R_FxVolumesWorldSerial() )
 	, m_Dead( false )
 	, m_CachedHdrColor( NULL )
+	, m_CachedGlowMask( NULL )
 	, m_CachedColorFormat( nvrhi::Format::UNKNOWN )
+	, m_CachedGlowFormat( nvrhi::Format::UNKNOWN )
 	, m_CachedSampleCount( 0 )
 {
 	m_BindingCache.Init( m_Device );
 
 	m_VS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/fx_volume", SHADER_STAGE_VERTEX, "", idList<shaderMacro_t>(), true, LAYOUT_UNKNOWN ) );
-	m_PS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/fx_volume", SHADER_STAGE_FRAGMENT, "", idList<shaderMacro_t>(), true, LAYOUT_UNKNOWN ) );
-
-	nvrhi::BindingLayoutDesc layoutDesc;
-	layoutDesc.visibility = nvrhi::ShaderType::AllGraphics;
-	layoutDesc.bindings =
+	bool allPsLoaded = true;
+	for( int f = 0; f < 2; f++ )
 	{
-		nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
-		nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
-		nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
-		nvrhi::BindingLayoutItem::Texture_SRV( 2 ),
-		nvrhi::BindingLayoutItem::Texture_SRV( 3 ),
-		nvrhi::BindingLayoutItem::Texture_SRV( 4 ),
-		nvrhi::BindingLayoutItem::Sampler( 0 ),
-		nvrhi::BindingLayoutItem::Sampler( 1 )
-	};
-	m_Layout = m_Device->createBindingLayout( layoutDesc );
+		for( int g = 0; g < 2; g++ )
+		{
+			idList<shaderMacro_t> macros;
+			macros.Append( { "USE_FROXEL_FOG", f ? "1" : "0" } );
+			macros.Append( { "USE_GLOW", g ? "1" : "0" } );
+			m_PS[f][g] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/fx_volume", SHADER_STAGE_FRAGMENT, "", macros, true, LAYOUT_UNKNOWN ) );
+			if( !m_PS[f][g] )
+			{
+				allPsLoaded = false;
+			}
+		}
+	}
+
+	for( int f = 0; f < 2; f++ )
+	{
+		nvrhi::BindingLayoutDesc layoutDesc;
+		layoutDesc.visibility = nvrhi::ShaderType::AllGraphics;
+		layoutDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 2 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 3 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 4 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 5 ),
+			nvrhi::BindingLayoutItem::Sampler( 0 ),
+			nvrhi::BindingLayoutItem::Sampler( 1 )
+		};
+		if( f == 1 )
+		{
+			layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::ConstantBuffer( 1 ) );
+			layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 15 ) );
+			layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Sampler( 5 ) );
+		}
+		m_Layouts[f] = m_Device->createBindingLayout( layoutDesc );
+	}
 
 	nvrhi::BufferDesc cbDesc;
 	cbDesc.byteSize = sizeof( FxVolumeConstants );
@@ -215,7 +246,7 @@ FxVolumePass::FxVolumePass( nvrhi::IDevice* device, CommonRenderPasses* commonPa
 	cbDesc.maxVersions = 512;
 	m_ConstantBuffer = m_Device->createBuffer( cbDesc );
 
-	if( !m_VS || !m_PS || !m_Layout || !m_ConstantBuffer )
+	if( !m_VS || !allPsLoaded || !m_Layouts[0] || !m_Layouts[1] || !m_ConstantBuffer )
 	{
 		m_Dead = true;
 		common->Warning( "FxVolumePass: failed to initialize shaders/layout/CB; WP-SPRITE-FX pass disabled" );
@@ -261,10 +292,12 @@ int FxVolumePass::EraseBindingCacheReferencingResource( nvrhi::IResource* res )
 
 void FxVolumePass::ReleaseImages()
 {
-	// WP-SFX5 (F2 P0-9): preserve compiled PSO across worldSerial / level-load resets
+	// WP-SFX5 (F2 P0-9): preserve compiled PSOs across worldSerial / level-load resets
 	m_BindingCache.Clear();
 	m_ColorFBO.Reset();
+	m_GlowFBO.Reset();
 	m_CachedHdrColor = NULL;
+	m_CachedGlowMask = NULL;
 }
 
 void FxVolumePass::ResetForLevelLoad()
@@ -274,23 +307,30 @@ void FxVolumePass::ResetForLevelLoad()
 
 void FxVolumePass::ClearPipelines()
 {
-	m_Pipeline.Reset();
+	for( int f = 0; f < 2; f++ )
+	{
+		for( int g = 0; g < 2; g++ )
+		{
+			m_Pipelines[f][g].Reset();
+		}
+	}
 	m_CachedColorFormat = nvrhi::Format::UNKNOWN;
+	m_CachedGlowFormat = nvrhi::Format::UNKNOWN;
 	m_CachedSampleCount = 0;
 }
 
-bool FxVolumePass::CreatePipelineForFramebuffer( nvrhi::IFramebuffer* fb, nvrhi::Format colorFormat, uint32_t sampleCount )
+bool FxVolumePass::CreatePipelineForFramebuffer( int fogIdx, int glowIdx, nvrhi::IFramebuffer* fb, nvrhi::Format colorFormat, nvrhi::Format glowFormat, uint32_t sampleCount )
 {
-	if( m_Dead || fb == nullptr )
+	if( m_Dead || fb == nullptr || fogIdx < 0 || fogIdx > 1 || glowIdx < 0 || glowIdx > 1 )
 	{
 		return false;
 	}
 	nvrhi::GraphicsPipelineDesc psoDesc;
 	psoDesc.VS = m_VS;
-	psoDesc.PS = m_PS;
+	psoDesc.PS = m_PS[fogIdx][glowIdx];
 	psoDesc.inputLayout = nullptr;
 	psoDesc.primType = nvrhi::PrimitiveType::TriangleStrip;
-	psoDesc.bindingLayouts = { m_Layout };
+	psoDesc.bindingLayouts = { m_Layouts[fogIdx] };
 	psoDesc.renderState.rasterState.setCullNone();
 	psoDesc.renderState.rasterState.enableScissor();
 	psoDesc.renderState.depthStencilState.disableDepthTest().disableDepthWrite().disableStencil();
@@ -303,68 +343,149 @@ bool FxVolumePass::CreatePipelineForFramebuffer( nvrhi::IFramebuffer* fb, nvrhi:
 		.setDestBlendAlpha( nvrhi::BlendFactor::One )
 		.setBlendOpAlpha( nvrhi::BlendOp::Add )
 		.setColorWriteMask( nvrhi::ColorMask::All );
-
-	m_Pipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, fb );
-	if( !m_Pipeline )
+	if( glowIdx == 1 )
 	{
-		m_CachedColorFormat = nvrhi::Format::UNKNOWN;
-		m_CachedSampleCount = 0;
+		// WP-SFX4 (SFX-D10): MRT1 IndependentBlend One / InvSrcAlpha Red|Green
+		psoDesc.renderState.blendState.targets[1]
+			.enableBlend()
+			.setSrcBlend( nvrhi::BlendFactor::One )
+			.setDestBlend( nvrhi::BlendFactor::InvSrcAlpha )
+			.setBlendOp( nvrhi::BlendOp::Add )
+			.setSrcBlendAlpha( nvrhi::BlendFactor::Zero )
+			.setDestBlendAlpha( nvrhi::BlendFactor::One )
+			.setBlendOpAlpha( nvrhi::BlendOp::Add )
+			.setColorWriteMask( nvrhi::ColorMask::Red | nvrhi::ColorMask::Green );
+	}
+
+	m_Pipelines[fogIdx][glowIdx] = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, fb );
+	if( !m_Pipelines[fogIdx][glowIdx] )
+	{
 		return false;
 	}
 	m_CachedColorFormat = colorFormat;
+	if( glowIdx == 1 )
+	{
+		m_CachedGlowFormat = glowFormat;
+	}
 	m_CachedSampleCount = sampleCount;
 	return true;
 }
 
-void FxVolumePass::WarmUpPipelines( nvrhi::IFramebuffer* dummyColorFB, nvrhi::Format colorFormat, uint32_t sampleCount )
+void FxVolumePass::WarmUpPipelines( nvrhi::IFramebuffer* dummyColorFB, nvrhi::IFramebuffer* dummyGlowFB, nvrhi::Format colorFormat, nvrhi::Format glowFormat, uint32_t sampleCount )
 {
-	if( m_Dead || dummyColorFB == nullptr )
+	if( m_Dead )
 	{
 		return;
 	}
-	if( m_Pipeline && m_CachedColorFormat == colorFormat && m_CachedSampleCount == sampleCount )
+	const bool fmtChanged = ( m_CachedColorFormat != colorFormat || m_CachedSampleCount != sampleCount
+							  || ( dummyGlowFB != nullptr && m_CachedGlowFormat != nvrhi::Format::UNKNOWN && m_CachedGlowFormat != glowFormat ) );
+	if( fmtChanged )
 	{
-		return;
+		ClearPipelines();
 	}
-	CreatePipelineForFramebuffer( dummyColorFB, colorFormat, sampleCount );
+	if( dummyColorFB != nullptr )
+	{
+		for( int f = 0; f < 2; f++ )
+		{
+			if( !m_Pipelines[f][0] )
+			{
+				CreatePipelineForFramebuffer( f, 0, dummyColorFB, colorFormat, glowFormat, sampleCount );
+			}
+		}
+	}
+	if( dummyGlowFB != nullptr )
+	{
+		for( int f = 0; f < 2; f++ )
+		{
+			if( !m_Pipelines[f][1] )
+			{
+				CreatePipelineForFramebuffer( f, 1, dummyGlowFB, colorFormat, glowFormat, sampleCount );
+			}
+		}
+	}
 }
 
-bool FxVolumePass::EnsurePipeline( nvrhi::ITexture* hdrColorTex )
+bool FxVolumePass::EnsurePipeline( nvrhi::ITexture* hdrColorTex, nvrhi::ITexture* glowMaskTex, bool useFog, bool useGlow )
 {
-	if( m_Dead || hdrColorTex == NULL )
+	if( m_Dead || hdrColorTex == NULL || ( useGlow && glowMaskTex == NULL ) )
 	{
 		return false;
 	}
-	const nvrhi::TextureDesc& texDesc = hdrColorTex->getDesc();
-	const bool formatMatches = ( m_Pipeline != nullptr && m_CachedColorFormat == texDesc.format && m_CachedSampleCount == texDesc.sampleCount );
-	if( m_ColorFBO && formatMatches && m_CachedHdrColor == hdrColorTex )
+	const int f = useFog ? 1 : 0;
+	const int g = useGlow ? 1 : 0;
+	const nvrhi::TextureDesc& colorDesc = hdrColorTex->getDesc();
+	const nvrhi::Format glowFmt = ( glowMaskTex != NULL ) ? glowMaskTex->getDesc().format : nvrhi::Format::UNKNOWN;
+
+	if( m_CachedColorFormat != nvrhi::Format::UNKNOWN
+			&& ( m_CachedColorFormat != colorDesc.format || m_CachedSampleCount != colorDesc.sampleCount ) )
 	{
-		return true;
+		ClearPipelines();
+	}
+	if( useGlow && m_CachedGlowFormat != nvrhi::Format::UNKNOWN && m_CachedGlowFormat != glowFmt )
+	{
+		m_Pipelines[0][1].Reset();
+		m_Pipelines[1][1].Reset();
+		m_CachedGlowFormat = nvrhi::Format::UNKNOWN;
 	}
 
-	if( !m_ColorFBO || m_CachedHdrColor != hdrColorTex )
+	if( !useGlow )
 	{
-		m_BindingCache.Clear();
-		m_ColorFBO.Reset();
-
-		nvrhi::FramebufferDesc fbDesc;
-		fbDesc.addColorAttachment( hdrColorTex );
-		m_ColorFBO = m_Device->createFramebuffer( fbDesc );
-		if( !m_ColorFBO )
+		if( !m_ColorFBO || m_CachedHdrColor != hdrColorTex )
 		{
-			m_CachedHdrColor = NULL;
-			return false;
-		}
-		m_CachedHdrColor = hdrColorTex;
-	}
-
-	if( !formatMatches )
-	{
-		if( !CreatePipelineForFramebuffer( m_ColorFBO, texDesc.format, texDesc.sampleCount ) )
-		{
+			m_BindingCache.Clear();
 			m_ColorFBO.Reset();
-			m_CachedHdrColor = NULL;
-			return false;
+			m_GlowFBO.Reset();
+			m_CachedGlowMask = NULL;
+
+			// Depth-less 1-MRT FBO avoids DSV+SRV hazard with _currentDepth (t1)
+			nvrhi::FramebufferDesc fbDesc;
+			fbDesc.addColorAttachment( hdrColorTex );
+			m_ColorFBO = m_Device->createFramebuffer( fbDesc );
+			if( !m_ColorFBO )
+			{
+				m_CachedHdrColor = NULL;
+				return false;
+			}
+			m_CachedHdrColor = hdrColorTex;
+		}
+		if( !m_Pipelines[f][0] )
+		{
+			if( !CreatePipelineForFramebuffer( f, 0, m_ColorFBO, colorDesc.format, glowFmt, colorDesc.sampleCount ) )
+			{
+				return false;
+			}
+		}
+	}
+	else
+	{
+		if( !m_GlowFBO || m_CachedHdrColor != hdrColorTex || m_CachedGlowMask != glowMaskTex )
+		{
+			if( m_CachedHdrColor != hdrColorTex )
+			{
+				m_BindingCache.Clear();
+				m_ColorFBO.Reset();
+			}
+			m_GlowFBO.Reset();
+
+			// Depth-less 2-MRT FBO (hdrColorTex + glowMaskTex, NO depth attachment!) avoids DSV+SRV hazard with t1
+			nvrhi::FramebufferDesc fbDesc;
+			fbDesc.addColorAttachment( hdrColorTex );
+			fbDesc.addColorAttachment( glowMaskTex );
+			m_GlowFBO = m_Device->createFramebuffer( fbDesc );
+			if( !m_GlowFBO )
+			{
+				m_CachedGlowMask = NULL;
+				return false;
+			}
+			m_CachedHdrColor = hdrColorTex;
+			m_CachedGlowMask = glowMaskTex;
+		}
+		if( !m_Pipelines[f][1] )
+		{
+			if( !CreatePipelineForFramebuffer( f, 1, m_GlowFBO, colorDesc.format, glowFmt, colorDesc.sampleCount ) )
+			{
+				return false;
+			}
 		}
 	}
 
@@ -414,13 +535,60 @@ void FxVolumePass::Render( nvrhi::ICommandList* commandList,
 		backEnd.ResetGraphicsStateCache();
 	}
 
-	if( !EnsurePipeline( hdrColorTex ) )
+	const uint32 debugMode = ( uint32 )idMath::ClampInt( 0, 3, r_fxVolumesDebug.GetInteger() );
+	const bool useFog = ( debugMode == 0u ) && backEnd.froxelFogAppliedThisView
+						&& backEnd.froxelFogParms != nullptr && backEnd.froxelVolume != nullptr;
+	nvrhi::ITexture* glowMaskTex = ( globalImages->glowMaskImage != NULL ) ? globalImages->glowMaskImage->GetTextureHandle().Get() : NULL;
+	bool anyVolumeEmitsGlow = false;
+	bool anyVolumeAlphaOccludes = false;
+	if( debugMode == 0u && backEnd.glowGateView && glowMaskTex != NULL )
+	{
+		for( int i = 0; i < count; i++ )
+		{
+			const fxVolumeDraw_t& draw = fxView->volumes[i];
+			const bool emits = ( draw.glowKey != GLOW_KEY_NOGLOW )
+							   && ( draw.spec.blendMode == FX_BLEND_ADD || draw.glowKey == GLOW_KEY_GLOW );
+			if( emits )
+			{
+				anyVolumeEmitsGlow = true;
+			}
+			if( draw.spec.blendMode == FX_BLEND_ALPHA )
+			{
+				anyVolumeAlphaOccludes = true;
+			}
+		}
+	}
+	const bool useGlow = backEnd.glowGateView && glowMaskTex != NULL
+						 && ( anyVolumeEmitsGlow || ( anyVolumeAlphaOccludes && backEnd.glowMaskWritten ) );
+
+	if( !EnsurePipeline( hdrColorTex, useGlow ? glowMaskTex : NULL, useFog, useGlow ) )
 	{
 		return;
 	}
 
 	nvrhi::ITexture* blackTex = ( globalImages->blackImage != NULL ) ? globalImages->blackImage->GetTextureHandle().Get() : m_CommonPasses->m_BlackTexture.Get();
 	if( blackTex == NULL )
+	{
+		return;
+	}
+
+	// WP-SFX4 (SFX-D10): clear single-sampled _glowMask if needed before Lane B glow writes
+	if( useGlow && anyVolumeEmitsGlow )
+	{
+		if( !backEnd.glowMaskCleared )
+		{
+			commandList->clearTextureFloat( glowMaskTex, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+			backEnd.glowMaskCleared = true;
+		}
+		backEnd.glowMaskWritten = true;
+	}
+
+	nvrhi::ITexture* avboitTransTex = ( backEnd.avboitDistortionValid && backEnd.avboitPass != nullptr )
+									  ? backEnd.avboitPass->GetTransmittanceOrDummy()
+									  : backEnd.froxelDummyVolume.Get();
+	const bool avboitActive = ( debugMode == 0u && backEnd.avboitDistortionValid && avboitTransTex != NULL
+								&& backEnd.avboitDistortionParms.x > 0.0f );
+	if( avboitTransTex == NULL )
 	{
 		return;
 	}
@@ -462,7 +630,6 @@ void FxVolumePass::Render( nvrhi::ICommandList* commandList,
 	const float projZScale = viewDef->projectionMatrix[3 * 4 + 2];
 	const float zNear = Max( idMath::Fabs( projZScale ), 0.1f );
 	const float timeSec = ( float )viewDef->renderView.time[0] * 0.001f;
-	const uint32 debugMode = ( uint32 )idMath::ClampInt( 0, 3, r_fxVolumesDebug.GetInteger() );
 
 	idVec4 drawnRects[MAX_FX_VIEW_VOLUMES];
 	int numDrawnRects = 0;
@@ -506,12 +673,12 @@ void FxVolumePass::Render( nvrhi::ICommandList* commandList,
 			numDrawnRects = 0;
 		}
 
-		bool hasSprite = false, spriteYCoCg = false, spriteNorm = false;
-		bool hasBottom = false, bottomYCoCg = false, bottomNorm = false;
-		bool hasTop = false, topYCoCg = false, topNorm = false;
-		nvrhi::ITexture* spriteTex = FxResolveSlotTexture( draw.spec.spriteImage, blackTex, hasSprite, spriteYCoCg, spriteNorm );
-		nvrhi::ITexture* bottomTex = FxResolveSlotTexture( draw.spec.bottom.image, blackTex, hasBottom, bottomYCoCg, bottomNorm );
-		nvrhi::ITexture* topTex = FxResolveSlotTexture( draw.spec.top.image, blackTex, hasTop, topYCoCg, topNorm );
+		bool hasSprite = false, spriteYCoCg = false, spriteNorm = false, spriteNeedsSrgb = false;
+		bool hasBottom = false, bottomYCoCg = false, bottomNorm = false, bottomNeedsSrgb = false;
+		bool hasTop = false, topYCoCg = false, topNorm = false, topNeedsSrgb = false;
+		nvrhi::ITexture* spriteTex = FxResolveSlotTexture( draw.spec.spriteImage, blackTex, hasSprite, spriteYCoCg, spriteNorm, spriteNeedsSrgb );
+		nvrhi::ITexture* bottomTex = FxResolveSlotTexture( draw.spec.bottom.image, blackTex, hasBottom, bottomYCoCg, bottomNorm, bottomNeedsSrgb );
+		nvrhi::ITexture* topTex = FxResolveSlotTexture( draw.spec.top.image, blackTex, hasTop, topYCoCg, topNorm, topNeedsSrgb );
 
 		const uint32 texFlags = ( hasSprite ? 1u : 0u )
 								| ( spriteYCoCg ? 2u : 0u )
@@ -520,10 +687,31 @@ void FxVolumePass::Render( nvrhi::ICommandList* commandList,
 								| ( bottomNorm ? 16u : 0u )
 								| ( hasTop ? 32u : 0u )
 								| ( topYCoCg ? 64u : 0u )
-								| ( topNorm ? 128u : 0u );
-		const uint32 modeFlags = ( ( uint32 )draw.spec.blendMode & 3u )
-								 | ( draw.spec.billboard ? 4u : 0u )
-								 | ( ( debugMode & 3u ) << 3u );
+								| ( topNorm ? 128u : 0u )
+								| ( spriteNeedsSrgb ? 256u : 0u )
+								| ( bottomNeedsSrgb ? 512u : 0u )
+								| ( topNeedsSrgb ? 1024u : 0u );
+		// WP-SFX4 (P0-7): 3-bit blendMode (& 7u), billboard shifted to bit 3 (8u), debugMode shifted to << 4u
+		const uint32 modeFlags = ( ( uint32 )draw.spec.blendMode & 7u )
+								 | ( draw.spec.billboard ? 8u : 0u )
+								 | ( ( debugMode & 3u ) << 4u );
+
+		const bool volumeEmitsGlow = useGlow && ( debugMode == 0u ) && ( draw.glowKey != GLOW_KEY_NOGLOW )
+									 && ( draw.spec.blendMode == FX_BLEND_ADD || draw.glowKey == GLOW_KEY_GLOW );
+		if( volumeEmitsGlow )
+		{
+			// Top-down render-resolution pixel bounds matching RenderBackend_stages.cpp:1913-1916 & bloom_gate.cs.hlsl
+			idScreenRect glowSurfRect;
+			glowSurfRect.Clear();
+			glowSurfRect.x1 = ( short )idMath::ClampInt( vpX, vpX + vpW - 1, vpX + ( int )floorf( ( screenRect.x * 0.5f + 0.5f ) * ( float )vpW ) );
+			glowSurfRect.x2 = ( short )idMath::ClampInt( ( int )glowSurfRect.x1, vpX + vpW - 1, vpX + ( int )ceilf( ( screenRect.z * 0.5f + 0.5f ) * ( float )vpW ) );
+			glowSurfRect.y1 = ( short )idMath::ClampInt( vpY, vpY + vpH - 1, vpY + ( int )floorf( ( 0.5f - screenRect.w * 0.5f ) * ( float )vpH ) );
+			glowSurfRect.y2 = ( short )idMath::ClampInt( ( int )glowSurfRect.y1, vpY + vpH - 1, vpY + ( int )ceilf( ( 0.5f - screenRect.y * 0.5f ) * ( float )vpH ) );
+			if( !glowSurfRect.IsEmpty() )
+			{
+				backEnd.glowMaskRect.Union( glowSurfRect );
+			}
+		}
 
 		FxVolumeConstants cb = {};
 		cb.screenRect = screenRect;
@@ -557,8 +745,13 @@ void FxVolumePass::Render( nvrhi::ICommandList* commandList,
 		cb.topTonal.Set( draw.spec.top.exposure, draw.spec.top.contrast, draw.spec.top.saturation, draw.spec.top.hue );
 		cb.topCurve.Set( draw.spec.top.curve.x, draw.spec.top.curve.y, draw.spec.top.curve.z, 0.0f );
 
+		cb.avboitParms = avboitActive ? backEnd.avboitDistortionParms : vec4_zero;
+		cb.glowParms.Set( volumeEmitsGlow ? 0.0f : -1.0f, 0.0f, 0.0f, 0.0f );
+
 		commandList->writeBuffer( m_ConstantBuffer, &cb, sizeof( cb ) );
 
+		const int fogIdx = useFog ? 1 : 0;
+		const int glowIdx = useGlow ? 1 : 0;
 		nvrhi::BindingSetDesc setDesc;
 		setDesc.bindings =
 		{
@@ -568,18 +761,25 @@ void FxVolumePass::Render( nvrhi::ICommandList* commandList,
 			nvrhi::BindingSetItem::Texture_SRV( 2, spriteTex ),
 			nvrhi::BindingSetItem::Texture_SRV( 3, bottomTex ),
 			nvrhi::BindingSetItem::Texture_SRV( 4, topTex ),
+			nvrhi::BindingSetItem::Texture_SRV( 5, avboitTransTex ),
 			nvrhi::BindingSetItem::Sampler( 0, m_CommonPasses->m_LinearClampSampler ),
 			nvrhi::BindingSetItem::Sampler( 1, m_CommonPasses->m_LinearWrapSampler )
 		};
-		nvrhi::BindingSetHandle bindingSet = m_BindingCache.GetOrCreateBindingSet( setDesc, m_Layout );
+		if( useFog )
+		{
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::ConstantBuffer( 1, backEnd.froxelFogParms ) );
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 15, backEnd.froxelVolume ) );
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::Sampler( 5, m_CommonPasses->m_LinearClampSampler ) );
+		}
+		nvrhi::BindingSetHandle bindingSet = m_BindingCache.GetOrCreateBindingSet( setDesc, m_Layouts[fogIdx] );
 		if( !bindingSet )
 		{
 			continue;
 		}
 
 		nvrhi::GraphicsState state;
-		state.pipeline = m_Pipeline;
-		state.framebuffer = m_ColorFBO;
+		state.pipeline = m_Pipelines[fogIdx][glowIdx];
+		state.framebuffer = useGlow ? m_GlowFBO : m_ColorFBO;
 		state.bindings = { bindingSet };
 		state.viewport.addViewport( viewport );
 		state.viewport.addScissorRect( scissor );

@@ -148,6 +148,13 @@ AvboitPass::AvboitPass( nvrhi::IDevice* device )
 	, m_LastViewHeight( 0 )
 	, m_LastGridW( 0 )
 	, m_LastGridH( 0 )
+	, m_FgReady( false )
+	, m_FgAnyGlow( false )
+	, m_FgFroxelFogActive( false )
+	, m_FgSoftDepthValid( false )
+	, m_FgMsaaActive( false )
+	, m_FgViewport( 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f )
+	, m_FgViewScissor( 0, 0, 0, 0 )
 {
 	memset( m_AddPipeSampleCount, 0, sizeof( m_AddPipeSampleCount ) );
 	memset( m_AddPipeReversed, 0, sizeof( m_AddPipeReversed ) );
@@ -585,7 +592,11 @@ avboitStageKind_t AvboitPass::ClassifyStage( const viewDef_t* viewDef,
 	}
 	if( pStage->isEmissive != 0 && shader->IsEmissive() )
 	{
-		return AVBOIT_STAGE_NONE;
+		// WP-SFX3 (SFX-D9): admit mask-free HDR emissive particles into AVBOIT; masked emissives fall through to DrawShaderPasses (WP-SFX2)
+		if( shader->GetEmissiveMaskMode() != EMISSIVE_MASK_NONE && shader->GetEmissiveMaskStrength() > 0.0f )
+		{
+			return AVBOIT_STAGE_NONE;
+		}
 	}
 	if( shader->TestMaterialFlag( MF_REFRACT ) )
 	{
@@ -642,7 +653,9 @@ void AvboitPass::BeginView( const viewDef_t* viewDef )
 	m_HasAlphaThisView = false;
 	m_DrawDataScratch.SetNum( 0 );
 	m_AlphaDraws.SetNum( 0 );
-	m_AdditiveDraws.SetNum( 0 );
+	m_AdditiveDrawsBg.SetNum( 0 );
+	m_AdditiveDrawsFg.SetNum( 0 );
+	m_FgReady = false;
 
 	if( r_particleOIT.GetInteger() <= 0 || !IsSupported() || viewDef == NULL )
 	{
@@ -1568,16 +1581,20 @@ void AvboitPass::CollectViewDraws( const viewDef_t* viewDef,
 								   int numDrawSurfs,
 								   int stereoEye,
 								   float guiStereoScreenOffset,
+								   int localLastRefractIdx,
 								   bool froxelFogActive,
 								   bool softDepthValid,
 								   bool& outAnyAlphaGlow,
-								   bool& outAnyAddGlow )
+								   bool& outAnyAddBgGlow,
+								   bool& outAnyAddFgGlow )
 {
 	m_DrawDataScratch.SetNum( 0 );
 	m_AlphaDraws.SetNum( 0 );
-	m_AdditiveDraws.SetNum( 0 );
+	m_AdditiveDrawsBg.SetNum( 0 );
+	m_AdditiveDrawsFg.SetNum( 0 );
 	outAnyAlphaGlow = false;
-	outAnyAddGlow = false;
+	outAnyAddBgGlow = false;
+	outAnyAddFgGlow = false;
 
 	if( drawSurfs == NULL || numDrawSurfs <= 0 )
 	{
@@ -1641,12 +1658,28 @@ void AvboitPass::CollectViewDraws( const viewDef_t* viewDef,
 				continue;
 			}
 
+			// WP-SFX3 (P1-8) + P0-2: skip direct emissive in bakeLightGrids capture when covered by emissive proxy light
+			float emissiveScale = 1.0f;
+			const bool emissiveCandidate = ( pStage->isEmissive != 0 && shader->IsEmissive() );
+			if( emissiveCandidate )
+			{
+				if( ( surf->surfFlags & SURF_FLAG_SKIP_EMISSIVE_BAKE ) != 0 )
+				{
+					continue;
+				}
+				emissiveScale = R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef );
+				if( emissiveScale <= 0.0f )
+				{
+					continue;
+				}
+			}
+
 			idVec4 color;
 			bool useLinearStageColor = false;
 			if( !viewDef->is2Dgui && !surf->space->isGuiSurface && !viewDef->targetRender
 					&& R_StageEligibleForLinearColor( shader, pStage, regs, stageGLState ) )
 			{
-				if( !R_EvalLinearStageColor( shader, pStage, regs, viewDef, false, color ) )
+				if( !R_EvalLinearStageColor( shader, pStage, regs, viewDef, R_ViewIsIrradianceBake( viewDef ), color ) )
 				{
 					continue;
 				}
@@ -1737,9 +1770,15 @@ void AvboitPass::CollectViewDraws( const viewDef_t* viewDef,
 			dd.color = color;
 			dd.localViewOrigin.Set( surf->space->localViewOrigin.x, surf->space->localViewOrigin.y, surf->space->localViewOrigin.z, 1.0f );
 
-			const float alphaThresh = pStage->hasAlphaTest ? regs[ pStage->alphaTestRegister ] : 0.0f;
-			dd.alphaTestParms.Set( alphaThresh, 0.0f, 0.0f, 0.0f );
+			// WP-SFX1 Stage 1A (F2 P0-1) + WP-SFX3: resolve sprite-sheet parameters via shared C++ resolver
+			spriteSheetDrawParms_t ssParms;
+			const bool ssActive = R_ResolveSpriteSheetDraw( surf, shader, pStage, regs, viewDef, image, ssParms );
 
+			const float alphaThresh = pStage->hasAlphaTest ? regs[ pStage->alphaTestRegister ] : 0.0f;
+			dd.alphaTestParms.Set( alphaThresh, emissiveScale, ssActive ? ( float )ssParms.cols : 1.0f, ssActive ? ( float )ssParms.rows : 1.0f );
+
+			float invSoftDist = 0.0f;
+			float softRuleF = 0.0f;
 			if( surf->softParticle != 0 && viewDef->softParticles && softDepthValid && !shader->NoSoftParticle() )
 			{
 				const int softRule = R_SoftParticleBlendRule( stageGLState );
@@ -1747,9 +1786,14 @@ void AvboitPass::CollectViewDraws( const viewDef_t* viewDef,
 				{
 					const float matDist = shader->GetSoftParticleDistance();
 					const float dist = ( matDist > 0.0f ) ? Max( matDist, 1.0f ) : viewDef->softParticlesDistance;
-					dd.softStageParms.Set( 0.0f, 1.0f / dist, ( float )softRule, 0.0f );
+					invSoftDist = 1.0f / dist;
+					softRuleF = ( float )softRule;
 				}
 			}
+			const float signedFrameCount = ssActive
+				? ( ( ssParms.playMode == SPRITE_PLAY_LOOP ) ? ( float )ssParms.frameCount : -( float )ssParms.frameCount )
+				: 1.0f;
+			dd.softStageParms.Set( signedFrameCount, invSoftDist, softRuleF, ssActive ? ssParms.uniformFrame : 0.0f );
 
 			const int fogKind = froxelFogActive ? AvboitBlendKind( stageGLState ) : -1;
 			float premulOrSrcAlpha = 0.0f;
@@ -1762,6 +1806,8 @@ void AvboitPass::CollectViewDraws( const viewDef_t* viewDef,
 				premulOrSrcAlpha = ( src == GLS_SRCBLEND_SRC_ALPHA ) ? 1.0f : 0.0f;
 			}
 
+			const bool isFgAdditive = ( kind == AVBOIT_STAGE_ADDITIVE && i > localLastRefractIdx );
+
 			float glowSlot = -1.0f;
 			bool stageGlow = false;
 			if( backEnd.glowGateView && backEnd.GlowStagePasses( shader, pStage, surf, stageGLState ) )
@@ -1772,16 +1818,25 @@ void AvboitPass::CollectViewDraws( const viewDef_t* viewDef,
 				{
 					outAnyAlphaGlow = true;
 				}
+				else if( isFgAdditive )
+				{
+					outAnyAddFgGlow = true;
+				}
 				else
 				{
-					outAnyAddGlow = true;
+					outAnyAddBgGlow = true;
 				}
 			}
 
-			uint32 miscFlags = ( kind == AVBOIT_STAGE_ADDITIVE ) ? 1u : 0u;
+			// WP-SFX1 Stage 1A + WP-SFX3: miscParms.z carries stageFlags bits 0..4 (1:1 with rpTexGen0Enabled.w)
+			uint32 miscFlags = ssActive ? ssParms.stageFlags : 0u;
 			if( useLinearStageColor )
 			{
 				miscFlags |= STAGE_FLAG_LINEAR_COLOR;
+				if( image->GetOpts().format == FMT_BC7_SRGB )
+				{
+					miscFlags |= STAGE_FLAG_TEX_LINEAR;
+				}
 			}
 			dd.miscParms.Set( ( float )fogKind, premulOrSrcAlpha, ( float )miscFlags, glowSlot );
 
@@ -1801,9 +1856,13 @@ void AvboitPass::CollectViewDraws( const viewDef_t* viewDef,
 			{
 				m_AlphaDraws.Append( entry );
 			}
+			else if( isFgAdditive )
+			{
+				m_AdditiveDrawsFg.Append( entry );
+			}
 			else
 			{
-				m_AdditiveDraws.Append( entry );
+				m_AdditiveDrawsBg.Append( entry );
 			}
 		}
 	}
@@ -1814,9 +1873,11 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 						 const drawSurf_t* const* drawSurfs,
 						 int numDrawSurfs,
 						 int stereoEye,
-						 float guiStereoScreenOffset )
+						 float guiStereoScreenOffset,
+						 int localLastRefractIdx )
 {
 	m_HasAlphaThisView = false;
+	m_FgReady = false;
 
 	if( !m_ActiveForView || commandList == NULL || viewDef == NULL || !IsSupported() )
 	{
@@ -1827,11 +1888,13 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 	const bool softDepthValid = backEnd.softParticleDepthValid && globalImages->hierarchicalZbufferImage != NULL && globalImages->hierarchicalZbufferImage->IsLoaded();
 
 	bool anyAlphaGlow = false;
-	bool anyAddGlow = false;
-	CollectViewDraws( viewDef, drawSurfs, numDrawSurfs, stereoEye, guiStereoScreenOffset,
-					  froxelFogActive, softDepthValid, anyAlphaGlow, anyAddGlow );
+	bool anyAddBgGlow = false;
+	bool anyAddFgGlow = false;
+	CollectViewDraws( viewDef, drawSurfs, numDrawSurfs, stereoEye, guiStereoScreenOffset, localLastRefractIdx,
+					  froxelFogActive, softDepthValid, anyAlphaGlow, anyAddBgGlow, anyAddFgGlow );
 
-	if( m_AlphaDraws.Num() == 0 && m_AdditiveDraws.Num() == 0 )
+	// WP-SFX3 (F2 P0-8): upload buffers & return true whenever ANY of the 3 lists (alpha, bg additive, fg additive) is non-empty!
+	if( m_AlphaDraws.Num() == 0 && m_AdditiveDrawsBg.Num() == 0 && m_AdditiveDrawsFg.Num() == 0 )
 	{
 		return false;
 	}
@@ -1860,7 +1923,8 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 	const uint32_t sampleCount = msaaActive ? globalFramebuffers.msaaColor->getDesc().sampleCount : 1u;
 
 	const bool hasAlpha = ( m_AlphaDraws.Num() > 0 );
-	const bool hasAdditive = ( m_AdditiveDraws.Num() > 0 );
+	const bool hasAdditiveBg = ( m_AdditiveDrawsBg.Num() > 0 );
+	const bool hasAdditiveFg = ( m_AdditiveDrawsFg.Num() > 0 );
 	const bool alphaNeedGlow = hasAlpha && backEnd.glowGateView && anyAlphaGlow
 							   && ( msaaActive ? ( globalFramebuffers.msaaGlowFBO != NULL && globalFramebuffers.msaaGlowMask != NULL )
 											   : ( globalFramebuffers.hdrGlowFBO != NULL && globalImages->glowMaskImage != NULL ) );
@@ -1916,6 +1980,18 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 		const int vx1 = idMath::ClampInt( vx0 + 1, vpX + vpW, viewDef->viewport.x1 + viewDef->scissor.x2 + 1 );
 		const int vy1 = idMath::ClampInt( vy0 + 1, vpY + vpH, viewDef->viewport.y2 - viewDef->scissor.y1 + 1 );
 		viewScissor = nvrhi::Rect( vx0, vx1, vy0, vy1 );
+	}
+
+	// WP-SFX3 (F2 P0-8): cache view rect/scissor state for deferred RenderAdditiveForeground()
+	if( hasAdditiveFg )
+	{
+		m_FgReady = true;
+		m_FgAnyGlow = anyAddFgGlow;
+		m_FgFroxelFogActive = froxelFogActive;
+		m_FgSoftDepthValid = softDepthValid;
+		m_FgMsaaActive = msaaActive;
+		m_FgViewport = fullViewport;
+		m_FgViewScissor = viewScissor;
 	}
 
 	auto computeScissorRect = [&]( const idScreenRect& r ) -> nvrhi::Rect
@@ -2312,77 +2388,216 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 		}
 	}
 
-	if( hasAdditive )
+	if( hasAdditiveBg )
 	{
-		const bool addUseGlow = backEnd.glowGateView && anyAddGlow
-								&& ( msaaActive ? ( globalFramebuffers.msaaGlowFBO != NULL && globalFramebuffers.msaaGlowMask != NULL )
-												: ( globalFramebuffers.hdrGlowFBO != NULL && globalImages->glowMaskImage != NULL ) );
-		if( addUseGlow )
+		RenderAdditiveList( commandList, viewDef, m_AdditiveDrawsBg, anyAddBgGlow,
+							froxelFogActive, softDepthValid, msaaActive, fullViewport, viewScissor );
+	}
+	else if( hasAlpha )
+	{
+		Framebuffer* restoreFB = msaaActive ? globalFramebuffers.msaaFBO : globalFramebuffers.hdrFBO;
+		if( restoreFB != NULL )
 		{
-			backEnd.glowMaskWritten = true;
-			if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
+			restoreFB->Bind();
+		}
+		backEnd.ResetViewportAndScissorToDefaultCamera( viewDef );
+		backEnd.ResetGraphicsStateCache();
+	}
+	else
+	{
+		// Foreground-only view: m_ViewCB & m_DrawsBuffer uploaded; defer rendering until RenderAdditiveForeground().
+		backEnd.ResetGraphicsStateCache();
+	}
+
+	m_SawAnyDrawThisFrame = true;
+	m_IdleFrames = 0;
+
+	renderLog.CloseBlock();
+	return true;
+}
+
+void AvboitPass::RenderAdditiveList( nvrhi::ICommandList* commandList,
+									 const viewDef_t* viewDef,
+									 const idList<avboitDrawEntry_t, TAG_RENDER>& entries,
+									 bool anyGlow,
+									 bool froxelFogActive,
+									 bool softDepthValid,
+									 bool msaaActive,
+									 const nvrhi::Viewport& fullViewport,
+									 const nvrhi::Rect& viewScissor )
+{
+	if( entries.Num() == 0 || commandList == nullptr || viewDef == NULL )
+	{
+		return;
+	}
+	nvrhi::ITexture* blackTex = ( globalImages->blackImage != NULL ) ? globalImages->blackImage->GetTextureHandle().Get() : NULL;
+	if( blackTex == NULL )
+	{
+		return;
+	}
+
+	const bool addUseGlow = backEnd.glowGateView && anyGlow
+							&& ( msaaActive ? ( globalFramebuffers.msaaGlowFBO != NULL && globalFramebuffers.msaaGlowMask != NULL )
+											: ( globalFramebuffers.hdrGlowFBO != NULL && globalImages->glowMaskImage != NULL ) );
+	if( addUseGlow )
+	{
+		backEnd.glowMaskWritten = true;
+		if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
+		{
+			if( !backEnd.msaaGlowMaskCleared )
 			{
-				if( !backEnd.msaaGlowMaskCleared )
-				{
-					backEnd.msaaGlowMaskCleared = true;
-					commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-				}
+				backEnd.msaaGlowMaskCleared = true;
+				commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 			}
-			else if( globalImages->glowMaskImage != NULL )
+		}
+		else if( globalImages->glowMaskImage != NULL )
+		{
+			if( !backEnd.glowMaskCleared )
 			{
-				if( !backEnd.glowMaskCleared )
-				{
-					backEnd.glowMaskCleared = true;
-					commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-				}
+				backEnd.glowMaskCleared = true;
+				commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 			}
-			for( int idx = 0; idx < m_AdditiveDraws.Num(); idx++ )
+		}
+		for( int idx = 0; idx < entries.Num(); idx++ )
+		{
+			if( entries[idx].glowPasses )
 			{
-				if( m_AdditiveDraws[idx].glowPasses )
+				const idScreenRect r = AvboitStageGlowRect( viewDef, entries[idx].surf );
+				if( !r.IsEmpty() )
 				{
-					const idScreenRect r = AvboitStageGlowRect( viewDef, m_AdditiveDraws[idx].surf );
-					if( !r.IsEmpty() )
-					{
-						backEnd.glowMaskRect.Union( r );
-					}
+					backEnd.glowMaskRect.Union( r );
 				}
 			}
 		}
+	}
 
-		Framebuffer* addTargetFB = addUseGlow
-								 ? ( msaaActive ? globalFramebuffers.msaaGlowFBO : globalFramebuffers.hdrGlowFBO )
-								 : ( msaaActive ? globalFramebuffers.msaaFBO : globalFramebuffers.hdrFBO );
-		if( addTargetFB != NULL && addTargetFB->GetApiObject() != NULL )
+	Framebuffer* addTargetFB = addUseGlow
+							 ? ( msaaActive ? globalFramebuffers.msaaGlowFBO : globalFramebuffers.hdrGlowFBO )
+							 : ( msaaActive ? globalFramebuffers.msaaFBO : globalFramebuffers.hdrFBO );
+	if( addTargetFB != NULL && addTargetFB->GetApiObject() != NULL )
+	{
+		addTargetFB->Bind();
+
+		// Pass 4b attaches hdrFBO/msaaFBO depth; read Hi-Z mip 0 (or black dummy if off) so _currentDepth has no DSV+SRV hazard.
+		nvrhi::ITexture* addSoftDepthTex = ( softDepthValid && globalImages->hierarchicalZbufferImage != NULL && globalImages->hierarchicalZbufferImage->GetTextureHandle() )
+										   ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get()
+										   : blackTex;
+		nvrhi::ITexture* transTex = GetTransmittanceOrDummy();
+		const int addF = froxelFogActive ? 1 : 0;
+		nvrhi::IFramebuffer* fbObj = addTargetFB->GetApiObject();
+		nvrhi::BindingLayoutHandle layout = m_AddLayouts[addF];
+
+		nvrhi::IBuffer* prevVB = nullptr;
+		nvrhi::IBuffer* prevIB = nullptr;
+		nvrhi::Format prevIdxFmt = nvrhi::Format::UNKNOWN;
+		nvrhi::IGraphicsPipeline* prevPSO = nullptr;
+		nvrhi::IBindingSet* prevSet = nullptr;
+		nvrhi::Rect prevScissor( -1, -1, -1, -1 );
+		bool needGraphicsState = true;
+
+		for( int idx = 0; idx < entries.Num(); idx++ )
 		{
-			addTargetFB->Bind();
+			const avboitDrawEntry_t& entry = entries[idx];
+			const drawSurf_t* surf = entry.surf;
 
-			// Pass 4b attaches hdrFBO/msaaFBO depth; read Hi-Z mip 0 (or black dummy if off) so _currentDepth has no DSV+SRV hazard.
-			nvrhi::ITexture* addSoftDepthTex = ( softDepthValid && globalImages->hierarchicalZbufferImage != NULL && globalImages->hierarchicalZbufferImage->GetTextureHandle() )
-											   ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get()
-											   : blackTex;
-			nvrhi::ITexture* transTex = GetTransmittanceOrDummy();
-			const int addF = froxelFogActive ? 1 : 0;
+			nvrhi::IBuffer* vb = nullptr;
+			nvrhi::IBuffer* ib = nullptr;
+			uint vOff = 0;
+			uint iOff = 0;
+			nvrhi::Format idxFmt = nvrhi::Format::R16_UINT;
+			if( !backEnd.ResolveDrawSurfBuffers( surf, vb, vOff, ib, iOff, idxFmt ) )
+			{
+				continue;
+			}
 
-			drawGeometryList(
-				m_AdditiveDraws, 2u, addTargetFB->GetApiObject(), fullViewport, 0, m_AddLayouts[addF],
-				[&]( uint8_t cullIdx ) -> nvrhi::IGraphicsPipeline* { return GetOrCreateAdditivePipeline( froxelFogActive, addUseGlow, msaaActive, cullIdx, addTargetFB->GetApiObject() ); },
-				[&]( const avboitDrawEntry_t& entry, nvrhi::BindingSetDesc& setDesc )
-				{
-					setDesc.bindings.push_back( nvrhi::BindingSetItem::ConstantBuffer( 0, m_ViewCB ) );
-					setDesc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 0, m_DrawsBuffer ) );
-					setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 1, entry.imageTex ) );
-					setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 2, addSoftDepthTex, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ) );
-					setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 3, transTex ) );
-					setDesc.bindings.push_back( nvrhi::BindingSetItem::Sampler( 0, entry.imageSampler ) );
-					setDesc.bindings.push_back( nvrhi::BindingSetItem::Sampler( 1, m_LinearClamp ) );
-					if( froxelFogActive )
-					{
-						setDesc.bindings.push_back( nvrhi::BindingSetItem::ConstantBuffer( 1, backEnd.froxelFogParms ) );
-						setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 15, backEnd.froxelVolume ) );
-						setDesc.bindings.push_back( nvrhi::BindingSetItem::Sampler( 5, m_LinearClamp ) );
-					}
-					setDesc.bindings.push_back( nvrhi::BindingSetItem::PushConstants( 2, sizeof( AvboitPushCB ) ) );
-				} );
+			nvrhi::IGraphicsPipeline* pso = GetOrCreateAdditivePipeline( froxelFogActive, addUseGlow, msaaActive, entry.cullIdx, fbObj );
+			if( !pso )
+			{
+				continue;
+			}
+
+			nvrhi::BindingSetDesc setDesc;
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::ConstantBuffer( 0, m_ViewCB ) );
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 0, m_DrawsBuffer ) );
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 1, entry.imageTex ) );
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 2, addSoftDepthTex, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ) );
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 3, transTex ) );
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::Sampler( 0, entry.imageSampler ) );
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::Sampler( 1, m_LinearClamp ) );
+			if( froxelFogActive )
+			{
+				setDesc.bindings.push_back( nvrhi::BindingSetItem::ConstantBuffer( 1, backEnd.froxelFogParms ) );
+				setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 15, backEnd.froxelVolume ) );
+				setDesc.bindings.push_back( nvrhi::BindingSetItem::Sampler( 5, m_LinearClamp ) );
+			}
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::PushConstants( 2, sizeof( AvboitPushCB ) ) );
+
+			nvrhi::BindingSetHandle bset = backEnd.bindingCache.GetOrCreateBindingSet( setDesc, layout );
+			if( !bset )
+			{
+				continue;
+			}
+
+			nvrhi::Rect scissor = viewScissor;
+			if( r_useScissor.GetBool() && !entry.scissorRect.IsEmpty() )
+			{
+				const int x0 = idMath::ClampInt( viewScissor.minX, viewScissor.maxX - 1, viewDef->viewport.x1 + entry.scissorRect.x1 );
+				const int y0 = idMath::ClampInt( viewScissor.minY, viewScissor.maxY - 1, viewDef->viewport.y2 - entry.scissorRect.y2 );
+				const int x1 = idMath::ClampInt( x0 + 1, viewScissor.maxX, viewDef->viewport.x1 + entry.scissorRect.x2 + 1 );
+				const int y1 = idMath::ClampInt( y0 + 1, viewScissor.maxY, viewDef->viewport.y2 - entry.scissorRect.y1 + 1 );
+				scissor = nvrhi::Rect( x0, x1, y0, y1 );
+			}
+
+			const uint vbAlign = ( ( vOff % sizeof( idDrawVert ) ) == 0 ) ? 0u : vOff;
+			const uint startVtx = ( vbAlign == 0u ) ? ( vOff / ( uint )sizeof( idDrawVert ) ) : 0u;
+			const uint idxStride = ( idxFmt == nvrhi::Format::R32_UINT ) ? 4u : ( uint )sizeof( triIndex_t );
+			const uint ibAlign = ( ( iOff % idxStride ) == 0 ) ? 0u : iOff;
+			const uint startIdx = ( ibAlign == 0u ) ? ( iOff / idxStride ) : 0u;
+
+			if( needGraphicsState || vbAlign != 0u || ibAlign != 0u
+				|| prevVB != vb || prevIB != ib || prevIdxFmt != idxFmt
+				|| prevPSO != pso || prevSet != bset.Get()
+				|| scissor.minX != prevScissor.minX || scissor.maxX != prevScissor.maxX
+				|| scissor.minY != prevScissor.minY || scissor.maxY != prevScissor.maxY )
+			{
+				nvrhi::GraphicsState state;
+				state.pipeline = pso;
+				state.framebuffer = fbObj;
+				state.bindings = { bset };
+				state.vertexBuffers = { { vb, 0, vbAlign } };
+				state.indexBuffer = { ib, idxFmt, ibAlign };
+				state.viewport.addViewport( fullViewport );
+				state.viewport.addScissorRect( scissor );
+				commandList->setGraphicsState( state );
+
+				prevVB = ( vbAlign == 0u ) ? vb : nullptr;
+				prevIB = ( ibAlign == 0u ) ? ib : nullptr;
+				prevIdxFmt = idxFmt;
+				prevPSO = pso;
+				prevSet = bset.Get();
+				prevScissor = scissor;
+				needGraphicsState = ( vbAlign != 0u || ibAlign != 0u );
+			}
+
+			AvboitPushCB pushCB;
+			pushCB.drawIndex = ( uint32_t )entry.drawDataIndex;
+			pushCB.passMode = 2u;
+			pushCB.pad0 = 0u;
+			pushCB.pad1 = 0u;
+			commandList->setPushConstants( &pushCB, sizeof( pushCB ) );
+
+			nvrhi::DrawArguments args;
+			args.vertexCount = ( uint32_t )surf->numIndexes;
+			args.startIndexLocation = startIdx;
+			args.startVertexLocation = startVtx;
+			commandList->drawIndexed( args );
+
+			backEnd.pc.c_drawElements++;
+			backEnd.pc.c_drawIndexes += surf->numIndexes;
+			if( backEnd.concurrencyStats )
+			{
+				backEnd.pc.passDraws[backEnd.currentPass]++;
+			}
 		}
 	}
 
@@ -2393,12 +2608,26 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 	}
 	backEnd.ResetViewportAndScissorToDefaultCamera( viewDef );
 	backEnd.ResetGraphicsStateCache();
+}
 
-	m_SawAnyDrawThisFrame = true;
-	m_IdleFrames = 0;
+void AvboitPass::RenderAdditiveForeground( nvrhi::ICommandList* commandList,
+										   const viewDef_t* viewDef )
+{
+	if( !m_FgReady || m_AdditiveDrawsFg.Num() == 0 || commandList == nullptr || viewDef == NULL )
+	{
+		m_FgReady = false;
+		return;
+	}
 
+	OPTICK_GPU_EVENT( "AVBOIT_AdditiveForeground" );
+	renderLog.OpenBlock( "AVBOIT_AdditiveForeground", colorMagenta );
+	RenderAdditiveList( commandList, viewDef, m_AdditiveDrawsFg, m_FgAnyGlow,
+						m_FgFroxelFogActive, m_FgSoftDepthValid, m_FgMsaaActive,
+						m_FgViewport, m_FgViewScissor );
 	renderLog.CloseBlock();
-	return true;
+
+	m_FgReady = false;
+	m_AdditiveDrawsFg.SetNum( 0 );
 }
 
 void AvboitPass::ReleaseImages()
@@ -2457,6 +2686,9 @@ void AvboitPass::ReleaseImages()
 	m_DrawsCapacity = 0;
 	m_HasAlphaThisView = false;
 	m_ActiveForView = false;
+	m_FgReady = false;
+	m_AdditiveDrawsBg.SetNum( 0 );
+	m_AdditiveDrawsFg.SetNum( 0 );
 
 	// WP-SFX5 (F2 P0-9): preserve compiled AVBOIT PSOs across 60-frame idle release and level loads!
 	// ClearPipelines() is only invoked from ~AvboitPass() / ResetPipelines() / ClearCaches(false).
@@ -2474,6 +2706,9 @@ void AvboitPass::ResetForLevelLoad()
 	m_ActiveForView = false;
 	m_SawAlphaThisFrame = false;
 	m_SawAnyDrawThisFrame = false;
+	m_FgReady = false;
+	m_AdditiveDrawsBg.SetNum( 0 );
+	m_AdditiveDrawsFg.SetNum( 0 );
 }
 
 void AvboitPass::WarmUpPipelines( bool useMsaa,
@@ -2530,7 +2765,7 @@ void AvboitPass::WarmUpPipelines( bool useMsaa,
 	if( dummyAccumColor && dummyAccumWeight && dummyAccumGlow && dummyAccumDepth && dummyFarDepth )
 	{
 		const int maxFog = useFog ? 1 : 0;
-		const int mIdx = useMsaa ? 1 : 0;
+		const int mIdx = ( useMsaa || r_particleOITHalfRes.GetBool() ) ? 1 : 0;
 		for( int g = 0; g < 2; g++ )
 		{
 			nvrhi::FramebufferDesc fbDesc;

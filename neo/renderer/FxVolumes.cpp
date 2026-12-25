@@ -133,7 +133,7 @@ static void R_SanitizeRenderFxVolume( renderFxVolume_t& v )
 	v.topSizeScale.x = R_FxClampFinite( 0.01f, 64.0f, v.topSizeScale.x, 1.0f );
 	v.topSizeScale.y = R_FxClampFinite( 0.01f, 64.0f, v.topSizeScale.y, 1.0f );
 	v.opacityScale = R_FxClampFinite( 0.0f, 4.0f, v.opacityScale, 1.0f );
-	if( v.blendOverride > FX_BLEND_ADDSUB )
+	if( v.blendOverride > FX_BLEND_ALPHA )
 	{
 		v.blendOverride = -1;
 	}
@@ -172,7 +172,7 @@ void R_ResolveEffectiveFxVolumeSpec( const renderFxVolume_t& vol, fxVolumeSpec_t
 	out.top.size.y *= vol.topSizeScale.y;
 	out.opacity = idMath::ClampFloat( 0.0f, 1.0f, out.opacity * vol.opacityScale );
 
-	if( vol.blendOverride >= 0 && vol.blendOverride <= FX_BLEND_ADDSUB )
+	if( vol.blendOverride >= 0 && vol.blendOverride <= FX_BLEND_ALPHA )
 	{
 		out.blendMode = ( fxBlendMode_t )vol.blendOverride;
 	}
@@ -294,6 +294,44 @@ uint32 R_FxVolumesWorldSerial()
 	return s_FxVolumesWorldSerial.load( std::memory_order_acquire );
 }
 
+// WP-SFX4 (Lane A, F2 P1-11): pure-sprite volumes without sandwich layers, edge feathering, live overrides, or debug mode
+// bypass FxVolumePass completely and emit standard frontend quad drawSurfs (0.00 us idle Lane B).
+static bool R_FxVolumeUsesLaneA( const idRenderFxVolumeLocal* def, const fxVolumeSpec_t& spec )
+{
+	if( def == NULL || def->parms.hasLiveOverride || r_fxVolumesDebug.GetInteger() != 0 )
+	{
+		return false;
+	}
+	const idMaterial* mat = def->parms.material;
+	if( mat == NULL || !mat->HasAmbient() || mat->GetSpriteSheetSpec() == NULL || !mat->IsFxSpriteLaneA() )
+	{
+		return false;
+	}
+	if( spec.spriteImage == NULL || spec.bottom.type != FX_LAYER_NONE || spec.top.type != FX_LAYER_NONE || spec.edgeFeather > 1e-4f )
+	{
+		return false;
+	}
+	if( spec.spriteSize.x > 1.0f + 1e-4f || spec.spriteSize.y > 1.0f + 1e-4f )
+	{
+		return false;
+	}
+	if( spec.spriteImage->GetOpts().colorFormat == CFM_YCOCG_DXT5 )
+	{
+		return false;
+	}
+	if( spec.blendMode != FX_BLEND_ADD && spec.blendMode != FX_BLEND_ALPHA )
+	{
+		return false;
+	}
+	const fxVolumeSpec_t* matSpec = mat->GetFxVolumeSpec();
+	if( matSpec == NULL || spec.blendMode != matSpec->blendMode
+			|| idMath::Fabs( spec.depthFeather - matSpec->depthFeather ) > 1e-3f )
+	{
+		return false;
+	}
+	return true;
+}
+
 void R_FxVolumesCullView( viewDef_t* viewDef )
 {
 	if( viewDef == NULL )
@@ -345,6 +383,23 @@ void R_FxVolumesCullView( viewDef_t* viewDef )
 			continue;
 		}
 
+		// R2 P2-6: resolve spec and reject invisible / Lane A volumes BEFORE the BoundsInAreas BSP walk
+		fxVolumeSpec_t spec;
+		R_ResolveEffectiveFxVolumeSpec( def->parms, spec );
+		if( spec.opacity <= 1e-4f )
+		{
+			continue;
+		}
+		if( spec.spriteImage == NULL && spec.bottom.type == FX_LAYER_NONE && spec.top.type == FX_LAYER_NONE && r_fxVolumesDebug.GetInteger() == 0 )
+		{
+			continue;
+		}
+		// WP-SFX4 (Lane A): exclude pure-sprite Lane A volumes from viewDef->fxVolumes (0.00 us idle FxVolumePass!)
+		if( R_FxVolumeUsesLaneA( def, spec ) )
+		{
+			continue;
+		}
+
 		// Portal area visibility cull matching world geometry traversal
 		if( viewDef->areaNum >= 0 && world->numPortalAreas > 0 )
 		{
@@ -367,17 +422,6 @@ void R_FxVolumesCullView( viewDef_t* viewDef )
 			{
 				continue;
 			}
-		}
-
-		fxVolumeSpec_t spec;
-		R_ResolveEffectiveFxVolumeSpec( def->parms, spec );
-		if( spec.opacity <= 1e-4f )
-		{
-			continue;
-		}
-		if( spec.spriteImage == NULL && spec.bottom.type == FX_LAYER_NONE && spec.top.type == FX_LAYER_NONE && r_fxVolumesDebug.GetInteger() == 0 )
-		{
-			continue;
 		}
 
 		const idVec3 delta = def->parms.origin - eye;
@@ -435,8 +479,261 @@ void R_FxVolumesCullView( viewDef_t* viewDef )
 		dst.scrubValue = def->parms.shaderParms[idMath::ClampInt( 0, MAX_FX_SHADER_PARMS - 1, dst.spec.scrubParm )];
 		dst.startTimeSec = def->parms.startTimeSec;
 		dst.defHandle = cands[i].defHandle;
+		dst.glowKey = ( def->parms.material != NULL ) ? ( byte )def->parms.material->GetGlowKey() : ( byte )GLOW_KEY_NONE;
 	}
 	viewDef->fxVolumes = out;
+}
+
+// WP-SFX4 (Lane A, F2 P1-11): Emit standard frontend quad drawSurfs for pure-sprite fx_volume defs.
+// Runs right after R_AddInGameGuis() and before R_SortDrawSurfs(), skipping subviews and RDF_IRRADIANCE.
+void R_EmitLaneAFxVolumeDrawSurfs( viewDef_t* viewDef )
+{
+	if( !r_fxVolumes.GetBool() || r_fxVolumesDebug.GetInteger() != 0 || viewDef == NULL || viewDef->renderWorld == NULL
+			|| viewDef->isSubview || viewDef->isXraySubview || viewDef->isRefractMirror
+			|| ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0 )
+	{
+		return;
+	}
+
+	const idRenderWorldLocal* world = viewDef->renderWorld;
+	const int numDefs = world->fxVolumeDefs.Num();
+	if( numDefs <= 0 )
+	{
+		return;
+	}
+
+	const int vpW = Max( 1, viewDef->viewport.x2 - viewDef->viewport.x1 + 1 );
+	const int vpH = Max( 1, viewDef->viewport.y2 - viewDef->viewport.y1 + 1 );
+	const float zNear = Max( idMath::Fabs( viewDef->projectionMatrix[3 * 4 + 2] ), 0.1f );
+	const float timeSec = ( float )viewDef->renderView.time[0] * 0.001f;
+	const idVec3 camRight = -viewDef->renderView.viewaxis[1];
+	const idVec3 camUp = viewDef->renderView.viewaxis[2];
+
+	static const triIndex_t kQuadIndices[6] = { 0, 2, 3, 0, 3, 1 };
+
+	for( int i = 0; i < numDefs; i++ )
+	{
+		const idRenderFxVolumeLocal* def = world->fxVolumeDefs[i];
+		if( def == NULL || def->parms.hidden )
+		{
+			continue;
+		}
+		if( def->parms.hasLiveOverride || def->parms.material == NULL
+				|| !def->parms.material->IsFxSpriteLaneA()
+				|| def->parms.material->GetFxVolumeSpec() == NULL )
+		{
+			continue;
+		}
+		if( idRenderMatrix::CullBoundsToMVP( viewDef->worldCullUnjitteredMVP, def->worldBounds ) )
+		{
+			continue;
+		}
+
+		// Portal area visibility cull matching R_FxVolumesCullView
+		if( viewDef->areaNum >= 0 && world->numPortalAreas > 0 )
+		{
+			int areas[32];
+			const int numAreas = world->BoundsInAreas( def->worldBounds, areas, 32 );
+			if( numAreas == 0 )
+			{
+				continue;
+			}
+			bool visibleInArea = ( numAreas == 32 );
+			for( int a = 0; a < numAreas && !visibleInArea; a++ )
+			{
+				const int areaIdx = areas[a];
+				if( areaIdx >= 0 && areaIdx < world->numPortalAreas && world->portalAreas[areaIdx].viewCount == tr.viewCount )
+				{
+					visibleInArea = true;
+				}
+			}
+			if( !visibleInArea )
+			{
+				continue;
+			}
+		}
+
+		fxVolumeSpec_t spec;
+		R_ResolveEffectiveFxVolumeSpec( def->parms, spec );
+		if( spec.opacity <= 1e-4f || !R_FxVolumeUsesLaneA( def, spec ) )
+		{
+			continue;
+		}
+
+		idVec3 rightVec, upVec;
+		if( spec.billboard )
+		{
+			const idVec3& r = def->parms.radius;
+			const idVec3 cR( ( camRight * def->parms.axis[0] ) * r.x, ( camRight * def->parms.axis[1] ) * r.y, ( camRight * def->parms.axis[2] ) * r.z );
+			const idVec3 cU( ( camUp * def->parms.axis[0] ) * r.x, ( camUp * def->parms.axis[1] ) * r.y, ( camUp * def->parms.axis[2] ) * r.z );
+			const float halfW = Max( cR.Length(), 0.01f ) * spec.spriteSize.x;
+			const float halfH = Max( cU.Length(), 0.01f ) * spec.spriteSize.y;
+			rightVec = camRight * halfW;
+			upVec = camUp * halfH;
+		}
+		else
+		{
+			rightVec = -def->parms.axis[1] * ( def->parms.radius.y * spec.spriteSize.x );
+			upVec = def->parms.axis[2] * ( def->parms.radius.z * spec.spriteSize.y );
+		}
+
+		// Compute animated sprite frame matching fx_volume.ps.hlsl:391-428
+		const int N = Max( 1, spec.frameCount );
+		const float scrubVal = def->parms.shaderParms[idMath::ClampInt( 0, MAX_FX_SHADER_PARMS - 1, spec.scrubParm )];
+		float continuousFrame = 0.0f;
+		if( spec.playMode == FX_PLAY_SHADERVAR )
+		{
+			continuousFrame = idMath::ClampFloat( 0.0f, 0.99999f, scrubVal + spec.phase ) * ( float )N;
+		}
+		else if( spec.playMode == FX_PLAY_ONCE )
+		{
+			const float elapsed = Max( timeSec - def->parms.startTimeSec, 0.0f );
+			continuousFrame = idMath::ClampFloat( 0.0f, ( float )( N - 1 ), elapsed * Max( spec.fps, 0.0f ) + spec.phase );
+		}
+		else if( spec.playMode == FX_PLAY_PINGPONG )
+		{
+			const float period = ( float )Max( N - 1, 1 );
+			const float rawF = Max( timeSec * idMath::Fabs( spec.fps ) + spec.phase, 0.0f );
+			const float cycle = fmodf( rawF, 2.0f * period );
+			continuousFrame = ( cycle <= period ) ? cycle : ( 2.0f * period - cycle );
+		}
+		else // FX_PLAY_LOOP
+		{
+			const float rawF = timeSec * spec.fps + spec.phase;
+			const float modF = fmodf( rawF, ( float )N );
+			continuousFrame = ( modF < 0.0f ) ? ( modF + ( float )N ) : modF;
+		}
+
+		const int intFrame = idMath::ClampInt( 0, N - 1, ( int )floorf( continuousFrame ) );
+		const float frac = idMath::ClampFloat( 0.0f, 1.0f, continuousFrame - ( float )intFrame );
+		const uint32 f0 = ( uint32 )intFrame;
+		const uint32 f1 = ( spec.playMode == FX_PLAY_LOOP ) ? ( uint32 )( ( intFrame + 1 ) % N ) : ( uint32 )Min( intFrame + 1, N - 1 );
+		const uint8 blendFrac = ( spec.crossFade && N > 1 ) ? ( uint8 )idMath::ClampInt( 0, 255, idMath::Ftoi( frac * 255.0f + 0.5f ) ) : 0u;
+
+		byte packedFrame[4];
+		R_PackSpriteSheetFrame( packedFrame, f0, f1, blendFrac );
+		const byte opacityByte = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, spec.opacity ) * 255.0f + 0.5f ) );
+
+		idDrawVert verts[4];
+		for( int v = 0; v < 4; v++ )
+		{
+			verts[v].Clear();
+			verts[v].color[0] = 255;
+			verts[v].color[1] = 255;
+			verts[v].color[2] = 255;
+			verts[v].color[3] = opacityByte;
+			verts[v].color2[0] = packedFrame[0];
+			verts[v].color2[1] = packedFrame[1];
+			verts[v].color2[2] = packedFrame[2];
+			verts[v].color2[3] = packedFrame[3];
+		}
+		verts[0].xyz = def->parms.origin - rightVec + upVec;
+		verts[0].SetTexCoord( 0.0f, 0.0f );
+		verts[1].xyz = def->parms.origin + rightVec + upVec;
+		verts[1].SetTexCoord( 1.0f, 0.0f );
+		verts[2].xyz = def->parms.origin - rightVec - upVec;
+		verts[2].SetTexCoord( 0.0f, 1.0f );
+		verts[3].xyz = def->parms.origin + rightVec - upVec;
+		verts[3].SetTexCoord( 1.0f, 1.0f );
+
+		// Compute bottom-up viewport-local scissorRect from 4 quad corners with near-plane edge clipping
+		idVec4 clipPts[4];
+		float minNdcX = 1.0f, minNdcY = 1.0f, maxNdcX = -1.0f, maxNdcY = -1.0f;
+		bool anyInFront = false;
+		auto accumNdc = [&]( float nx, float ny )
+		{
+			minNdcX = Min( minNdcX, nx );
+			minNdcY = Min( minNdcY, ny );
+			maxNdcX = Max( maxNdcX, nx );
+			maxNdcY = Max( maxNdcY, ny );
+			anyInFront = true;
+		};
+		for( int v = 0; v < 4; v++ )
+		{
+			viewDef->worldCullMVP.TransformPoint( verts[v].xyz, clipPts[v] );
+			if( clipPts[v].w >= zNear )
+			{
+				const float invW = 1.0f / clipPts[v].w;
+				accumNdc( clipPts[v].x * invW, clipPts[v].y * invW );
+			}
+		}
+		static const int kQuadEdges[4][2] = { { 0, 1 }, { 1, 3 }, { 3, 2 }, { 2, 0 } };
+		const float invNear = 1.0f / zNear;
+		for( int e = 0; e < 4; e++ )
+		{
+			const idVec4& a = clipPts[kQuadEdges[e][0]];
+			const idVec4& b = clipPts[kQuadEdges[e][1]];
+			const bool aIn = ( a.w >= zNear );
+			const bool bIn = ( b.w >= zNear );
+			if( aIn != bIn )
+			{
+				const float denom = b.w - a.w;
+				if( idMath::Fabs( denom ) > 1e-6f )
+				{
+					const float t = idMath::ClampFloat( 0.0f, 1.0f, ( zNear - a.w ) / denom );
+					accumNdc( ( a.x + t * ( b.x - a.x ) ) * invNear, ( a.y + t * ( b.y - a.y ) ) * invNear );
+				}
+			}
+		}
+		if( !anyInFront )
+		{
+			continue;
+		}
+		minNdcX = idMath::ClampFloat( -1.0f, 1.0f, minNdcX );
+		minNdcY = idMath::ClampFloat( -1.0f, 1.0f, minNdcY );
+		maxNdcX = idMath::ClampFloat( -1.0f, 1.0f, maxNdcX );
+		maxNdcY = idMath::ClampFloat( -1.0f, 1.0f, maxNdcY );
+
+		idScreenRect scissor;
+		scissor.Clear();
+		scissor.x1 = ( short )idMath::ClampInt( 0, vpW - 1, ( int )floorf( ( minNdcX * 0.5f + 0.5f ) * ( float )vpW ) - 2 );
+		scissor.x2 = ( short )idMath::ClampInt( scissor.x1, vpW - 1, ( int )ceilf( ( maxNdcX * 0.5f + 0.5f ) * ( float )vpW ) + 2 );
+		scissor.y1 = ( short )idMath::ClampInt( 0, vpH - 1, ( int )floorf( ( minNdcY * 0.5f + 0.5f ) * ( float )vpH ) - 2 );
+		scissor.y2 = ( short )idMath::ClampInt( scissor.y1, vpH - 1, ( int )ceilf( ( maxNdcY * 0.5f + 0.5f ) * ( float )vpH ) + 2 );
+		if( !viewDef->scissor.IsEmpty() )
+		{
+			scissor.Intersect( viewDef->scissor );
+		}
+		if( scissor.IsEmpty() )
+		{
+			continue;
+		}
+
+		// Populate srfTriangles_t with valid bounds (F2 P1-11: required by R_SortDrawSurfs depth sort key)
+		srfTriangles_t* tri = ( srfTriangles_t* )R_ClearedFrameAlloc( sizeof( *tri ), FRAME_ALLOC_SURFACE_TRIANGLES );
+		tri->bounds.Clear();
+		for( int v = 0; v < 4; v++ )
+		{
+			tri->bounds.AddPoint( verts[v].xyz );
+		}
+		tri->numVerts = 4;
+		tri->numIndexes = 6;
+		tri->particleQuads = true;
+		tri->ambientCache = vertexCache.AllocVertex( verts, 4, sizeof( idDrawVert ), nullptr );
+		tri->indexCache = vertexCache.AllocIndex( kQuadIndices, 6, sizeof( triIndex_t ), nullptr );
+
+		const idMaterial* mat = def->parms.material;
+		float* regs = ( float* )R_FrameAlloc( mat->GetNumRegisters() * sizeof( float ), FRAME_ALLOC_SHADER_REGISTER );
+		mat->EvaluateRegisters( regs, def->parms.shaderParms, viewDef->renderView.shaderParms, timeSec, NULL );
+
+		drawSurf_t* ds = ( drawSurf_t* )R_FrameAlloc( sizeof( *ds ), FRAME_ALLOC_DRAW_SURFACE );
+		ds->frontEndGeo = tri;
+		ds->numIndexes = 6;
+		ds->ambientCache = tri->ambientCache;
+		ds->indexCache = tri->indexCache;
+		ds->jointCache = 0;
+		ds->space = &viewDef->worldSpace;
+		ds->material = mat;
+		ds->extraGLState = 0;	// WP-SFX4: NEVER GLS_OVERRIDE
+		ds->sort = mat->GetSort();
+		ds->softParticle = ( spec.depthFeather > 0.0f ) ? 1 : 0;
+		ds->particleStripFrames = 0;
+		ds->surfFlags = SURF_FLAG_PARTICLE_QUAD;
+		ds->scissorRect = scissor;
+		ds->shaderRegisters = regs;
+
+		R_LinkDrawSurfToView( ds, viewDef );
+	}
 }
 
 static bool R_ParseFxLayerTypeStr( const char* s, fxLayerType_t& out )
@@ -671,6 +968,11 @@ void R_FxVolumeSet_f( const idCmdArgs& args )
 		else if( !idStr::Icmp( b, "addsub" ) )
 		{
 			edited.liveOverride.blendMode = FX_BLEND_ADDSUB;
+			ok = true;
+		}
+		else if( !idStr::Icmp( b, "alpha" ) )
+		{
+			edited.liveOverride.blendMode = FX_BLEND_ALPHA;
 			ok = true;
 		}
 	}

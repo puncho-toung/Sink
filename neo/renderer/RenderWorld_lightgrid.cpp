@@ -591,6 +591,8 @@ void idRenderWorldLocal::SetupLightGrid()
 {
 	idLib::Printf( "----- SetupLightGrid -----\n" );
 	R_LightSetsFree( this );		// TRACK J ( WP-J29 ): the file read below brings the map's sets, if it has any
+	lightGridHasBakedFile = false;
+	lightGridEmissiveProxiesBaked = false;
 
 	idStrStatic< MAX_OSPATH > baseName = mapName;
 	baseName.StripFileExtension();
@@ -598,6 +600,7 @@ void idRenderWorldLocal::SetupLightGrid()
 	idStr filename;
 	filename.Format( "%s.lightgrid", baseName.c_str() );
 	bool loaded = LoadLightGridFile( filename );
+	lightGridHasBakedFile = loaded;
 	if( loaded )
 	{
 		LoadLightGridImages();
@@ -728,6 +731,13 @@ void idRenderWorldLocal::WriteLightGridsToFile( const char* filename )
 	// Bind the layout to the area order and bounds used by SetupLightGrid.
 	fp->WriteFloatString( "mapcrc 0x%08x\n\n", LightGridMapCRC( numPortalAreas, portalAreas ) );
 
+	// WP-EMISSIVE-LIGHTS (SFX-D13, F1 P0-1): optional convention marker when baked with active emissive proxy lights.
+	const bool bakedWithEmissiveProxies = AreEmissiveProxiesActive();
+	if( bakedWithEmissiveProxies )
+	{
+		fp->WriteFloatString( "emissiveProxyLights 1\n\n" );
+	}
+
 	for( int i = 0; i < numPortalAreas; i++ )
 	{
 		portalArea_t* area = &portalAreas[i];
@@ -738,6 +748,12 @@ void idRenderWorldLocal::WriteLightGridsToFile( const char* filename )
 	r_lightGridWriteOk = fp->FlushChecked();		// TRACK J ( WP-J29, Carbon's review of the fixes 8 ): drained, no write error
 
 	fileSystem->CloseFile( fp );
+
+	if( r_lightGridWriteOk )
+	{
+		lightGridHasBakedFile = true;
+		lightGridEmissiveProxiesBaked = bakedWithEmissiveProxies;
+	}
 
 	// ---- TRACK J ( WP-J29, review 4 ): the binary cache of the file before goes with it ( its time stamp is the only check
 	// the load makes, a second's resolution ) ----
@@ -794,11 +810,13 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 	auto clearLoadedLightGrids = [&]()
 	{
 		R_LightSetsFree( this );
+		lightGridEmissiveProxiesBaked = false;
 		for( int a = 0; a < numPortalAreas; a++ )
 		{
 			portalAreas[a].lightGrid.lightGridPoints.Clear();
 		}
 	};
+	lightGridEmissiveProxiesBaked = false;
 
 	// load it
 	idStrStatic< MAX_OSPATH > fileName = name;
@@ -866,6 +884,12 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 				else if( type == "lightsets" && ( magic == BLGRID_MAGIC_SETS || magic == BLGRID_MAGIC_SETS_MEMBERS ) )		// TRACK J ( WP-J29 )
 				{
 					R_LightSetsReadBinary( file, this, magic == BLGRID_MAGIC_SETS_MEMBERS );
+				}
+				else if( type == "emissiveproxylights" )		// WP-EMISSIVE-LIGHTS (SFX-D13, F1 P0-1)
+				{
+					int val = 0;
+					file->ReadBig( val );
+					lightGridEmissiveProxiesBaked = ( val != 0 );
 				}
 				else
 				{
@@ -987,6 +1011,20 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 						continue;
 					}
 					// ---- END TRACK J ----
+					// ---- WP-EMISSIVE-LIGHTS (SFX-D13, F1 P0-1): optional convention flag for proxy-baked lightgrids ----
+					if( token == "emissiveProxyLights" )
+					{
+						const int val = src->ParseInt();
+						lightGridEmissiveProxiesBaked = ( val != 0 );
+						if( outputFile != NULL && val != 0 )
+						{
+							outputFile->WriteString( "emissiveProxyLights" );
+							outputFile->WriteBig( val );
+							numEntries++;
+						}
+						continue;
+					}
+					// ---- END WP-EMISSIVE-LIGHTS ----
 
 					src->Error( "idRenderWorldLocal::LoadLightGridFile: bad token \"%s\"", token.c_str() );
 				}
@@ -1340,8 +1378,33 @@ idStr R_BakeMoment( const renderView_t& view )
 		const float epDials[2] = { ep.scale, ep.bake };
 		R_BakeMomentFloats( worldCrc, epDials, 2 );
 	}
+	// WP-EMISSIVE-LIGHTS (F1 P1-6): hash active emissive proxy lights into worldCrc only when enabled,
+	// and skip them in lightDefs below so pinned stock retail light moments remain bit-identical.
+	if( world != NULL && world->AreEmissiveProxiesActive() && world->emissiveProxyLights.Num() > 0 )
+	{
+		const int numProxies = world->emissiveProxyLights.Num();
+		CRC32_UpdateChecksum( worldCrc, &numProxies, sizeof( numProxies ) );
+		for( int i = 0; i < numProxies; i++ )
+		{
+			const emissiveProxyLight_t& pl = world->emissiveProxyLights[i];
+			const int pInts[2] = { pl.areaNum, pl.emissivePanelId };
+			CRC32_UpdateChecksum( worldCrc, pInts, sizeof( pInts ) );
+			R_BakeMomentFloats( worldCrc, pl.bulbOrigin.ToFloatPtr(), 3 );
+			R_BakeMomentFloats( worldCrc, pl.normal.ToFloatPtr(), 3 );
+			const float pFloats[3] = { pl.area, pl.diskRadius, pl.range };
+			R_BakeMomentFloats( worldCrc, pFloats, 3 );
+			R_BakeMomentFloats( worldCrc, pl.baseLinearRGB.ToFloatPtr(), 3 );
+			R_BakeMomentName( worldCrc, ( pl.shader != NULL ) ? pl.shader->GetName() : "" );
+		}
+	}
+	int proxiesBelow = 0;
 	for( int i = 0; world != NULL && i < world->lightDefs.Num(); i++ )
 	{
+		if( world->IsLightHandleEmissiveProxy( i ) )
+		{
+			proxiesBelow++;
+			continue;
+		}
 		const idRenderLightLocal* ldef = world->lightDefs[i];
 		if( ldef == NULL )
 		{
@@ -1349,7 +1412,8 @@ idStr R_BakeMoment( const renderView_t& view )
 		}
 		numLights++;
 		const renderLight_t& p = ldef->parms;
-		CRC32_UpdateChecksum( lightCrc, &i, sizeof( i ) );
+		const int retailSlot = i - proxiesBelow;
+		CRC32_UpdateChecksum( lightCrc, &retailSlot, sizeof( retailSlot ) );
 		R_BakeMomentFloats( lightCrc, p.origin.ToFloatPtr(), 3 );
 		R_BakeMomentFloats( lightCrc, p.axis.ToFloatPtr(), 9 );
 		R_BakeMomentFloats( lightCrc, p.lightRadius.ToFloatPtr(), 3 );

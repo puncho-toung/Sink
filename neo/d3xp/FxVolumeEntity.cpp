@@ -140,6 +140,10 @@ void idFxVolume::ParseSpawnArgsToFxVolume()
 		{
 			renderFx.blendOverride = FX_BLEND_ADDSUB;
 		}
+		else if( !idStr::Icmp( blendStr, "alpha" ) )
+		{
+			renderFx.blendOverride = FX_BLEND_ALPHA;
+		}
 		else
 		{
 			gameLocal.Warning( "fx_volume '%s': unknown fx_blend '%s'", GetName(), blendStr );

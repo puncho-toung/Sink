@@ -1562,10 +1562,20 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 		}
 	}
 
-	// WP-E3 ( Wave 2C ) + WP-DL1 ( Wave 3D ): resolve world area number once when map has panels or decal projections
+	// WP-E3 ( Wave 2C ) + WP-DL1 ( Wave 3D ) + WP-EMISSIVE ( P0-2 ): resolve world area number once when map has panels, decal projections, or active emissive proxies in bakeLightGrids capture
+	bool isLightGridCaptureView = false;
+	for( const viewDef_t* v = viewDef; v != NULL; v = v->superView )
+	{
+		if( R_LightGridCaptureView( v ) )
+		{
+			isLightGridCaptureView = true;
+			break;
+		}
+	}
 	const bool worldHasPanels = ( entityDef->world != NULL && entityDef->world->HasEmissivePanels() );
 	const bool worldHasDecalProjs = ( entityDef->world != NULL && entityDef->world->HasDecalProjs() );
-	const int worldAreaNum = ( ( worldHasPanels || worldHasDecalProjs ) && baseGeometry->IsStaticWorldModel() )
+	const bool worldHasEmissiveProxies = ( isLightGridCaptureView && entityDef->world != NULL && entityDef->world->AreEmissiveProxiesActive() );
+	const int worldAreaNum = ( ( worldHasPanels || worldHasDecalProjs || worldHasEmissiveProxies ) && baseGeometry->IsStaticWorldModel() )
 		? entityDef->world->AreaNumForWorldModel( baseGeometry )
 		: -1;
 	const lightListView_t* llv = viewDef->lightListView;
@@ -1831,11 +1841,16 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			baseDrawSurf->space = vEntity;
 			baseDrawSurf->scissorRect = vEntity->scissorRect;
 			baseDrawSurf->extraGLState = 0;
-			// ---- TRACK T ( WP-T1 ) ----
+			// ---- TRACK T ( WP-T1 ) + WP-SFX1 (SFX-D6) ----
 			baseDrawSurf->softParticle = tri->particleQuads ? 1 : 0;
+			baseDrawSurf->particleStripFrames = tri->particleStripFrames;
 			baseDrawSurf->gxBufferHandle = clothGxHandle;
 			baseDrawSurf->decalProjId = surfDecalProjId;
 			byte baseSurfFlags = ( ( surfDecalProjId != 0 ) ? SURF_FLAG_DECAL_PROJ : 0 ) | ( tri->particleQuads ? SURF_FLAG_PARTICLE_QUAD : 0 );
+			if( worldHasEmissiveProxies && worldAreaNum >= 0 && entityDef->world->IsAreaSurfaceCoveredByEmissiveProxy( worldAreaNum, surfaceNum ) )
+			{
+				baseSurfFlags |= SURF_FLAG_SKIP_EMISSIVE_BAKE;
+			}
 			// OA-06 + 1A-P2-3: tighten splat promotion to per-surface world AABB intersection (guarding cleared tri->bounds)
 			if( vEntity->hasWorldSplats && shader->Coverage() != MC_TRANSLUCENT && shader->Deform() == DFRM_NONE && !tri->particleQuads && !tri->bounds.IsCleared() && viewDef->renderWorld != NULL )
 			{

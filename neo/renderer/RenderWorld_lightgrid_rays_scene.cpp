@@ -144,7 +144,7 @@ static int R_RayBakeCube( idImage* image );
 static constexpr uint32 RB_STAGE_LINEAR_COLOR = ( 1u << 14 );	// WP-EMISSIVE (SFX-D2): matches raybake.inc.hlsl
 
 static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, const renderEntity_t& parms, const renderView_t& view, bool allowSky,
-								  idList<rbStage_t, TAG_RENDER>& stages, rbStats_t& stats )
+								  bool skipEmissiveForProxy, idList<rbStage_t, TAG_RENDER>& stages, rbStats_t& stats )
 {
 	for( int st = 0; st < shader->GetNumStages(); st++ )
 	{
@@ -264,6 +264,12 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, c
 		{
 			const bool isGui = ( shader->HasGui() || parms.gui[0] != NULL || parms.gui[1] != NULL || parms.gui[2] != NULL );
 			const bool isEmissiveStage = ( stage->isEmissive != 0 && shader->IsEmissive() && !isGui );
+			// WP-EMISSIVE-LIGHTS (SFX-D13, F1 P0-1): inverted bake rule — skip 0th-bounce direct panel emission
+			// for surfaces covered by an active Tier-1 proxy light (the proxy light itself provides direct + bounce).
+			if( isEmissiveStage && skipEmissiveForProxy )
+			{
+				continue;
+			}
 			float totalScale = 1.0f;
 			if( isEmissiveStage )
 			{
@@ -760,6 +766,10 @@ In the order of the render world's lists, so a bake does not depend on anything 
 */
 static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view, rbCategory_t* cats, rbGather_t& g, rbStats_t& stats, const rayBakeLightFilter_t* filter, bool preloadAllLightImages )
 {
+	// WP-EMISSIVE-LIGHTS (SFX-D13, F1 P0-1): sync Tier-1 proxy lights before gathering so console toggles
+	// (e.g. "r_emissiveLights 2; bakeLightGrids") take effect immediately without waiting for a render view.
+	world->UpdateEmissiveProxyLights( NULL, &view );
+	const bool proxiesActive = world->AreEmissiveProxiesActive();
 	const int numAreas = world->NumAreas();
 
 	// the lights: everything a light-grid capture lights with ( fog and blend lights are drawn after, bite 8 ). Each
@@ -979,6 +989,22 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 				// GL_Color clamps a blend light's colour to 0..1 ( BlendLight; part D, Neon D10 )
 				rec.color.Set( idMath::ClampFloat( 0.0f, 1.0f, regs[reg[0]] ), idMath::ClampFloat( 0.0f, 1.0f, regs[reg[1]] ), idMath::ClampFloat( 0.0f, 1.0f, regs[reg[2]] ), idMath::ClampFloat( 0.0f, 1.0f, regs[reg[3]] ) );
 			}
+			else if( R_IsEmissiveProxyLight( light ) )
+			{
+				// WP-EMISSIVE-LIGHTS (SFX-D13, F1 P0-1): evaluate exact baked proxy radiance including
+				// panelBake * regs[GetEmissiveBakeReg()] * r_bakeEmissiveScale (immune to r_lightScale drift).
+				const emissiveProxyLight_t* proxy = world->FindEmissiveProxyByLightHandle( l );
+				if( proxy == NULL || !proxiesActive )
+				{
+					continue;
+				}
+				const idVec3 bakeL = world->EvaluateEmissiveProxyRadiance( *proxy, &view, true, reference );
+				if( bakeL.x <= 0.0f && bakeL.y <= 0.0f && bakeL.z <= 0.0f )
+				{
+					continue;
+				}
+				rec.color.Set( bakeL.x, bakeL.y, bakeL.z, base.color.w );
+			}
 			else
 			{
 				rec.color.Set( LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[0]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[1]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[2]], base.color.w );
@@ -1105,7 +1131,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 
 		const bool mirrored = parms.axis.Determinant() < 0.0f;
 		const bool worldModel = parms.hModel->IsStaticWorldModel();		// review stage 2: an area model ( the BSP's surfaces )
-		const int worldAreaNum = ( worldModel && world->HasEmissivePanels() ) ? world->AreaNumForWorldModel( parms.hModel ) : -1;
+		const int worldAreaNum = ( worldModel && ( world->HasEmissivePanels() || proxiesActive ) ) ? world->AreaNumForWorldModel( parms.hModel ) : -1;
 		if( mirrored )
 		{
 			stats.mirroredEntities++;
@@ -1477,7 +1503,8 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			{
 				// part F: sky stages only on a surface the shade colours itself ( an additive or filter surface's stages are summed
 				// or multiplied in the trace by RB_AdditiveColor and RB_FilterSlope, which read 2D stages only )
-				R_RayBakeUnlitStages( shader, regs.Ptr(), parms, view, vis == RB_VIS_OPAQUE || vis == RB_VIS_ALPHA, g.stages, stats );
+				const bool skipEmissiveForProxy = proxiesActive && worldAreaNum >= 0 && world->IsAreaSurfaceCoveredByEmissiveProxy( worldAreaNum, s );
+				R_RayBakeUnlitStages( shader, regs.Ptr(), parms, view, vis == RB_VIS_OPAQUE || vis == RB_VIS_ALPHA, skipEmissiveForProxy, g.stages, stats );
 			}
 			rs.numStage = g.stages.Num() - rs.firstStage;
 			g.surfaces.Append( rs );
@@ -2206,7 +2233,26 @@ bool R_RayBakeSetLightFilter( idRenderWorldLocal* world, const renderView_t& vie
 			}
 			recordLight_t rec = base;
 			int stageFlags = flags;
-			rec.color.Set( LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[0]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[1]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[2]], base.color.w );
+			if( R_IsEmissiveProxyLight( light ) )
+			{
+				// WP-EMISSIVE-LIGHTS (SFX-D13, F1 P0-1, F1 P1-12): WP-J29 light-set pass keeps proxy lights
+				// with exact panelBake * regs[GetEmissiveBakeReg()] * r_bakeEmissiveScale scaling.
+				const emissiveProxyLight_t* proxy = world->FindEmissiveProxyByLightHandle( l );
+				if( proxy == NULL || !world->AreEmissiveProxiesActive() )
+				{
+					continue;
+				}
+				const idVec3 bakeL = world->EvaluateEmissiveProxyRadiance( *proxy, &view, true, filter->reference );
+				if( bakeL.x <= 0.0f && bakeL.y <= 0.0f && bakeL.z <= 0.0f )
+				{
+					continue;
+				}
+				rec.color.Set( bakeL.x, bakeL.y, bakeL.z, base.color.w );
+			}
+			else
+			{
+				rec.color.Set( LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[0]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[1]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[2]], base.color.w );
+			}
 			if( stage->texture.hasMatrix && !emitter )
 			{
 				float matrix[16];

@@ -1795,6 +1795,96 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	}
 	// ---- END WP-DEC1 ----
 
+	// ---- WP-SFX4 (Lane A): Synthesize canonical SL_AMBIENT stage for pure-sprite fxVolumeSpec materials ----
+	// Runs BEFORE WP-EMISSIVE colorUsesEntityParms DAG walk and BEFORE R_GlowStageMark.
+	if( fxVolumeSpec != NULL && numStages == 0 && fxVolumeSpec->spriteImage != NULL
+			&& fxVolumeSpec->bottom.type == FX_LAYER_NONE && fxVolumeSpec->top.type == FX_LAYER_NONE
+			&& ( fxVolumeSpec->blendMode == FX_BLEND_ADD || fxVolumeSpec->blendMode == FX_BLEND_ALPHA ) )
+	{
+		shaderStage_t& st = pd->parseStages[0];
+		ClearStage( &st );
+		st.lighting = SL_AMBIENT;
+		st.vertexColor = SVC_MODULATE;
+		st.texture.texgen = TG_EXPLICIT;
+		st.texture.dynamic = DI_STATIC;
+		st.texture.image = fxVolumeSpec->spriteImage;
+		const bool isAdd = ( fxVolumeSpec->blendMode == FX_BLEND_ADD );
+		st.drawStateBits = GLS_DEPTHMASK | ( isAdd
+				? ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE )
+				: ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA ) );
+		st.color.registers[0] = EXP_REG_PARM0;
+		st.color.registers[1] = EXP_REG_PARM1;
+		st.color.registers[2] = EXP_REG_PARM2;
+		st.color.registers[3] = EXP_REG_PARM3;
+		pd->registersAreConstant = false;
+
+		numStages = 1;
+		numAmbientStages = 1;
+		cullType = CT_TWO_SIDED;
+		coverage = MC_TRANSLUCENT;
+		sort = SS_MEDIUM;
+		softParticleDistance = fxVolumeSpec->depthFeather;
+		isFxSpriteLaneA = true;
+
+		// F2 P0-7: enable bloom gate for Lane A additive fxSprite unless explicitly opted out via noGlow
+		if( isAdd && glowKey == GLOW_KEY_NONE )
+		{
+			glowKey = GLOW_KEY_GLOW;
+		}
+
+		if( spriteSheetSpec == NULL )
+		{
+			spriteSheetSpec = ( spriteSheetSpec_t* )Mem_Alloc( sizeof( spriteSheetSpec_t ), TAG_MATERIAL );
+		}
+		spriteSheetSpec->cols = ( uint16 )idMath::ClampInt( 1, 64, fxVolumeSpec->cols );
+		spriteSheetSpec->rows = ( uint16 )idMath::ClampInt( 1, 64, fxVolumeSpec->rows );
+		spriteSheetSpec->frameCount = ( uint16 )idMath::ClampInt( 1, ( int )spriteSheetSpec->cols * ( int )spriteSheetSpec->rows, fxVolumeSpec->frameCount );
+		switch( fxVolumeSpec->playMode )
+		{
+			case FX_PLAY_ONCE:		spriteSheetSpec->playMode = SPRITE_PLAY_ONCE;		break;
+			case FX_PLAY_PINGPONG:	spriteSheetSpec->playMode = SPRITE_PLAY_PINGPONG;	break;
+			case FX_PLAY_SHADERVAR:	spriteSheetSpec->playMode = SPRITE_PLAY_SCRUB;		break;
+			case FX_PLAY_LOOP:
+			default:				spriteSheetSpec->playMode = SPRITE_PLAY_LOOP;		break;
+		}
+		spriteSheetSpec->crossFade = fxVolumeSpec->crossFade ? 1 : 0;
+		spriteSheetSpec->fps = fxVolumeSpec->fps;
+		spriteSheetSpec->phase = fxVolumeSpec->phase;
+		spriteSheetSpec->scrubParm = ( uint8 )idMath::ClampInt( 0, MAX_ENTITY_SHADER_PARMS - 1, fxVolumeSpec->scrubParm );
+	}
+	// ---- END WP-SFX4 (Lane A) ----
+
+#if !defined( DMAP )
+	// ---- WP-SFX1 (P1-7 / R2 P1-4): ensure spriteSheet stage textures use TR_CLAMP (preserving filter & usage, keeping retail TD_DEFAULT) ----
+	if( spriteSheetSpec != NULL )
+	{
+		for( i = 0; i < numStages; i++ )
+		{
+			shaderStage_t& ss = pd->parseStages[i];
+			idImage* img = ss.texture.image;
+			if( ss.lighting != SL_AMBIENT || img == NULL || ss.texture.cinematic != NULL
+					|| ss.texture.dynamic != DI_STATIC || ss.texture.texgen != TG_EXPLICIT )
+			{
+				continue;
+			}
+			const char* imgName = img->GetName();
+			if( imgName == NULL || imgName[0] == '\0' || imgName[0] == '_' || img->GetCubeFiles() != CF_2D )
+			{
+				continue;
+			}
+			if( img->GetRepeat() != TR_CLAMP )
+			{
+				idImage* clamped = globalImages->ImageFromFile( imgName, img->GetFilter(), TR_CLAMP, img->GetUsage(), CF_2D );
+				if( clamped != NULL )
+				{
+					ss.texture.image = clamped;
+				}
+			}
+		}
+	}
+	// ---- END WP-SFX1 ----
+#endif
+
 	// ---- WP-EMISSIVE (SFX-D2): classify whether each stage's RGB color expression depends on entity _color (EXP_REG_PARM0..2) ----
 	// Computed AFTER implicit emissive EXP_REG_PARM0..2 assignment and BEFORE R_GlowStageMark.
 	{

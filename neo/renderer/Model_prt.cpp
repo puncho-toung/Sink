@@ -153,6 +153,9 @@ idRenderModel* idRenderModelPrt::InstantiateDynamicModel( const struct renderEnt
 		steppingRandom2.SetSeed( ( ( ( stageCycle - 1 ) << 10 ) & idRandom::MAX_RAND ) ^ ( int )( renderEntity->shaderParms[SHADERPARM_DIVERSITY] * idRandom::MAX_RAND ) );
 
 		int	count = stage->totalParticles * stage->NumQuadsPerParticle();
+		// WP-SFX1 Stage 1A (F2 P1-7): srfTriangles_t has no capacity member; unconditionally allocate 2x quads when
+		// animationFrames > 1 so toggling r_gpuSpriteSheets 1 <-> 0 live on a cached model can never overflow.
+		const int allocCount = ( stage->animationFrames > 1 && stage->UsesGpuSpriteSheet() ) ? ( count * 2 ) : count;
 
 		int surfaceNum;
 		modelSurface_t* surf;
@@ -168,12 +171,15 @@ idRenderModel* idRenderModelPrt::InstantiateDynamicModel( const struct renderEnt
 			surf->id = stageNum;
 			surf->shader = stage->material;
 			surf->geometry = R_AllocStaticTriSurf();
-			R_AllocStaticTriSurfVerts( surf->geometry, 4 * count );
-			R_AllocStaticTriSurfIndexes( surf->geometry, 6 * count );
+			R_AllocStaticTriSurfVerts( surf->geometry, 4 * allocCount );
+			R_AllocStaticTriSurfIndexes( surf->geometry, 6 * allocCount );
 		}
-		// ---- TRACK T ( WP-T1 ) ----
+		// ---- TRACK T ( WP-T1 ) + WP-SFX1 ----
 		surf->geometry->particleQuads = true;
-		// ---- END TRACK T ----
+		surf->geometry->particleStripFrames = ( stage->UsesGpuSpriteSheet() && stage->animationFrames > 1 )
+											  ? ( byte )Min( stage->animationFrames, 255 )
+											  : 0;
+		// ---- END TRACK T / WP-SFX1 ----
 
 		int numVerts = 0;
 		idDrawVert* verts = surf->geometry->verts;

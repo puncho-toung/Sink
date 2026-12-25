@@ -2089,7 +2089,9 @@ static const char* const bakeSettingsCVars2[] =
 	"r_bakeClearEmptyFaceDepth", "r_useNodeCommonChildren", "r_areaTangents", "r_exposure", "r_softParticles",
 	"r_useSSAO", "r_gtaoQuality", "r_forceSoundOpAmplitude",
 	// ---- WP-J34 ( Wave 1B ): whether a map loads its lights as emitters ( maps/<map>_relight.map ) so which lights a bake sees at all ( d3xp/gamesys/SysCvar.cpp ) ----
-	"g_relight"
+	"g_relight",
+	// ---- WP-EMISSIVE-LIGHTS ( SFX-D13, F1 P0-1 ): Tier-1 emissive proxy light clustering settings (appended to bakeSettingsCVars2 only) ----
+	"r_emissiveLights", "r_emissiveLightMinArea", "r_emissiveLightMaxClusterSpan", "r_emissiveLightCone", "r_emissiveLightMaxDist"
 };
 // ---- END TRACK J ----
 

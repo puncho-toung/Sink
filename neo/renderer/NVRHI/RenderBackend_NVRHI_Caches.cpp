@@ -939,6 +939,7 @@ void idRenderBackend::WarmUpPipelines()
 	nvrhi::TextureHandle dummySceneGlow = makeDummyTex( glowFmt, activeSamples, nvrhi::ResourceStates::RenderTarget, "_warmDummySceneGlow" );
 	nvrhi::TextureHandle dummySceneDepth = makeDummyTex( depthFmt, activeSamples, nvrhi::ResourceStates::DepthWrite, "_warmDummySceneDepth" );
 	nvrhi::TextureHandle dummy1xColor = ( activeSamples == 1u ) ? dummySceneColor : makeDummyTex( hdrColorFmt, 1u, nvrhi::ResourceStates::RenderTarget, "_warmDummy1xColor" );
+	nvrhi::TextureHandle dummy1xGlow = ( activeSamples == 1u ) ? dummySceneGlow : makeDummyTex( glowFmt, 1u, nvrhi::ResourceStates::RenderTarget, "_warmDummy1xGlow" );
 	nvrhi::TextureHandle dummySkyMask = ( activeSamples > 1u ) ? makeDummyTex( nvrhi::Format::R8_UNORM, 1u, nvrhi::ResourceStates::RenderTarget, "_warmDummySkyMask" ) : nullptr;
 
 	nvrhi::FramebufferHandle dummySceneColorFB = dummySceneColor ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummySceneColor ) ) : nullptr;
@@ -946,9 +947,10 @@ void idRenderBackend::WarmUpPipelines()
 	nvrhi::FramebufferHandle dummySceneColorDepthFB = ( dummySceneColor && dummySceneDepth ) ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummySceneColor ).setDepthAttachment( dummySceneDepth ) ) : nullptr;
 	nvrhi::FramebufferHandle dummySceneColorGlowDepthFB = ( dummySceneColor && dummySceneGlow && dummySceneDepth ) ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummySceneColor ).addColorAttachment( dummySceneGlow ).setDepthAttachment( dummySceneDepth ) ) : nullptr;
 	nvrhi::FramebufferHandle dummy1xColorFB = ( activeSamples == 1u ) ? dummySceneColorFB : ( dummy1xColor ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummy1xColor ) ) : nullptr );
+	nvrhi::FramebufferHandle dummy1xColorGlowFB = ( activeSamples == 1u ) ? dummySceneColorGlowFB : ( ( dummy1xColor && dummy1xGlow ) ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummy1xColor ).addColorAttachment( dummy1xGlow ) ) : nullptr );
 	nvrhi::FramebufferHandle dummySkyMaskFB = dummySkyMask ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummySkyMask ) ) : nullptr;
 
-	// 3. VolumetricFogPass + FroxelMediaLayers + LightFroxelPass
+	// 3. VolumetricFogPass + FroxelMediaLayers
 	if( fogActiveCfg )
 	{
 		if( volumetricFogPass == nullptr )
@@ -958,6 +960,16 @@ void idRenderBackend::WarmUpPipelines()
 		if( volumetricFogPass != nullptr )
 		{
 			volumetricFogPass->WarmUpPipelines( dummySceneColorFB, hdrColorFmt, activeSamples, dummySkyMaskFB, nvrhi::Format::R8_UNORM );
+		}
+	}
+
+	// 3b. LightFroxelPass (R2 P2-2: independent of r_volumetricFog)
+	extern idCVar r_lightFroxels;
+	if( r_lightFroxels.GetBool() )
+	{
+		if( lightFroxelPass == nullptr )
+		{
+			lightFroxelPass = new LightFroxelPass( dev );
 		}
 		if( lightFroxelPass != nullptr )
 		{
@@ -1026,9 +1038,9 @@ void idRenderBackend::WarmUpPipelines()
 		{
 			fxVolumePass = new FxVolumePass( dev, &commonPasses );
 		}
-		if( fxVolumePass != nullptr && dummy1xColorFB )
+		if( fxVolumePass != nullptr && ( dummy1xColorFB || dummy1xColorGlowFB ) )
 		{
-			fxVolumePass->WarmUpPipelines( dummy1xColorFB, hdrColorFmt, 1u );
+			fxVolumePass->WarmUpPipelines( dummy1xColorFB, dummy1xColorGlowFB, hdrColorFmt, glowFmt, 1u );
 		}
 	}
 }

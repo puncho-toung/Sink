@@ -227,7 +227,7 @@ private:
 	void				CopyRender( const void* data );
 
 	void				BindVariableStageImage( const textureStage_t* texture, const float* shaderRegisters, nvrhi::ICommandList* commandList );
-	void				PrepareStageTexturing( const shaderStage_t* pStage, const drawSurf_t* surf, int fogKind = -1 );	// V5e: fogKind, the stage's blend kind for a fog twin ( rpTexGen0Enabled.y )
+	void				PrepareStageTexturing( const shaderStage_t* pStage, const drawSurf_t* surf, int fogKind = -1, uint32 extraStageFlags = 0u, bool softActive = false, int softBlendRule = 0, int softDebugMode = 0 );	// V5e + WP-SFX1/WP-SFX2: centralized Set 4 upload
 	void				FinishStageTexturing( const shaderStage_t* pStage, const drawSurf_t* surf );
 
 	void				ResetViewportAndScissorToDefaultCamera( const viewDef_t* _viewDef );
@@ -937,7 +937,7 @@ private:
 	bool							softParticleDepthValid;
 	bool							alphaTestExtParmsDirty;		// Track T + WP-E1: a stage set rpAlphaTest's .yzw lanes this DrawShaderPasses; reset per stage and at exit
 	void							WriteSoftParticleViewParms();
-	void							SetSoftParticleStageParms( const idMaterial* shader, int blendRule, int debugMode );
+	void							SetSoftParticleStageParms( const idMaterial* shader, int blendRule, int debugMode, float uniformSpriteFrame = 0.0f );
 	bool							ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, int numDrawSurfs ) const;
 	// ---- END TRACK T ----
 	// ---- MS ( S-b1 EXT ) ----

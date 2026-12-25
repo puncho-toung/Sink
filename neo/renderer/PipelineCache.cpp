@@ -778,6 +778,7 @@ void PipelineCache::WarmUp()
 		if( mainGlowFb != NULL )
 		{
 			const uint64 kGlowAdd = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
+			const uint64 kGlowAddEq = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL;
 			const uint64 kGlowSrcAlphaAdd = GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
 			const uint64 kGlowAlpha = GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
 			const int glowBuiltins[] =
@@ -794,6 +795,8 @@ void PipelineCache::WarmUp()
 			{
 				seedBootstrap( mainGlowFb, b, kGlowAdd );
 				seedBootstrap( mainGlowFb, b, kGlowAdd | GLS_CULL_TWOSIDED );
+				seedBootstrap( mainGlowFb, b, kGlowAddEq );
+				seedBootstrap( mainGlowFb, b, kGlowAddEq | GLS_CULL_TWOSIDED );
 				seedBootstrap( mainGlowFb, b, kGlowSrcAlphaAdd );
 				seedBootstrap( mainGlowFb, b, kGlowAlpha );
 				seedBootstrap( mainGlowFb, b, kOpaqueEq );
@@ -801,11 +804,14 @@ void PipelineCache::WarmUp()
 			if( mainGlowFb != globalFramebuffers.hdrGlowFBO && globalFramebuffers.hdrGlowFBO != NULL )
 			{
 				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_GLOW, kGlowAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_GLOW, kGlowAddEq );
 				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_GLOW, kGlowSrcAlphaAdd );
 				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_GLOW, kGlowAlpha );
 				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW, kGlowAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW, kGlowAddEq );
 				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW, kGlowSrcAlphaAdd );
 				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW, kGlowAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW, kGlowAddEq );
 				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW, kGlowSrcAlphaAdd );
 			}
 		}

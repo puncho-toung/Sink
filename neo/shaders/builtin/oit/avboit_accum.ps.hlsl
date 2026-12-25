@@ -22,6 +22,7 @@ struct PS_IN
 	float3 texcoord0	: TEXCOORD0_centroid;
 	float4 color		: COLOR0;
 	float  viewZ		: TEXCOORD1;
+	nointerpolation uint framePack : TEXCOORD2;
 };
 
 struct PS_OUT
@@ -83,24 +84,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	#endif
 #endif
 
-	const float4 texel = t_BaseColor.SampleGrad( s_Material, uv, uvDdx, uvDdy );
-	const float rawAlpha = texel.a * fragment.color.a;
+	float rawAlpha;
+	float4 color = AvboitSampleStageTexture( t_BaseColor, s_Material, uv, uvDdx, uvDdy, fragment.framePack, draw, fragment.color, rawAlpha );
 	clip( rawAlpha - draw.alphaTestParms.x );
-	const uint sFlags = uint( draw.miscParms.z + 0.5 );
-	float4 color;
-	if( ( sFlags & 16u ) != 0u )
-	{
-		const float3 baseLinear = ( ( sFlags & 8u ) != 0u ) ? texel.rgb : sRGBToLinearRGB( texel.rgb );
-		color = float4( baseLinear * fragment.color.rgb, saturate( rawAlpha ) );
-	}
-	else if( ( sFlags & 8u ) != 0u )
-	{
-		color = float4( saturate( texel.rgb * fragment.color.rgb ), saturate( rawAlpha ) );
-	}
-	else
-	{
-		color = sRGBAToLinearRGBA( texel * fragment.color );
-	}
+	// WP-SFX3: HDR emissiveScale (1.0 default for non-emissive stages)
+	color.rgb *= draw.alphaTestParms.y;
 
 	if( draw.softStageParms.y > 0.0 )
 	{

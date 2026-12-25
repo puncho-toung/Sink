@@ -633,7 +633,8 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 		// 8 and above selects the emitter path; 16 more allows the early-out
 		const int showEmitters = idMath::ClampInt( 0, 4, r_showEmitters.GetInteger() );
 		const float emMode = ( float )( 8 + showEmitters + ( r_emitterEarlyOut.GetBool() ? 16 : 0 ) );
-		const float emIds = ( float )( em.shape + 8 * em.falloff + 64 * em.pattern );
+		const int packedShape = ( em.shape == EM_SPOT && R_IsEmissiveProxyLight( light ) ) ? EM_SPOT_PANEL : em.shape;
+		const float emIds = ( float )( packedShape + 8 * em.falloff + 64 * em.pattern );
 
 		vEmitter->parms[0].Set( emMode, emIds, cotH, cotV );
 		vEmitter->parms[1].Set( k, inner, em.squareness, em.penumbra );
@@ -995,6 +996,12 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 			// cascades ) down to 256 texels, every other light to 128
 			if( lod >= 0 )
 			{
+				// WP-EMISSIVE-LIGHTS (F1 P1-3): cap Tier-1 emissive proxy shadow resolution to 256^2 (LOD >= 2)
+				// before picked/softness so halvings == 0 and PCF edge stays crisp independent of r_dynamicShadowMaxSize.
+				if( R_IsEmissiveProxyLight( light ) )
+				{
+					lod = Max( lod, 2 );
+				}
 				const int picked = lod;
 				const float softness = R_LightShadowSoftness( light, vLight->lampRadius, picked );
 				const int smallest = light->parms.parallel ? 256 : shadowMapResolutions[ MAX_SHADOWMAP_RESOLUTIONS - 1 ];
@@ -2071,7 +2078,7 @@ bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view,
 	{
 		lightShader->EvaluateRegisters( regs, light->parms.shaderParms, view.shaderParms, view.time[0] * 0.001f, light->parms.referenceSound );
 	}
-	if( !lightShader->IsFogLight() && !lightShader->IsBlendLight() )
+	if( !R_IsEmissiveProxyLight( light ) && !lightShader->IsFogLight() && !lightShader->IsBlendLight() )
 	{
 		int lightStageNum;
 		for( lightStageNum = 0; lightStageNum < lightShader->GetNumStages(); lightStageNum++ )
@@ -2143,7 +2150,8 @@ bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view,
 		const float patternScale = ( em.pattern == EMP_OPTICAL ) ? em.patternScale : ( em.patternScale * radiusX * ( 1.0f / 256.0f ) );
 		const int showEmitters = idMath::ClampInt( 0, 4, r_showEmitters.GetInteger() );
 		const float emMode = ( float )( 8 + showEmitters + ( r_emitterEarlyOut.GetBool() ? 16 : 0 ) );
-		const float emIds = ( float )( em.shape + 8 * em.falloff + 64 * em.pattern );
+		const int packedShape = ( em.shape == EM_SPOT && R_IsEmissiveProxyLight( light ) ) ? EM_SPOT_PANEL : em.shape;
+		const float emIds = ( float )( packedShape + 8 * em.falloff + 64 * em.pattern );
 		emitter->parms[0].Set( emMode, emIds, cotH, cotV );
 		emitter->parms[1].Set( k, inner, em.squareness, em.penumbra );
 		emitter->parms[2].Set( em.patternStrength, patternScale, em.patternPhase, em.energyClamp ? 1.0f : 0.0f );

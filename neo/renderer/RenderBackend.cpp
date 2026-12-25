@@ -2186,27 +2186,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			volumetricFogPass->ClearSkyMask();
 		}
 
-		// ---- WP-R8 ( Wave 4D ): render particleQuads AVBOIT after pre-translucent reflections capture, before refract/translucent passes ----
-		if( hasAvboitParticles && processed < numDrawSurfs )
-		{
-			avboitRanThisView = avboitPass->Render( commandList, _viewDef, drawSurfs + processed, numDrawSurfs - processed, stereoEye, guiScreenOffset );
-			if( avboitRanThisView )
-			{
-				// Force subsequent refract glass / translucent PPR to re-capture post-AVBOIT smoke into _currentRender,
-				// while opaque _pprPrevColor / _ssrColor stay particle-free.
-				pprCapturedSceneColor = NULL;
-				if( r_particleOIT.GetInteger() >= 2 && avboitPass->HasAlphaThisView() && _viewDef->viewport.x1 == 0 && _viewDef->viewport.y1 == 0 )
-				{
-					avboitDistortionValid = true;
-					avboitDistortionParms = avboitPass->GetHeatHazeParms( _viewDef );
-				}
-			}
-		}
-		// ---- END WP-R8 ----
-
-		// Scan active refract surfaces upfront to compute tight slice bound (lastActiveRefractIdx) and scissor union.
-		// Everything after lastActiveRefractIdx (foreground SS_MEDIUM translucents in front of the nearest window,
-		// plus SS_CLOSE..SS_NEAREST) stays in [processed, numDrawSurfs) and composites cleanly on top of glass.
+		// WP-SFX3 (P0-6): Scan active refract surfaces BEFORE AVBOIT so Pass 4b can partition additive particles
+		// cleanly into background (<= localLastRefractIdx, refracted/frosted through glass) vs foreground (> localLastRefractIdx).
 		idScreenRect refractUnionRect;
 		refractUnionRect.Clear();
 		int numActiveRefract = 0;
@@ -2253,6 +2234,25 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 				}
 			}
 		}
+
+		// ---- WP-R8 ( Wave 4D ) + WP-SFX3: render particleQuads AVBOIT after pre-translucent reflections capture, before refract/translucent passes ----
+		if( hasAvboitParticles && processed < numDrawSurfs )
+		{
+			const int localLastRefractIdx = ( numActiveRefract > 0 ) ? ( lastActiveRefractIdx - processed ) : INT_MAX;
+			avboitRanThisView = avboitPass->Render( commandList, _viewDef, drawSurfs + processed, numDrawSurfs - processed, stereoEye, guiScreenOffset, localLastRefractIdx );
+			if( avboitRanThisView )
+			{
+				// Force subsequent refract glass / translucent PPR to re-capture post-AVBOIT smoke into _currentRender,
+				// while opaque _pprPrevColor / _ssrColor stay particle-free.
+				pprCapturedSceneColor = NULL;
+				if( r_particleOIT.GetInteger() >= 2 && avboitPass->HasAlphaThisView() && _viewDef->viewport.x1 == 0 && _viewDef->viewport.y1 == 0 )
+				{
+					avboitDistortionValid = true;
+					avboitDistortionParms = avboitPass->GetHeatHazeParms( _viewDef );
+				}
+			}
+		}
+		// ---- END WP-R8 / WP-SFX3 ----
 
 		//puncho - reconcile: account for the renderer upgrade pass.
 		if( concurrencyStats )
@@ -2457,6 +2457,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			}
 			OPTICK_GPU_EVENT( "Render_GenericShaderPasses_RefractRemainder" );
 			DrawShaderPasses( drawSurfs + preRefractStart, preRefractEnd - preRefractStart, guiScreenOffset, stereoEye, DSP_REFRACT_REMAINDER );
+		}
+
+		// WP-SFX3 (SFX-D9 / F2 P0-8): draw foreground-of-glass additive particles after DrawRefractPass / DSP_REFRACT_REMAINDER
+		// (0.00 us idle fast path when m_AdditiveDrawsFg is empty, e.g., numActiveRefract == 0).
+		if( avboitRanThisView && avboitPass != nullptr )
+		{
+			avboitPass->RenderAdditiveForeground( commandList, _viewDef );
 		}
 	}
 

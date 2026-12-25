@@ -53,11 +53,11 @@ public:
 	void	ReleaseImages();
 	void	ResetForLevelLoad();
 	void	ClearPipelines();
-	void	WarmUpPipelines( nvrhi::IFramebuffer* dummyColorFB, nvrhi::Format colorFormat, uint32_t sampleCount );
+	void	WarmUpPipelines( nvrhi::IFramebuffer* dummyColorFB, nvrhi::IFramebuffer* dummyGlowFB, nvrhi::Format colorFormat, nvrhi::Format glowFormat, uint32_t sampleCount );
 
 private:
-	bool	EnsurePipeline( nvrhi::ITexture* hdrColorTex );
-	bool	CreatePipelineForFramebuffer( nvrhi::IFramebuffer* fb, nvrhi::Format colorFormat, uint32_t sampleCount );
+	bool	EnsurePipeline( nvrhi::ITexture* hdrColorTex, nvrhi::ITexture* glowMaskTex, bool useFog, bool useGlow );
+	bool	CreatePipelineForFramebuffer( int fogIdx, int glowIdx, nvrhi::IFramebuffer* fb, nvrhi::Format colorFormat, nvrhi::Format glowFormat, uint32_t sampleCount );
 
 	nvrhi::DeviceHandle				m_Device;
 	CommonRenderPasses*				m_CommonPasses;
@@ -66,13 +66,16 @@ private:
 	bool							m_Dead;
 
 	nvrhi::ShaderHandle				m_VS;
-	nvrhi::ShaderHandle				m_PS;
-	nvrhi::BindingLayoutHandle		m_Layout;
+	nvrhi::ShaderHandle				m_PS[2][2];				// [fog][glow]
+	nvrhi::BindingLayoutHandle		m_Layouts[2];			// [fog]
 	nvrhi::BufferHandle				m_ConstantBuffer;
 
 	nvrhi::ITexture*				m_CachedHdrColor;
+	nvrhi::ITexture*				m_CachedGlowMask;
 	nvrhi::Format					m_CachedColorFormat;
+	nvrhi::Format					m_CachedGlowFormat;
 	uint32_t						m_CachedSampleCount;
-	nvrhi::FramebufferHandle		m_ColorFBO;
-	nvrhi::GraphicsPipelineHandle	m_Pipeline;
+	nvrhi::FramebufferHandle		m_ColorFBO;				// depth-less 1-MRT (hdrColorTex)
+	nvrhi::FramebufferHandle		m_GlowFBO;				// depth-less 2-MRT (hdrColorTex + glowMaskTex)
+	nvrhi::GraphicsPipelineHandle	m_Pipelines[2][2];		// [fog][glow]
 };

@@ -261,9 +261,6 @@ struct performanceCounters_t
 	int		c_shadowSidePairs;
 	int		c_shadowSideTotal;
 	int		c_shadowSideHist[6];
-
-	// WP-SFX5 (F2 P1-13): _msaaGlow / _hdrGlow FBO bind/unbind switches per frame
-	int		c_glowFboBinds;
 };
 
 //puncho - CPU intervals in backend order. COMMANDS also covers work between views;
@@ -424,6 +421,9 @@ struct backEndCounters_t
 	int		c_ssrSceneCopiesSkipped;	// views that made none ( no portal sky reads it )
 	int		c_ssrColorPreTrans;			// 1 when CaptureReflectionHistory ran MRB_SSR_COLOR inside DrawShaderPasses
 	// ---- TRACK K end ----
+	// WP-SFX5 (REF-2 / R2 P1-8): SMP-safe backend _msaaGlow / _hdrGlow FBO bind/unbind counters
+	int		c_glowFboBinds;
+	int		c_maxViewGlowFboBinds;
 	uint64	gpuMicroSec;
 
 	//puncho - cleared and copied with pc; each interval contributes exactly once.

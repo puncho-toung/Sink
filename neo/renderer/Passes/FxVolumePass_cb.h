@@ -22,7 +22,7 @@ GNU General Public License for more details.
 
 #pragma once
 
-// WP-SPRITE-FX (Stage 4): C++ volatile constant buffer matching shaders/builtin/post/fx_volume_cb.h (416 bytes)
+// WP-SPRITE-FX (Stage 4) + WP-SFX4: C++ volatile constant buffer matching shaders/builtin/post/fx_volume_cb.h (448 bytes)
 struct FxVolumeConstants
 {
 	idVec4	screenRect;				// minNdcX, minNdcY, maxNdcX, maxNdcY
@@ -55,6 +55,9 @@ struct FxVolumeConstants
 	idVec4	topScrollDistort;		// xy = scroll.xy, z = distortStrength, w = distortFreq
 	idVec4	topTonal;				// x = exposure, y = contrast, z = saturation, w = hue
 	idVec4	topCurve;				// x = lift, y = gamma, z = gain, w = 0
+
+	idVec4	avboitParms;			// xy = (1/sliceBias, 1/(slices*sliceStep)), zw = (vpW/(8*allocGridW), vpH/(8*allocGridH)); x == 0 when off
+	idVec4	glowParms;				// x = glowSlot (0 = standard bloom, < 0 = no glow emission), yzw = reserved
 };
 
-compile_time_assert( sizeof( FxVolumeConstants ) == 416 );
+compile_time_assert( sizeof( FxVolumeConstants ) == 448 );

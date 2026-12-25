@@ -87,7 +87,11 @@ public:
 								const drawSurf_t* const* drawSurfs,
 								int numDrawSurfs,
 								int stereoEye,
-								float guiStereoScreenOffset );
+								float guiStereoScreenOffset,
+								int localLastRefractIdx = INT_MAX );
+
+	void				RenderAdditiveForeground( nvrhi::ICommandList* commandList,
+												  const viewDef_t* viewDef );
 
 	nvrhi::ITexture*	GetTransmittanceTexture() const;
 	nvrhi::ITexture*	GetTransmittanceOrDummy() const;
@@ -145,10 +149,22 @@ private:
 										  int numDrawSurfs,
 										  int stereoEye,
 										  float guiStereoScreenOffset,
+										  int localLastRefractIdx,
 										  bool froxelFogActive,
 										  bool softDepthValid,
 										  bool& outAnyAlphaGlow,
-										  bool& outAnyAddGlow );
+										  bool& outAnyAddBgGlow,
+										  bool& outAnyAddFgGlow );
+
+	void				RenderAdditiveList( nvrhi::ICommandList* commandList,
+											const viewDef_t* viewDef,
+											const idList<avboitDrawEntry_t, TAG_RENDER>& entries,
+											bool anyGlow,
+											bool froxelFogActive,
+											bool softDepthValid,
+											bool msaaActive,
+											const nvrhi::Viewport& fullViewport,
+											const nvrhi::Rect& viewScissor );
 
 private:
 	nvrhi::DeviceHandle			m_Device;
@@ -242,5 +258,15 @@ private:
 	// Per-view scratch
 	idList<AvboitDrawData, TAG_RENDER>		m_DrawDataScratch;
 	idList<avboitDrawEntry_t, TAG_RENDER>	m_AlphaDraws;
-	idList<avboitDrawEntry_t, TAG_RENDER>	m_AdditiveDraws;
+	idList<avboitDrawEntry_t, TAG_RENDER>	m_AdditiveDrawsBg;
+	idList<avboitDrawEntry_t, TAG_RENDER>	m_AdditiveDrawsFg;
+
+	// WP-SFX3 (F2 P0-8): cached per-view state for deferred Pass 4b foreground-of-glass additive particles
+	bool									m_FgReady;
+	bool									m_FgAnyGlow;
+	bool									m_FgFroxelFogActive;
+	bool									m_FgSoftDepthValid;
+	bool									m_FgMsaaActive;
+	nvrhi::Viewport							m_FgViewport;
+	nvrhi::Rect								m_FgViewScissor;
 };

@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 idCVar binaryLoadParticles( "binaryLoadParticles", "1", 0, "enable binary load/write of particle decls" );
+idCVar r_gpuSpriteSheets( "r_gpuSpriteSheets", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW,
+						  "WP-SFX1 Stage 1A: route animated particle strips and spriteSheet materials through single-quad GPU flipbook path" );
 
 static const byte BPRT_VERSION = 101;
 static const unsigned int BPRT_MAGIC = ( 'B' << 24 ) | ( 'P' << 16 ) | ( 'R' << 8 ) | BPRT_VERSION;
@@ -1204,6 +1206,18 @@ void idParticleStage::Default()
 
 /*
 ================
+idParticleStage::UsesGpuSpriteSheet
+
+WP-SFX1 Stage 1A: true when this stage renders flipbooks/strips via single-quad GPU color2 packing
+================
+*/
+bool idParticleStage::UsesGpuSpriteSheet() const
+{
+	return ( material != NULL && material->GetSpriteSheetSpec() != NULL ) || ( r_gpuSpriteSheets.GetBool() && animationFrames > 1 );
+}
+
+/*
+================
 idParticleStage::NumQuadsPerParticle
 
 includes trails and cross faded animations
@@ -1220,8 +1234,8 @@ int idParticleStage::NumQuadsPerParticle() const
 		count *= ( 1 + trails );
 	}
 
-	// if we are doing strip-animation, we need to double the number and cross fade them
-	if( animationFrames > 1 )
+	// if we are doing legacy CPU strip-animation, we need to double the number and cross fade them
+	if( animationFrames > 1 && !UsesGpuSpriteSheet() )
 	{
 		count *= 2;
 	}
@@ -1627,6 +1641,17 @@ idParticleStage::ParticleTexCoords
 */
 void idParticleStage::ParticleTexCoords( particleGen_t* g, idDrawVert* verts ) const
 {
+	// WP-SFX1: single-quad GPU flipbooks always use full [0, 1] local tile UVs (preserving POR_AIMED trail T subdivision)
+	if( UsesGpuSpriteSheet() )
+	{
+		g->animationFrameFrac = 0.0f;
+		verts[0].SetTexCoord( 0.0f, 0.0f );
+		verts[1].SetTexCoord( 1.0f, 0.0f );
+		verts[2].SetTexCoord( 0.0f, 1.0f );
+		verts[3].SetTexCoord( 1.0f, 1.0f );
+		return;
+	}
+
 	float	s, width;
 	float	t, height;
 
@@ -1748,6 +1773,106 @@ int idParticleStage::CreateParticle( particleGen_t* g, idDrawVert* verts ) const
 	ParticleTexCoords( g, verts );
 
 	int	numVerts = ParticleVerts( g, origin, verts );
+
+	// WP-SFX1 Stage 1A: single-quad GPU flipbook frame packing into color2[4] (skipping legacy CPU quad doubling)
+	if( UsesGpuSpriteSheet() )
+	{
+		const spriteSheetSpec_t* spec = ( material != NULL ) ? material->GetSpriteSheetSpec() : NULL;
+		uint32 f0 = 0;
+		uint32 f1 = 0;
+		uint8 blendFrac = 0;
+		if( spec != NULL )
+		{
+			const int N = Max( 1, ( int )spec->frameCount );
+			float floatFrame = 0.0f;
+			if( spec->playMode == SPRITE_PLAY_SCRUB )
+			{
+				const int parmIdx = idMath::ClampInt( 0, MAX_ENTITY_SHADER_PARMS - 1, ( int )spec->scrubParm );
+				const float scrub = ( g->renderEnt != NULL ) ? g->renderEnt->shaderParms[parmIdx] : 0.0f;
+				floatFrame = idMath::ClampFloat( 0.0f, 0.99999f, scrub + spec->phase ) * ( float )N;
+			}
+			else if( spec->fps != 0.0f )
+			{
+				if( spec->playMode == SPRITE_PLAY_PINGPONG )
+				{
+					const float period = ( float )Max( N - 1, 1 );
+					const float rawF = Max( g->age * idMath::Fabs( spec->fps ) + spec->phase, 0.0f );
+					const float cycle = fmodf( rawF, 2.0f * period );
+					floatFrame = ( cycle <= period ) ? cycle : ( 2.0f * period - cycle );
+				}
+				else if( spec->playMode == SPRITE_PLAY_ONCE )
+				{
+					floatFrame = idMath::ClampFloat( 0.0f, ( float )( N - 1 ), g->age * Max( spec->fps, 0.0f ) + spec->phase );
+				}
+				else // SPRITE_PLAY_LOOP
+				{
+					const float rawF = g->age * spec->fps + spec->phase;
+					const float modF = fmodf( rawF, ( float )N );
+					floatFrame = ( modF < 0.0f ) ? ( modF + ( float )N ) : modF;
+				}
+			}
+			else
+			{
+				// fps == 0: single cycle over particle life
+				floatFrame = g->frac * ( float )N + spec->phase;
+				if( spec->playMode == SPRITE_PLAY_LOOP )
+				{
+					const float modF = fmodf( floatFrame, ( float )N );
+					floatFrame = ( modF < 0.0f ) ? ( modF + ( float )N ) : modF;
+				}
+				else if( spec->playMode == SPRITE_PLAY_PINGPONG )
+				{
+					const float period = ( float )Max( N - 1, 1 );
+					const float rawF = Max( floatFrame, 0.0f );
+					const float cycle = fmodf( rawF, 2.0f * period );
+					floatFrame = ( cycle <= period ) ? cycle : ( 2.0f * period - cycle );
+				}
+				else
+				{
+					floatFrame = idMath::ClampFloat( 0.0f, ( float )( N - 1 ), floatFrame );
+				}
+			}
+
+			const int intFrame = idMath::ClampInt( 0, N - 1, ( int )floorf( floatFrame ) );
+			const float frac = idMath::ClampFloat( 0.0f, 1.0f, floatFrame - ( float )intFrame );
+			f0 = ( uint32 )intFrame;
+			// F2 P1-6: authored spriteSheet wraps ONLY in LOOP mode; ONCE/PINGPONG/SCRUB clamp f1 = Min(f0 + 1, N - 1)
+			f1 = ( spec->playMode == SPRITE_PLAY_LOOP ) ? ( uint32 )( ( intFrame + 1 ) % N ) : ( uint32 )Min( intFrame + 1, N - 1 );
+			blendFrac = ( spec->crossFade != 0 && N > 1 ) ? ( uint8 )idMath::ClampInt( 0, 255, idMath::Ftoi( frac * 255.0f + 0.5f ) ) : 0u;
+		}
+		else if( animationFrames > 1 )
+		{
+			const int N = animationFrames;
+			float floatFrame;
+			if( animationRate != 0.0f )
+			{
+				floatFrame = g->age * animationRate;
+				const float modF = fmodf( floatFrame, ( float )N );
+				floatFrame = ( modF < 0.0f ) ? ( modF + ( float )N ) : modF;
+			}
+			else
+			{
+				floatFrame = g->frac * ( float )N;
+			}
+			const int intFrame = idMath::ClampInt( 0, N - 1, ( int )floorf( floatFrame ) );
+			const float frac = idMath::ClampFloat( 0.0f, 1.0f, floatFrame - ( float )intFrame );
+			f0 = ( uint32 )intFrame;
+			// R2 P2-10: animationRate != 0 loops via modulo; lifetime-driven (animationRate == 0) clamps to prevent end-of-life wrap flash
+			f1 = ( animationRate != 0.0f ) ? ( uint32 )( ( intFrame + 1 ) % N ) : ( uint32 )Min( intFrame + 1, N - 1 );
+			blendFrac = ( uint8 )idMath::ClampInt( 0, 255, idMath::Ftoi( frac * 255.0f + 0.5f ) );
+		}
+
+		byte packed[4];
+		R_PackSpriteSheetFrame( packed, f0, f1, blendFrac );
+		for( int v = 0; v < numVerts; v++ )
+		{
+			verts[v].color2[0] = packed[0];
+			verts[v].color2[1] = packed[1];
+			verts[v].color2[2] = packed[2];
+			verts[v].color2[3] = packed[3];
+		}
+		return numVerts;
+	}
 
 	if( animationFrames <= 1 )
 	{

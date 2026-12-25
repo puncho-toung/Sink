@@ -86,6 +86,9 @@ struct srfTriangles_t
 	// ---- END WP-PPR0 ----
 
 	int							numVerts;				// number of vertices
+	// ---- WP-SFX1 (SFX-D6): sits in 4-byte padding hole at offset 36 before verts (0 bytes growth) ----
+	byte						particleStripFrames;	// 0 = none, 2..255 = legacy 1xN GPU sprite strip
+	// ---- END WP-SFX1 ----
 	idDrawVert* 				verts;					// vertices, allocated with special allocator
 
 	int							numIndexes;				// for shadows, this has both front and rear end caps and silhouette planes
@@ -124,6 +127,7 @@ struct srfTriangles_t
 
 	DISALLOW_COPY_AND_ASSIGN( srfTriangles_t );
 };
+static_assert( sizeof( void* ) != 8 || sizeof( srfTriangles_t ) == 176, "srfTriangles_t size must remain 176 bytes (WP-SFX1)" );
 
 typedef idList<srfTriangles_t*, TAG_IDLIB_LIST_TRIANGLES> idTriList;
 

@@ -42,6 +42,7 @@ enum emitterShape_t : int
 	EM_OMNI = 0,
 	EM_SPOT = 1,
 	EM_SUN = 2,
+	EM_SPOT_PANEL = 3,	// WP-EMISSIVE-LIGHTS: GPU-packed emIds & 7 only for Lambertian cos(theta) mask; renderLight_t stays EM_SPOT
 };
 
 // the numbers emitter.inc.hlsl decodes from rpUser0.y (EMF_* there)

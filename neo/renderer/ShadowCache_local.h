@@ -131,6 +131,7 @@ struct shadowCacheLightRec_t
 	bool			valid;			// the maps hold what the record says
 	bool			repair;			// a change made valid maps stale: their rebuild does not wait for the budget ( S83 )
 	bool			granted;		// S3b: the decide pass gave the light a turn: its job gathers in full in the next frame
+	bool			isProxy;		// WP-EMISSIVE-LIGHTS (F1 P0-4): Tier-1 emissive proxy light; never evicts active non-proxy lights
 	short			pick;			// S3b: the size the engine picked for the light when it was last in a main view ( pass 1 of R_ShadowCacheEmitOps ): maps of another size are not shown, so their place saves nothing
 };
 

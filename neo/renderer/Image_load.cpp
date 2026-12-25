@@ -1573,6 +1573,20 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				loadedSlotFallback = true;
 			}
 		}
+		// WP-SFX1 (SFX-D7): optional #__0000 (TD_DEFAULT) fallback for fxSprite materials under com_productionMode 1
+		// when neither #__2800 nor #__0100 exists in retail .resources.
+		for( int mode = useMipFilter ? 1 : 0; mode >= 0 && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP; mode-- )
+		{
+			idStrStatic< MAX_OSPATH > fallbackName = GetName();
+			GetGeneratedName( fallbackName, TD_DEFAULT, cubeFiles, mode );
+			im.SetName( fallbackName );
+			binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+			if( binaryFileTime != FILE_NOT_FOUND_TIMESTAMP )
+			{
+				generatedName = fallbackName;
+				loadedSlotFallback = true;
+			}
+		}
 		if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP )
 		{
 			// keep the slot's own name for the messages below

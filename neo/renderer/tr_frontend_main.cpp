@@ -1487,6 +1487,9 @@ void R_RenderView( viewDef_t* parms )
 	// build up the GUIs on world surfaces
 	R_AddInGameGuis( tr.viewDef->drawSurfs, tr.viewDef->numDrawSurfs );
 
+	// WP-SFX4 (Lane A): emit standard frontend quad drawSurfs for pure-sprite fx_volume defs before R_SortDrawSurfs
+	R_EmitLaneAFxVolumeDrawSurfs( tr.viewDef );
+
 	//puncho start - R5 join: the cut of a view above the sort's space comes before the light lists are built, so a
 	// surface that is cut takes no pool words, no upload and keeps no light's shadow maps alive ( the cut stood behind
 	// R_OptimizeViewLightsList; the surfaces kept are the first in link order either way )

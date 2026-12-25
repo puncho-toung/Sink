@@ -419,6 +419,16 @@ idCVar r_shadowModelLodBias( "r_shadowModelLodBias", "1", CVAR_RENDERER | CVAR_I
 idCVar r_emissiveScale( "r_emissiveScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-E1: global multiplier for baked emissive surfaces (0 disables emissive scaling)", 0.0f, 100.0f );
 idCVar r_bakeEmissiveScale( "r_bakeEmissiveScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-E1: extra multiplier for baked emissive surfaces during light-grid and envprobe bakes", 0.0f, 100.0f );
 // ---- END WP-E1 ----
+// ---- WP-EMISSIVE-LIGHTS ( SFX-D13 ): Tier-1 zero-entity-slot shadow-casting emissive proxy lights ----
+idCVar r_emissiveLights( "r_emissiveLights", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-EMISSIVE-LIGHTS: Tier-1 emissive proxy lights (0 = off, 1 = auto on proxy-baked/unbaked maps, 2 = force on)", 0, 2 );
+idCVar r_emissiveLightMinArea( "r_emissiveLightMinArea", "64", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-EMISSIVE-LIGHTS: minimum coplanar cluster area (sq u) to spawn a proxy light", 1.0f, 65536.0f );
+idCVar r_emissiveLightMaxClusterSpan( "r_emissiveLightMaxClusterSpan", "192", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-EMISSIVE-LIGHTS: maximum spatial span (u) of a proxy cluster before subdividing", 16.0f, 4096.0f );
+idCVar r_emissiveLightCone( "r_emissiveLightCone", "138", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-EMISSIVE-LIGHTS: proxy spot cone full angle in degrees", 30.0f, 170.0f );
+idCVar r_emissiveLightShadowSoftness( "r_emissiveLightShadowSoftness", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-EMISSIVE-LIGHTS: explicit proxy shadowSoftness (1.0 = crisp 256^2 PCF, 0 softness halvings)", 0.4f, 4.0f );
+idCVar r_emissiveLightSpecular( "r_emissiveLightSpecular", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-EMISSIVE-LIGHTS: proxy direct specular (0 = diffuse-only, rectangular specular from SSR/envprobes; 1 = opt-in area specular)" );
+idCVar r_emissiveLightMaxDist( "r_emissiveLightMaxDist", "1024", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-EMISSIVE-LIGHTS: proxy maxVisDist culling/fade distance (u)", 64.0f, 16384.0f );
+idCVar r_emissiveLightsVolumetric( "r_emissiveLightsVolumetric", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-EMISSIVE-LIGHTS: proxy volumetric fog injection (0 = never, 1 = auto)" );
+// ---- END WP-EMISSIVE-LIGHTS ----
 // ---- MS ( S1 ) ----
 idCVar r_diffuseModel( "r_diffuseModel", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "direct diffuse BRDF: 0 = Lambert, 1 = Oren-Nayar, 2 = Minnaert, 3 = Chan, 4 = Burley", 0, 4 );
 idCVar r_diffuseOrenNayarScale( "r_diffuseOrenNayarScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Oren-Nayar roughness scale ( 0 = Lambert, 1 = standard, up to 2 )", 0.0f, 2.0f );

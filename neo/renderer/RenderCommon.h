@@ -96,7 +96,8 @@ enum
 	SURF_FLAG_DECAL_PROJ		= BIT( 0 ),	// WP-DL1: static surface carries compile-time func_decal dual-layer projection
 	SURF_FLAG_REFRACT_MIRROR	= BIT( 1 ),	// WP-J25 ( Wave 4C ): planar refract surface shares active hero mirror plane
 	SURF_FLAG_PARTICLE_QUAD		= BIT( 2 ),	// Wave 4D ( AVBOIT ): particle quads ( Model_prt / SmokeParticles / R_ParticleDeform )
-	SURF_FLAG_HAS_SPLATS		= BIT( 3 )	// WP-RR11 (OA-06): surface world AABB intersects active world-splat tiles
+	SURF_FLAG_HAS_SPLATS		= BIT( 3 ),	// WP-RR11 (OA-06): surface world AABB intersects active world-splat tiles
+	SURF_FLAG_SKIP_EMISSIVE_BAKE = BIT( 4 )	// WP-EMISSIVE (P0-2): skip direct emissive stage in bakeLightGrids capture when covered by emissive proxy light
 };
 
 struct drawSurf_t
@@ -115,9 +116,10 @@ struct drawSurf_t
 	const idMaterial* 		material;			// may be NULL for shadow volumes
 	uint64					extraGLState;		// Extra GL state |'d with material->stage[].drawStateBits
 	float					sort;				// material->sort, modified by gui / entity sort offsets
-	// ---- TRACK T ( WP-T1 ) ----
-	byte					softParticle;		// 1 = particle quads ( Model_prt or deform particle ); sits in 4-byte padding after sort
-	// ---- END TRACK T ----
+	// ---- TRACK T ( WP-T1 ) + WP-SFX1 ( SFX-D6 ) ----
+	byte					softParticle;		// offset 68: 1 = particle quads ( Model_prt or deform particle ); sits in 4-byte padding after sort
+	byte					particleStripFrames;// offset 69: WP-SFX1: 0 = none, 2..255 = legacy 1xN GPU strip
+	// ---- END TRACK T / WP-SFX1 ----
 	// ---- H6 ( Wave 4D ): GPU-authored VB/IB handle ( 0 = standard vertexCache; occupies bytes 70..71 before shaderRegisters ) ----
 	uint16					gxBufferHandle;
 	// ---- END H6 ----
@@ -1720,14 +1722,16 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG,
 	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG,
 	// ---- TRACK L end ----
-	// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE: unskinned, skinned, and wounded-skinned emissive stage variants ----
+	// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE + WP-SFX2: unskinned, skinned, wounded-skinned, and soft+emissive stage variants ----
 	BINDING_LAYOUT_TEXTURE_EMISSIVE,
 	BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG,
 	BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED,
 	BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG,
 	BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED,
 	BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG,
-	// ---- END WP-E1 / WP-EMISSIVE ----
+	BINDING_LAYOUT_TEXTURE_EMISSIVE_SOFT,
+	BINDING_LAYOUT_TEXTURE_EMISSIVE_SOFT_FOG,
+	// ---- END WP-E1 / WP-EMISSIVE / WP-SFX2 ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ): _currentNormals decal stamp layouts ( 2 textures or 2 textures + prev normals ) ----
 	BINDING_LAYOUT_DECAL_NORMALS,
 	BINDING_LAYOUT_DECAL_NORMALS_SKINNED,
@@ -2618,7 +2622,7 @@ ID_INLINE bool R_MaterialHasSoftStage( const idMaterial* shader )
 	{
 		const shaderStage_t* s = shader->GetStage( i );
 		if( s->lighting == SL_AMBIENT && s->newStage == NULL && s->texture.cinematic == NULL
-			&& s->texture.texgen == TG_EXPLICIT && !s->isEmissive && R_SoftParticleBlendRule( s->drawStateBits ) >= 0 )
+			&& s->texture.texgen == TG_EXPLICIT && R_SoftParticleBlendRule( s->drawStateBits ) >= 0 )
 		{
 			return true;
 		}
@@ -2645,7 +2649,7 @@ ID_INLINE bool R_MaterialAllStagesSoft( const idMaterial* shader )
 		const shaderStage_t* s = shader->GetStage( i );
 		if( s->lighting != SL_AMBIENT || s->newStage != NULL || s->texture.cinematic != NULL
 			|| s->texture.texgen != TG_EXPLICIT || s->stencilStage != NULL || s->glowMark != GLOW_MARK_NONE
-			|| s->isEmissive || R_SoftParticleBlendRule( s->drawStateBits ) < 0 )
+			|| R_SoftParticleBlendRule( s->drawStateBits ) < 0 )
 		{
 			return false;
 		}
@@ -3040,6 +3044,7 @@ extern idCVar r_fxVolumesDebug;
 extern idCVar r_fractalQuality;
 extern idCVar r_clothQuality;
 void R_FxVolumesCullView( viewDef_t* viewDef );
+void R_EmitLaneAFxVolumeDrawSurfs( viewDef_t* viewDef );
 void R_FxVolumesWorldFreed( class idRenderWorldLocal* world );
 uint32 R_FxVolumesWorldSerial();
 void R_FxVolumeSet_f( const idCmdArgs& args );
@@ -3506,8 +3511,32 @@ ID_INLINE float R_ComputeViewModelDepthHack( const viewDef_t* viewDef, const ren
 #include "GuiModel.h"
 #include "VertexCache.h"
 
-// ---- WP-EMISSIVE: Flag-gated physical linear stage color shared across DrawShaderPasses, AvboitPass, RayBake & RT-SSR ----
-static const uint32 STAGE_FLAG_LINEAR_COLOR = 16u;
+// ---- WP-EMISSIVE + WP-SFX1 / WP-SFX3: Shared Set 4 stageFlags, sprite-sheet resolver, emissive scale & linear stage color ----
+static const uint32 STAGE_FLAG_SPRITESHEET		= 1u;
+static const uint32 STAGE_FLAG_SPRITE_PER_VERT	= 2u;
+static const uint32 STAGE_FLAG_SPRITE_CROSSFADE	= 4u;
+static const uint32 STAGE_FLAG_TEX_LINEAR		= 8u;
+static const uint32 STAGE_FLAG_LINEAR_COLOR		= 16u;
+
+struct spriteSheetDrawParms_t
+{
+	bool	active;
+	bool	perVertexColor2;
+	bool	crossFade;
+	bool	isLinearTexture;
+	uint16	cols;
+	uint16	rows;
+	uint16	frameCount;
+	uint8	playMode;
+	float	uniformFrame;
+	float	insetBaseU;
+	float	insetBaseV;
+	uint32	stageFlags;		// bits 0..3 (caller ORs STAGE_FLAG_LINEAR_COLOR bit 4)
+};
+
+bool	R_ViewIsIrradianceBake( const viewDef_t* viewDef );
+float	R_ComputeEmissiveStageScale( const idMaterial* shader, const float* regs, const viewEntity_t* space, const viewDef_t* viewDef );
+bool	R_ResolveSpriteSheetDraw( const drawSurf_t* surf, const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, const idImage* boundImage, spriteSheetDrawParms_t& out );
 float	R_SrgbToLinearFloat( float c );
 bool	R_StageEligibleForLinearColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, uint64 stageGLState );
 bool	R_EvalLinearStageColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, bool isBake, idVec4& outLinearColor );

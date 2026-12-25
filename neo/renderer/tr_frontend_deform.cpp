@@ -104,6 +104,7 @@ static drawSurf_t* R_AutospriteDeform( drawSurf_t* surf )
 	srfTriangles_t* newTri = ( srfTriangles_t* )R_ClearedFrameAlloc( sizeof( *newTri ), FRAME_ALLOC_SURFACE_TRIANGLES );
 	newTri->numVerts = srcTri->numVerts;
 	newTri->numIndexes = srcTri->numIndexes;
+	newTri->particleStripFrames = srcTri->particleStripFrames;
 
 	idDrawVert* newVerts = ( idDrawVert* )R_FrameAlloc( ALIGN( srcTri->numVerts * sizeof( idDrawVert ), 16 ), FRAME_ALLOC_SURFACE_TRIANGLES );
 	triIndex_t* newIndexes = ( triIndex_t* )R_FrameAlloc( ALIGN( srcTri->numIndexes * sizeof( triIndex_t ), 16 ), FRAME_ALLOC_SURFACE_TRIANGLES );
@@ -196,6 +197,7 @@ static drawSurf_t* R_TubeDeform( drawSurf_t* surf )
 	srfTriangles_t* newTri = ( srfTriangles_t* )R_ClearedFrameAlloc( sizeof( *newTri ), FRAME_ALLOC_SURFACE_TRIANGLES );
 	newTri->numVerts = srcTri->numVerts;
 	newTri->numIndexes = srcTri->numIndexes;
+	newTri->particleStripFrames = srcTri->particleStripFrames;
 
 	idDrawVert* newVerts = ( idDrawVert* )R_FrameAlloc( ALIGN( srcTri->numVerts * sizeof( idDrawVert ), 16 ), FRAME_ALLOC_SURFACE_TRIANGLES );
 	for( int i = 0; i < srcTri->numVerts; i++ )
@@ -541,6 +543,7 @@ static drawSurf_t* R_ExpandDeform( drawSurf_t* surf )
 	srfTriangles_t* newTri = ( srfTriangles_t* )R_ClearedFrameAlloc( sizeof( *newTri ), FRAME_ALLOC_SURFACE_TRIANGLES );
 	newTri->numVerts = srcTri->numVerts;
 	newTri->numIndexes = srcTri->numIndexes;
+	newTri->particleStripFrames = srcTri->particleStripFrames;
 
 	idDrawVert* newVerts = ( idDrawVert* )R_FrameAlloc( ALIGN( newTri->numVerts * sizeof( idDrawVert ), 16 ), FRAME_ALLOC_SURFACE_TRIANGLES );
 
@@ -571,6 +574,7 @@ static drawSurf_t* R_MoveDeform( drawSurf_t* surf )
 	srfTriangles_t* newTri = ( srfTriangles_t* )R_ClearedFrameAlloc( sizeof( *newTri ), FRAME_ALLOC_SURFACE_TRIANGLES );
 	newTri->numVerts = srcTri->numVerts;
 	newTri->numIndexes = srcTri->numIndexes;
+	newTri->particleStripFrames = srcTri->particleStripFrames;
 
 	idDrawVert* newVerts = ( idDrawVert* )R_FrameAlloc( ALIGN( newTri->numVerts * sizeof( idDrawVert ), 16 ), FRAME_ALLOC_SURFACE_TRIANGLES );
 
@@ -601,6 +605,7 @@ static drawSurf_t* R_TurbulentDeform( drawSurf_t* surf )
 	srfTriangles_t* newTri = ( srfTriangles_t* )R_ClearedFrameAlloc( sizeof( *newTri ), FRAME_ALLOC_SURFACE_TRIANGLES );
 	newTri->numVerts = srcTri->numVerts;
 	newTri->numIndexes = srcTri->numIndexes;
+	newTri->particleStripFrames = srcTri->particleStripFrames;
 
 	idDrawVert* newVerts = ( idDrawVert* )R_FrameAlloc( ALIGN( newTri->numVerts * sizeof( idDrawVert ), 16 ), FRAME_ALLOC_SURFACE_TRIANGLES );
 
@@ -755,6 +760,7 @@ static drawSurf_t* R_EyeballDeform( drawSurf_t* surf )
 	srfTriangles_t* newTri = ( srfTriangles_t* )R_ClearedFrameAlloc( sizeof( *newTri ), FRAME_ALLOC_SURFACE_TRIANGLES );
 	newTri->numVerts = srcTri->numVerts;
 	newTri->numIndexes = srcTri->numIndexes;
+	newTri->particleStripFrames = srcTri->particleStripFrames;
 
 	idDrawVert* newVerts = ( idDrawVert* )R_FrameAlloc( ALIGN( srcTri->numVerts * sizeof( idDrawVert ), 16 ), FRAME_ALLOC_SURFACE_TRIANGLES );
 	triIndex_t* newIndexes = ( triIndex_t* )R_FrameAlloc( ALIGN( srcTri->numIndexes * sizeof( triIndex_t ), 16 ), FRAME_ALLOC_SURFACE_TRIANGLES );
@@ -1116,9 +1122,13 @@ static drawSurf_t* R_ParticleDeform( drawSurf_t* surf, bool useArea, nvrhi::ICom
 		srfTriangles_t* newTri = ( srfTriangles_t* )R_ClearedFrameAlloc( sizeof( *newTri ), FRAME_ALLOC_SURFACE_TRIANGLES );
 		newTri->bounds = stage->bounds;		// just always draw the particles
 		newTri->numVerts = numVerts;
-		// ---- TRACK T ( WP-T1 ) ----
+		// ---- TRACK T ( WP-T1 ) + WP-SFX1 ----
+		const byte stripFrames = ( stage->UsesGpuSpriteSheet() && stage->animationFrames > 1 )
+								 ? ( byte )Min( stage->animationFrames, 255 )
+								 : 0;
 		newTri->particleQuads = true;
-		// ---- END TRACK T ----
+		newTri->particleStripFrames = stripFrames;
+		// ---- END TRACK T / WP-SFX1 ----
 		newTri->numIndexes = numIndexes;
 		newTri->ambientCache = vertexCache.AllocVertex( newVerts, numVerts, sizeof( idDrawVert ), commandList );
 		newTri->indexCache = vertexCache.AllocIndex( newIndexes, numIndexes, sizeof( triIndex_t ), commandList );
@@ -1132,13 +1142,14 @@ static drawSurf_t* R_ParticleDeform( drawSurf_t* surf, bool useArea, nvrhi::ICom
 		drawSurf->space = surf->space;
 		drawSurf->scissorRect = surf->scissorRect;
 		drawSurf->extraGLState = 0;
-		// ---- TRACK T ( WP-T1 ) ----
+		// ---- TRACK T ( WP-T1 ) + WP-SFX1 (F2 P1-7) ----
 		drawSurf->softParticle = 1;
+		drawSurf->particleStripFrames = stripFrames;
 		drawSurf->gxBufferHandle = 0;
 		drawSurf->decalProjId = 0;
 		drawSurf->surfFlags = SURF_FLAG_PARTICLE_QUAD;
 		drawSurf->pprPanelId = 0;
-		// ---- END TRACK T ----
+		// ---- END TRACK T / WP-SFX1 ----
 
 		R_SetupDrawSurfShader( drawSurf, stage->material, renderEntity );
 

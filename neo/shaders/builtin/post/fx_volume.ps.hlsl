@@ -6,17 +6,23 @@
 #include "global_inc.hlsl"
 #include "builtin/post/fx_volume_cb.h"
 
+#if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
+#define FROXEL_FOG_SET 0
+#include "froxel_fog.inc.hlsl"
+#endif
+
 // *INDENT-OFF*
 cbuffer c_FxVolume : register( b0 )
 {
 	FxVolumeConstants g_Fx;
 };
 
-Texture2D			t_SceneColor	: register( t0 );
-Texture2D<float>	t_SceneDepth	: register( t1 );
-Texture2D			t_Sprite		: register( t2 );
-Texture2D			t_Bottom		: register( t3 );
-Texture2D			t_Top			: register( t4 );
+Texture2D			t_SceneColor			: register( t0 );
+Texture2D<float>	t_SceneDepth			: register( t1 );
+Texture2D			t_Sprite				: register( t2 );
+Texture2D			t_Bottom				: register( t3 );
+Texture2D			t_Top					: register( t4 );
+Texture3D<float>	t_AvboitTransmittance	: register( t5 );
 
 SamplerState		s_LinearClamp	: register( s0 );
 SamplerState		s_LinearWrap	: register( s1 );
@@ -29,6 +35,9 @@ struct PS_IN
 struct PS_OUT
 {
 	float4 color : SV_Target0;
+#if defined( USE_GLOW ) && USE_GLOW
+	float4 glow  : SV_Target1;
+#endif
 };
 // *INDENT-ON*
 
@@ -90,7 +99,7 @@ float3 FxApplyTonalAndCurve( float3 col, float4 tonal, float3 curve )
 }
 
 // Evaluates a single PBR/RGBA/Distortion feed, returning linear color (.rgba) and tangent XY distortion vector
-float4 FxSampleFeed( Texture2D tex, float2 uv, uint feed, bool isYCoCg, bool isNormalSwizzle, out float2 outDistortVec )
+float4 FxSampleFeed( Texture2D tex, float2 uv, uint feed, bool isYCoCg, bool isNormalSwizzle, bool needsSrgbDecode, out float2 outDistortVec )
 {
 	const float4 raw = tex.Sample( s_LinearWrap, uv );
 	outDistortVec = raw.rg * 2.0 - 1.0;
@@ -146,11 +155,11 @@ float4 FxSampleFeed( Texture2D tex, float2 uv, uint feed, bool isYCoCg, bool isN
 	{
 		return float4( raw.aaa, 1.0 );
 	}
-	return raw;
+	return needsSrgbDecode ? float4( sRGBToLinearRGB( raw.rgb ), raw.a ) : raw;
 }
 
 float4 FxEvalLayer( Texture2D tex, float2 uv01, float4 typeFeedSize, float4 scrollDistort, float4 tonal, float4 curve,
-					bool hasTex, bool isYCoCg, bool isNormalSwizzle, float timeSec, out float2 outDistort )
+					bool hasTex, bool isYCoCg, bool isNormalSwizzle, bool needsSrgbDecode, float timeSec, out float2 outDistort )
 {
 	const uint layerType = uint( typeFeedSize.x + 0.5 );
 	const uint feed = uint( typeFeedSize.y + 0.5 );
@@ -165,7 +174,7 @@ float4 FxEvalLayer( Texture2D tex, float2 uv01, float4 typeFeedSize, float4 scro
 	float2 vec = float2( 0.0, 0.0 );
 	if( hasTex )
 	{
-		sampleCol = FxSampleFeed( tex, uv, feed, isYCoCg, isNormalSwizzle, vec );
+		sampleCol = FxSampleFeed( tex, uv, feed, isYCoCg, isNormalSwizzle, needsSrgbDecode, vec );
 	}
 	else
 	{
@@ -204,15 +213,24 @@ float4 FxSampleSpriteFrame( float2 sheetUV, float2 sheetDDX, float2 sheetDDY, fl
 	return t_Sprite.SampleGrad( s_LinearClamp, atlasUV, sheetDDX * invGrid, sheetDDY * invGrid );
 }
 
-float4 FxDecodeSpriteTexel( float4 texel, bool spriteYCoCg )
+float4 FxDecodeSpriteTexel( float4 texel, bool spriteYCoCg, bool spriteNeedsSrgb )
 {
-	return spriteYCoCg ? float4( sRGBToLinearRGB( ConvertYCoCgToRGB( half4( texel ) ) ), 1.0 ) : texel;
+	if( spriteYCoCg )
+	{
+		return float4( sRGBToLinearRGB( ConvertYCoCgToRGB( half4( texel ) ) ), 1.0 );
+	}
+	return spriteNeedsSrgb ? float4( sRGBToLinearRGB( texel.rgb ), texel.a ) : texel;
 }
 
 // Branchless linear-HDR sandwich blend acting on bottom/base (b) and top/fx (t):
-// 0=add, 1=subtract, 2=overlay (HDR headroom preserved), 3=add/subtract centered at 0.5
+// 0=add, 1=subtract, 2=overlay (HDR headroom preserved), 3=add/subtract centered at 0.5, 4=alpha
 float3 FxBlend( float3 b, float3 t, uint blendMode, float opacity )
 {
+	if( blendMode == 4u )
+	{
+		return lerp( b, t, saturate( opacity ) );
+	}
+
 	const float4 w = float4(
 		( blendMode == 0u ) ? 1.0 : 0.0,
 		( blendMode == 1u ) ? 1.0 : 0.0,
@@ -237,6 +255,9 @@ float3 FxBlend( float3 b, float3 t, uint blendMode, float opacity )
 void main( PS_IN fragment, out PS_OUT result )
 {
 	result.color = float4( 0.0, 0.0, 0.0, 0.0 );
+#if defined( USE_GLOW ) && USE_GLOW
+	result.glow = float4( 0.0, 0.0, 0.0, 0.0 );
+#endif
 
 	const uint texFlags = uint( g_Fx.spriteSizeAndFlags.z + 0.5 );
 	const uint modeFlags = uint( g_Fx.spriteSizeAndFlags.w + 0.5 );
@@ -248,10 +269,14 @@ void main( PS_IN fragment, out PS_OUT result )
 	const bool topHasTex = ( texFlags & 32u ) != 0u;
 	const bool topYCoCg = ( texFlags & 64u ) != 0u;
 	const bool topNormalSwizzle = ( texFlags & 128u ) != 0u;
+	const bool spriteNeedsSrgb = ( texFlags & 256u ) != 0u;
+	const bool bottomNeedsSrgb = ( texFlags & 512u ) != 0u;
+	const bool topNeedsSrgb = ( texFlags & 1024u ) != 0u;
 
-	const uint blendMode = modeFlags & 3u;
-	const bool isBillboard = ( modeFlags & 4u ) != 0u;
-	const uint debugMode = ( modeFlags >> 3u ) & 3u;
+	// WP-SFX4 (P0-7): 3-bit blendMode (& 7u), billboard bit 3 (8u), debugMode << 4u
+	const uint blendMode = modeFlags & 7u;
+	const bool isBillboard = ( modeFlags & 8u ) != 0u;
+	const uint debugMode = ( modeFlags >> 4u ) & 3u;
 
 	// Reconstruct primary world ray for this fragment (unit distance along camFwd == linear view depth Z)
 	const float2 vpUV = ( fragment.position.xy - g_Fx.viewportParms.xy ) * g_Fx.viewportParms.zw;
@@ -322,13 +347,13 @@ void main( PS_IN fragment, out PS_OUT result )
 	// 1. Evaluate Top FX layer first (supports top-warps-bottom UV distortion)
 	float2 topDistort = float2( 0.0, 0.0 );
 	const float4 topCol = FxEvalLayer( t_Top, uv01, g_Fx.topTypeFeedSize, g_Fx.topScrollDistort,
-									   g_Fx.topTonal, g_Fx.topCurve, topHasTex, topYCoCg, topNormalSwizzle, timeSec, topDistort );
+									   g_Fx.topTonal, g_Fx.topCurve, topHasTex, topYCoCg, topNormalSwizzle, topNeedsSrgb, timeSec, topDistort );
 
 	// 2. Evaluate Bottom FX layer with optional top-warps-bottom UV offset
 	const float2 warpedBottomUV = uv01 + topDistort * ( g_Fx.volumeFeather.z * 0.15 );
 	float2 bottomDistort = float2( 0.0, 0.0 );
 	const float4 bottomCol = FxEvalLayer( t_Bottom, warpedBottomUV, g_Fx.bottomTypeFeedSize, g_Fx.bottomScrollDistort,
-										  g_Fx.bottomTonal, g_Fx.bottomCurve, bottomHasTex, bottomYCoCg, bottomNormalSwizzle, timeSec, bottomDistort );
+										  g_Fx.bottomTonal, g_Fx.bottomCurve, bottomHasTex, bottomYCoCg, bottomNormalSwizzle, bottomNeedsSrgb, timeSec, bottomDistort );
 
 	// 4. Screen-space derivatives computed before conditional discard
 	const float2 spriteUV = ( uv01 - 0.5 ) / max( g_Fx.spriteSizeAndFlags.xy, float2( 0.01, 0.01 ) ) + 0.5;
@@ -411,7 +436,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 
 		const float f0 = clamp( floor( continuousFrame ), 0.0, frameCount - 1.0 );
-		float4 s0 = FxDecodeSpriteTexel( FxSampleSpriteFrame( spriteUV, spriteDDX, spriteDDY, f0, cols, rows ), spriteYCoCg );
+		float4 s0 = FxDecodeSpriteTexel( FxSampleSpriteFrame( spriteUV, spriteDDX, spriteDDY, f0, cols, rows ), spriteYCoCg, spriteNeedsSrgb );
 		if( crossFade && frameCount > 1.0 )
 		{
 			float f1 = f0 + 1.0;
@@ -423,7 +448,7 @@ void main( PS_IN fragment, out PS_OUT result )
 			{
 				f1 = fmod( f1, frameCount );
 			}
-			const float4 s1 = FxDecodeSpriteTexel( FxSampleSpriteFrame( spriteUV, spriteDDX, spriteDDY, f1, cols, rows ), spriteYCoCg );
+			const float4 s1 = FxDecodeSpriteTexel( FxSampleSpriteFrame( spriteUV, spriteDDX, spriteDDY, f1, cols, rows ), spriteYCoCg, spriteNeedsSrgb );
 			s0 = lerp( s0, s1, frac( continuousFrame ) );
 		}
 
@@ -454,44 +479,89 @@ void main( PS_IN fragment, out PS_OUT result )
 		return;
 	}
 
-	// 5. Compose Bottom <-> Middle Sprite <-> Top HDR sandwich
+	// 5. Compose Bottom <-> Middle Sprite <-> Top HDR sandwich with Froxel Fog & AVBOIT Transmittance (WP-SFX4)
 	const bool bottomShowsGrade = ( bottomType == 1u );
 	const bool topShowsGrade = ( topType == 1u );
+
+	float avboitT = 1.0;
+	if( g_Fx.avboitParms.x > 0.0 )
+	{
+		const float sAv = saturate( log( 1.0 + max( tSlice, 0.0 ) * g_Fx.avboitParms.x ) * g_Fx.avboitParms.y ) * 64.0;
+		const float wAv = ( max( sAv, 1.0 ) - 0.5 ) * ( 1.0 / 64.0 );
+		const float sampAv = t_AvboitTransmittance.SampleLevel( s_LinearClamp, float3( saturate( viewUV0 ) * g_Fx.avboitParms.zw, wAv ), 0.0 );
+		avboitT = lerp( 1.0, sampAv, saturate( sAv ) );
+	}
+
+	float fogTrans = 1.0;
+	float3 spriteRgbEff = spriteCol.rgb;
+	float3 bottomRgbEff = bottomCol.rgb;
+	float3 topRgbEff = topCol.rgb;
+#if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
+	const float4 fogSample = FroxelFogSamplePixel( fragment.position.xy, tSlice );
+	fogTrans = fogSample.a;
+	if( blendMode == 4u )
+	{
+		// FX_BLEND_ALPHA lays over sceneCol: apply full fog transmittance + in-scatter to volume colors
+		spriteRgbEff = FroxelFogTranslucent( float4( spriteCol.rgb, 1.0 ), fogSample, 1.0 ).rgb;
+		bottomRgbEff = FroxelFogTranslucent( float4( bottomCol.rgb, 1.0 ), fogSample, 1.0 ).rgb;
+		topRgbEff = FroxelFogTranslucent( float4( topCol.rgb, 1.0 ), fogSample, 1.0 ).rgb;
+	}
+#endif
 
 	float3 outRgb = sceneCol;
 	if( bottomShowsGrade && topShowsGrade && !hasSpriteTex )
 	{
-		outRgb = FxBlend( FxBlend( sceneCol, bottomCol.rgb, blendMode, opacity ), topCol.rgb, blendMode, opacity );
+		outRgb = FxBlend( FxBlend( sceneCol, bottomRgbEff, blendMode, opacity ), topRgbEff, blendMode, opacity );
 	}
 	else if( bottomShowsGrade && !hasSpriteTex )
 	{
-		outRgb = FxBlend( sceneCol, bottomCol.rgb, blendMode, opacity );
+		outRgb = FxBlend( sceneCol, bottomRgbEff, blendMode, opacity );
 	}
 	else if( topShowsGrade && !hasSpriteTex )
 	{
-		outRgb = FxBlend( sceneCol, topCol.rgb, blendMode, opacity );
+		outRgb = FxBlend( sceneCol, topRgbEff, blendMode, opacity );
 	}
 	else if( hasSpriteTex )
 	{
 		if( !bottomShowsGrade && !topShowsGrade )
 		{
-			outRgb = FxBlend( sceneCol, spriteCol.rgb, blendMode, spriteCol.a * opacity );
+			outRgb = FxBlend( sceneCol, spriteRgbEff, blendMode, spriteCol.a * opacity );
 		}
 		else
 		{
 			float3 stageRgb = sceneCol;
 			if( bottomShowsGrade )
 			{
-				stageRgb = FxBlend( stageRgb, bottomCol.rgb, blendMode, opacity );
+				stageRgb = FxBlend( stageRgb, bottomRgbEff, blendMode, opacity );
 			}
-			stageRgb = lerp( stageRgb, spriteCol.rgb, saturate( spriteCol.a * opacity ) );
+			// WP-SFX4: honor authored blendMode inside sandwich instead of hard-coded lerp
+			stageRgb = FxBlend( stageRgb, spriteRgbEff, blendMode, spriteCol.a * opacity );
 			if( topShowsGrade )
 			{
-				stageRgb = FxBlend( stageRgb, topCol.rgb, blendMode, opacity );
+				stageRgb = FxBlend( stageRgb, topRgbEff, blendMode, opacity );
 			}
 			outRgb = stageRgb;
 		}
 	}
 
-	result.color = float4( FxScrubFinite3( outRgb ), volMask );
+	if( blendMode == 4u )
+	{
+		outRgb = lerp( sceneCol, outRgb, avboitT );
+	}
+	else
+	{
+		outRgb = sceneCol + ( outRgb - sceneCol ) * ( fogTrans * avboitT );
+	}
+
+	const float3 safeOutRgb = FxScrubFinite3( outRgb );
+	result.color = float4( safeOutRgb, volMask );
+
+#if defined( USE_GLOW ) && USE_GLOW
+	// WP-SFX4 (SFX-D10): MRT1 IndependentBlend (One / InvSrcAlpha, Red|Green)
+	const float3 emittedRgb = max( safeOutRgb - FxScrubFinite3( sceneCol ), float3( 0.0, 0.0, 0.0 ) );
+	const float glowPeak = ( g_Fx.glowParms.x >= -0.5 ) ? min( max( emittedRgb.r, max( emittedRgb.g, emittedRgb.b ) ), 1024.0 ) : 0.0;
+	const float glowSlotScale = ( g_Fx.glowParms.x >= -0.5 ) ? exp2( g_Fx.glowParms.x ) : 1.0;
+	const float occludeAlpha = ( blendMode == 4u && hasSpriteTex ) ? saturate( spriteCol.a * opacity * avboitT ) : 0.0;
+	result.glow = float4( glowPeak * volMask, glowPeak * volMask * glowSlotScale, 0.0, occludeAlpha * volMask );
+#endif
 }

@@ -74,7 +74,8 @@ enum fxBlendMode_t : byte
 	FX_BLEND_ADD		= 0,
 	FX_BLEND_SUBTRACT	= 1,
 	FX_BLEND_OVERLAY	= 2,
-	FX_BLEND_ADDSUB		= 3
+	FX_BLEND_ADDSUB		= 3,
+	FX_BLEND_ALPHA		= 4
 };
 
 struct fxLayerSpec_t
@@ -150,6 +151,7 @@ struct fxVolumeDraw_t
 	float			scrubValue;
 	float			startTimeSec;
 	qhandle_t		defHandle;
+	byte			glowKey;			// WP-SFX4: material glowKey_t (GLOW_KEY_NONE/GLOW/NOGLOW)
 };
 
 struct fxVolumeView_t

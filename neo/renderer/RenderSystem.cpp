@@ -58,12 +58,13 @@ void idRenderSystemLocal::PrintPerformanceCounters()
 {
 	if( r_showPrimitives.GetInteger() != 0 )
 	{
-		common->Printf( "views:%i draws:%i tris:%i (shdw:%i) glowBinds:%i\n",
+		common->Printf( "views:%i draws:%i tris:%i (shdw:%i) glowBinds:%i(maxView:%i)\n",
 						pc.c_numViews,
 						backEnd.pc.c_drawElements + backEnd.pc.c_shadowElements,
 						( backEnd.pc.c_drawIndexes + backEnd.pc.c_shadowIndexes ) / 3,
 						backEnd.pc.c_shadowIndexes / 3,
-						pc.c_glowFboBinds
+						backEnd.pc.c_glowFboBinds,
+						backEnd.pc.c_maxViewGlowFboBinds
 					  );
 		//puncho start - headless equivalent of the HUD's LIGHTS line, for piped logs
 		common->Printf( "lights: emit:%i tex:%i (emitInView:%i)\n",

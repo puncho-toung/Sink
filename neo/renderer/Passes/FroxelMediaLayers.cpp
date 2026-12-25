@@ -1657,7 +1657,7 @@ void FroxelMediaLayers::ReleaseVolumes()
 	span = nullptr;
 	span2 = nullptr;		// M1c
 	ReleaseStirPool();
-	ReleaseStirKernels();
+	stirSet = nullptr;		// R2 P2-1: release binding set referencing freed stir pool while preserving compiled stir PSOs
 	activeSwirlCount = 0;
 	swirlEddies = nullptr;
 	ReleaseBillowMap();		// lane L B2: the map of the mist's top goes with them ( made again when the billows next run )

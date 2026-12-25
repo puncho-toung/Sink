@@ -2943,14 +2943,17 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	break;
 	// ---- END TRACK T ----
-	// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE: unskinned & skinned emissive stage variants (t0 base colour, t1 specular mask) ----
+	// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE + WP-SFX2: unskinned, skinned, and soft+emissive stage variants (t0 base colour, t1 specular mask) ----
 	case BINDING_LAYOUT_TEXTURE_EMISSIVE:
 	case BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG:
 	case BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED:
 	case BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG:
+	case BINDING_LAYOUT_TEXTURE_EMISSIVE_SOFT:
+	case BINDING_LAYOUT_TEXTURE_EMISSIVE_SOFT_FOG:
 	{
 		const bool skinned = ( type == BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED || type == BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG );
-		const bool fog = ( type == BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG || type == BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG );
+		const bool fog = ( type == BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG || type == BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG || type == BINDING_LAYOUT_TEXTURE_EMISSIVE_SOFT_FOG );
+		const bool soft = ( type == BINDING_LAYOUT_TEXTURE_EMISSIVE_SOFT || type == BINDING_LAYOUT_TEXTURE_EMISSIVE_SOFT_FOG );
 
 		if( skinned )
 		{
@@ -2999,6 +3002,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[2].bindings[0].resourceHandle = emSamp0;
 		}
 
+		int nextSetIndex = 3;
 		if( fog )
 		{
 			desc[3].bindings =
@@ -3007,10 +3011,24 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
 				nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
 			};
+			nextSetIndex = 4;
+		}
+		if( soft )
+		{
+			nvrhi::ITexture* softHiZ = ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
+			if( softHiZ == NULL )
+			{
+				softHiZ = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+			}
+			desc[nextSetIndex].bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 2, softParticleParms ),
+				nvrhi::BindingSetItem::Texture_SRV( 16, softHiZ )
+			};
 		}
 	}
 	break;
-	// ---- END WP-E1 / WP-EMISSIVE ----
+	// ---- END WP-E1 / WP-EMISSIVE / WP-SFX2 ----
 	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program ( RenderProgs.cpp ). Written whole every call; the program is
 	// bound only while the pass exists ( DrawSingleInteraction ), so its census buffer is there ----
 	case BINDING_LAYOUT_SSR_GBUFFER:

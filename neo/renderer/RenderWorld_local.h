@@ -316,6 +316,35 @@ struct interactionIndexLight_t
 	int					entries;	// occupied slots: one stays empty, so every probe chain ends
 };
 
+// ---- WP-EMISSIVE-LIGHTS ( SFX-D13 ): Tier-1 zero-entity-slot shadow-casting emissive proxy lights ----
+extern idCVar r_emissiveLights;
+extern idCVar r_emissiveLightMinArea;
+extern idCVar r_emissiveLightMaxClusterSpan;
+extern idCVar r_emissiveLightCone;
+extern idCVar r_emissiveLightShadowSoftness;
+extern idCVar r_emissiveLightSpecular;
+extern idCVar r_emissiveLightMaxDist;
+extern idCVar r_emissiveLightsVolumetric;
+
+struct emissiveProxyLight_t
+{
+	qhandle_t				lightHandle;		// index in lightDefs[]
+	int						areaNum;			// portal area owning the cluster
+	int						emissivePanelId;	// >= 0 if bound to a func_emissive panel dial, else -1
+	const idMaterial*		shader;				// emissive world material
+	idVec3					bulbOrigin;			// validated PointInArea(bulb) == areaNum
+	idVec3					normal;				// unit cluster emission normal
+	idMat3					axis;				// emitter basis (+X = normal)
+	float					area;				// total cluster surface area (sq u)
+	float					diskRadius;			// R = sqrt(area / pi)
+	float					range;				// fixed reference cutoff range [64, 768]
+	idVec3					baseLinearRGB;		// UV-footprint-integrated mean texture*mask linear RGB
+	idList<int, TAG_RENDER>	surfaceNums;		// area surface indices covered by this proxy (for ray-bake skip)
+	bool					materialIsConstant;	// true if shader color/emissive regs have no time/global dependence
+	idVec3					lastUploadedRGB;	// cached last shaderParms[0..2] to skip redundant updates
+};
+// ---- END WP-EMISSIVE-LIGHTS ----
+
 class idRenderWorldLocal : public idRenderWorld
 {
 public:
@@ -713,7 +742,60 @@ public:
 	virtual void				SerializeWorldSplatsRLE( idList<byte>& outBytes ) const override;
 	virtual bool				DeserializeWorldSplatsRLE( const byte* data, int len ) override;
 	// ---- END WP-RR11 ----
+
+	// ---- WP-EMISSIVE-LIGHTS ( SFX-D13 ): authoritative world-owned Tier-1 emissive proxy tables ----
+	idList<emissiveProxyLight_t, TAG_RENDER>		emissiveProxyLights;
+	idList<byte, TAG_RENDER>						lightHandleIsEmissiveProxy;
+	idList<int, TAG_RENDER>							lightHandleToEmissiveProxy;
+	idList<idList<byte, TAG_RENDER>, TAG_RENDER>	areaSurfaceHasEmissiveProxy;
+	bool											emissiveProxyLightsBuilt;
+	bool											lightGridHasBakedFile;
+	bool											lightGridEmissiveProxiesBaked;
+	int												emissivePanelDialSerial;
+	int												emissiveProxyCachedPanelSerial;
+	float											emissiveProxyCachedMinArea;
+	float											emissiveProxyCachedMaxSpan;
+	float											emissiveProxyCachedCone;
+	int												emissiveProxyCachedMode;
+	bool											emissiveProxyCachedActive;
+	float											emissiveProxyCachedScale;
+	float											emissiveProxyCachedLightScale;
+	float											emissiveProxyCachedShadowSoftness;
+	bool											emissiveProxyCachedSpecular;
+	float											emissiveProxyCachedMaxDist;
+	bool											emissiveProxyCachedVolumetric;
+	int												emissiveProxyLastUpdateFrame;
+	bool											emissiveProxyInteractionsBuilt;
+	int												emissiveProxyRebuildPendingFrames;
+	bool											emissiveProxyInteractBuildPending;
+	bool											emissiveProxyCachedIsBake;
+	int												emissiveProxyCachedMaterialFrees;
+
+	bool						AreEmissiveProxiesActive() const;
+	bool						HasEmissiveProxyLights() const
+	{
+		return emissiveProxyLights.Num() > 0;
+	}
+	ID_INLINE bool				IsLightHandleEmissiveProxy( qhandle_t lightHandle ) const
+	{
+		return lightHandle >= 0 && lightHandle < lightHandleIsEmissiveProxy.Num() && lightHandleIsEmissiveProxy[lightHandle] != 0;
+	}
+	const emissiveProxyLight_t*	FindEmissiveProxyByLightHandle( qhandle_t lightHandle ) const;
+	bool						IsAreaSurfaceCoveredByEmissiveProxy( int areaNum, int surfaceNum ) const;
+	idVec3						EvaluateEmissiveProxyRadiance( const emissiveProxyLight_t& proxy, const renderView_t* view, bool isBake, bool reference ) const;
+	void						ClearEmissiveProxyLights( bool freeLightDefs );
+	void						BuildEmissiveProxyLights();
+	void						UpdateEmissiveProxyLights( const viewDef_t* viewDef, const renderView_t* fallbackView = NULL );
+	void						FlushPendingEmissiveProxyWork( bool immediate = false );
+	// ---- END WP-EMISSIVE-LIGHTS ----
 };
+
+// WP-EMISSIVE-LIGHTS (SFX-G4, F1 P0-2): 0 B growth on viewLight_t and idRenderLightLocal;
+// survives R_ReCreateWorldReferences automatically via authoritative idRenderWorldLocal::lightHandleIsEmissiveProxy.
+ID_INLINE bool R_IsEmissiveProxyLight( const idRenderLightLocal* light )
+{
+	return light != NULL && light->world != NULL && light->world->IsLightHandleEmissiveProxy( light->index );
+}
 
 // if an entity / light combination has been evaluated and found to not genrate any surfaces or shadows,
 // the constant INTERACTION_EMPTY will be stored in the interaction table, int contrasts to NULL, which

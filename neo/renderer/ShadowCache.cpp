@@ -952,11 +952,16 @@ int R_ShadowCacheCost( int casters, int size, int sides )
 // they are worth less than the newcomer by a margin, so that two lights of nearly equal value do not take
 // turns. Never a map built this frame ( its build is ordered; with 'nextFrame' the question is about the
 // frame after, when that no longer holds ).
-static int64 R_ShadowCacheVictimKey( const shadowCacheLightRec_t& victim, int value, bool nextFrame )
+static int64 R_ShadowCacheVictimKey( const shadowCacheLightRec_t& victim, int value, bool nextFrame, bool newcomerIsProxy )
 {
 	if( victim.lastUsedFrame != tr.frameCount || victim.size != victim.pick )
 	{
 		return ( int64 )victim.lastUsedFrame;
+	}
+	// WP-EMISSIVE-LIGHTS (F1 P0-4, P1-3): 1-face emissive proxy lights must never evict active in-use non-proxy lights' cached shadow cells.
+	if( newcomerIsProxy && !victim.isProxy && victim.lastUsedFrame == tr.frameCount )
+	{
+		return SHADOWCACHE_KEY_KEPT;
 	}
 	if( !nextFrame && victim.valid && victim.heldThrough == tr.frameCount )
 	{
@@ -1021,7 +1026,7 @@ bool R_ShadowCachePlace( shadowCacheLightRec_t& rec, int size, int sides, int va
 				continue;
 			}
 			lastOwner = owner;
-			const int64 ownerKey = R_ShadowCacheVictimKey( s.recs[owner - 1], value, nextFrame );
+			const int64 ownerKey = R_ShadowCacheVictimKey( s.recs[owner - 1], value, nextFrame, rec.isProxy );
 			key = ( ownerKey == SHADOWCACHE_KEY_KEPT ) ? SHADOWCACHE_KEY_KEPT : Max( key, ownerKey );
 		}
 		if( key == SHADOWCACHE_KEY_KEPT )
@@ -1116,6 +1121,7 @@ shadowCacheLightRec_t* R_ShadowCacheClaimRec( const idRenderLightLocal* light )
 		rec.shapeFrame = ( light->uniqueId < s.mapStartId ) ? SHADOWCACHE_LONG_AGO : tr.frameCount;
 		s.recsHigh = Max( s.recsHigh, light->index + 1 );
 	}
+	rec.isProxy = R_IsEmissiveProxyLight( light );
 	return &rec;
 }
 
