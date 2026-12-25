@@ -283,6 +283,8 @@ idSoundHardware_Mixer::idSoundHardware_Mixer() : gate( 1 ), inBlock( 0 ), pulls(
 	reverbRefusedSerial = ~0u;
 	vuMeterRMS = vuMeterPeak = NULL;
 	lastResetTime = streamChannels = 0;
+	endpointNotifyPending = false;
+	endpointNotifyTime = 0;
 	memset( blockTimes, 0, sizeof( blockTimes ) );
 	blockTimeIndex = lateBlocks = 0;
 	lastSequence = 0;
@@ -372,6 +374,8 @@ void idSoundHardware_Mixer::Init()
 {
 	assert( idLib::IsMainThread() );
 	assert( gate.load( std::memory_order_seq_cst ) != 0 );
+	endpointNotifyPending = false;
+	endpointNotifyTime = 0;
 	maxPublishWaitUs.store( 0, std::memory_order_relaxed ); //puncho - DR-318: a new reporting interval.
 	reportedMaxPublishWaitUs = 0;
 	cmdSystem->AddCommand( "listDevices", idSoundSink_XAudio2::ListDevices, 0, "Lists the connected sound devices", NULL );
@@ -664,6 +668,8 @@ void idSoundHardware_Mixer::Shutdown()
 	extern void CinematicAudio_XAudio2_ShutdownAll();
 	CinematicAudio_XAudio2_ShutdownAll();
 	sink.Close();
+	endpointNotifyPending = false;
+	endpointNotifyTime = 0;
 	lastMasterGain = -1.0f;
 	hudLatencyFrames = 0;
 	hudLatencyMs = -1000;
@@ -1214,8 +1220,11 @@ void idSoundHardware_Mixer::Update()
 	AssertOutsideSampleFree();
 #endif
 	assert( idLib::IsMainThread() );
-	if( sink.Lost() )
+	HRESULT criticalHr = S_OK;
+	if( sink.Lost( &criticalHr ) )
 	{
+		idLib::Warning( "sound sink: XAudio2 critical error (0x%08x); scheduling restart", ( unsigned int )criticalHr );
+		endpointNotifyPending = false;
 		soundSystemLocal.SetNeedsRestart();
 	}
 	if( !sink.IsOpen() )
@@ -1227,6 +1236,19 @@ void idSoundHardware_Mixer::Update()
 			Init();
 		}
 		return;
+	}
+	if( sink.ConsumeEndpointNotify() )
+	{
+		endpointNotifyPending = true;
+		endpointNotifyTime = Sys_Milliseconds();
+	}
+	if( endpointNotifyPending && ( ( unsigned int )Sys_Milliseconds() - ( unsigned int )endpointNotifyTime ) >= 250u )
+	{
+		endpointNotifyPending = false;
+		if( sink.ShouldRestartForEndpointChange() )
+		{
+			soundSystemLocal.SetNeedsRestart();
+		}
 	}
 	float values[NUM_SETTINGS];
 	for( int i = 0; i < NUM_SETTINGS; i++ )

@@ -45,13 +45,14 @@ void CinematicAudio_XAudio2_ShutdownAll()
 	{
 		if( s_liveCinematicAudio[ i ] != NULL )
 		{
-			s_liveCinematicAudio[ i ]->ShutdownAudio();
+			s_liveCinematicAudio[ i ]->DestroyVoiceForRestart();
 		}
 	}
 }
 
 CinematicAudio_XAudio2::CinematicAudio_XAudio2():
-	pMusicSourceVoice1( NULL )
+	pMusicSourceVoice1( NULL ),
+	failedXAudio2( NULL )
 {
 	s_liveCinematicAudio.AddUnique( this );
 }
@@ -62,31 +63,53 @@ CinematicAudio_XAudio2::~CinematicAudio_XAudio2()
 	s_liveCinematicAudio.Remove( this );
 }
 
-// SRS - Implement the voice callback interface to determine when audio buffers can be freed
-class VoiceCallback : public IXAudio2VoiceCallback
+void CinematicAudio_XAudio2::FreeAudioBuffer( void* data )
 {
-public:
-	// SRS - We must free the audio buffer once it has finished playing
-	void OnBufferEnd( void* data )
+	if( data == NULL )
 	{
-#if defined(USE_FFMPEG)
-		av_freep( &data );
-#elif defined(USE_BINKDEC)
-		Mem_Free( data );
-		data = NULL;
-#endif
+		return;
 	}
-	//Unused methods are stubs
-	void OnBufferStart( void* pBufferContext ) { }
-	void OnLoopEnd( void* pBufferContext ) { }
-	void OnStreamEnd() { }
-	void OnVoiceError( void* pBufferContext, HRESULT Error ) { }
-	void OnVoiceProcessingPassEnd() { }
-	void OnVoiceProcessingPassStart( UINT32 BytesRequired ) { }
-};
+#if defined(USE_FFMPEG)
+	av_freep( &data );
+#elif defined(USE_BINKDEC)
+	Mem_Free( data );
+#endif
+}
 
-VoiceCallback voiceCallback;
-// SRS end
+void CinematicAudio_XAudio2::DrainInFlightBuffers()
+{
+	idList<void*> pending;
+	{
+		idScopedCriticalSection lock( inFlightMutex );
+		if( inFlightBuffers.Num() > 0 )
+		{
+			pending = inFlightBuffers;
+			inFlightBuffers.Clear();
+		}
+	}
+	for( int i = 0; i < pending.Num(); i++ )
+	{
+		FreeAudioBuffer( pending[ i ] );
+	}
+}
+
+void STDMETHODCALLTYPE CinematicAudio_XAudio2::OnBufferEnd( void* data )
+{
+	bool removed = false;
+	{
+		idScopedCriticalSection lock( inFlightMutex );
+		const int idx = inFlightBuffers.FindIndex( data );
+		if( idx >= 0 )
+		{
+			inFlightBuffers.RemoveIndexFast( idx );
+			removed = true;
+		}
+	}
+	if( removed )
+	{
+		FreeAudioBuffer( data );
+	}
+}
 
 void CinematicAudio_XAudio2::InitAudio( void* audioContext )
 {
@@ -179,31 +202,43 @@ void CinematicAudio_XAudio2::InitAudio( void* audioContext )
 	exvoice.Samples.wValidBitsPerSample = voiceFormatcine.wBitsPerSample;
 	exvoice.Samples.wSamplesPerBlock = voiceFormatcine.wBitsPerSample;
 	exvoice.SubFormat = use_ext ? KSDATAFORMAT_SUBTYPE_IEEE_FLOAT : KSDATAFORMAT_SUBTYPE_PCM;
+	cachedExVoice = exvoice;
+	hasAudioFormat = true;
+	failedXAudio2 = NULL;
 	// Use the XAudio2 that the game has initialized instead of making our own
 	// SRS - Hook up the voice callback interface to get notice when audio buffers can be freed
-	if( soundSystemLocal.GetIXAudio2() )
+	IXAudio2* xa2 = ( IXAudio2* )soundSystemLocal.GetIXAudio2();
+	if( xa2 != NULL )
 	{
 		//puncho - R-E6-32: check the result; a failed create leaves no voice, and PlayAudio then plays nothing
-		HRESULT hr = ( ( IXAudio2* )soundSystemLocal.GetIXAudio2() )->CreateSourceVoice( &pMusicSourceVoice1, ( WAVEFORMATEX* )&exvoice, XAUDIO2_VOICE_USEFILTER, XAUDIO2_DEFAULT_FREQ_RATIO, &voiceCallback );
+		HRESULT hr = xa2->CreateSourceVoice( &pMusicSourceVoice1, ( WAVEFORMATEX* )&exvoice, XAUDIO2_VOICE_USEFILTER, XAUDIO2_DEFAULT_FREQ_RATIO, this );
 		if( FAILED( hr ) )
 		{
 			common->Warning( "Cinematic audio: CreateSourceVoice failed (0x%08x) for %d channels\n", ( unsigned int )hr, ( int )voiceFormatcine.nChannels );
 			pMusicSourceVoice1 = NULL;
+			failedXAudio2 = xa2;
 		}
 	}
 }
 
 void CinematicAudio_XAudio2::PlayAudio( uint8_t* data, int size )
 {
+	IXAudio2* xa2 = ( IXAudio2* )soundSystemLocal.GetIXAudio2();
+	if( pMusicSourceVoice1 == NULL && hasAudioFormat && xa2 != NULL && xa2 != failedXAudio2 )
+	{
+		HRESULT hr = xa2->CreateSourceVoice( &pMusicSourceVoice1, ( WAVEFORMATEX* )&cachedExVoice, XAUDIO2_VOICE_USEFILTER, XAUDIO2_DEFAULT_FREQ_RATIO, this );
+		if( FAILED( hr ) )
+		{
+			common->Warning( "Cinematic audio: CreateSourceVoice failed on recreate (0x%08x) for %d channels\n", ( unsigned int )hr, ( int )cachedExVoice.Format.nChannels );
+			pMusicSourceVoice1 = NULL;
+			failedXAudio2 = xa2;
+		}
+	}
+
 	//puncho - R-E6-32: no voice (a failed or missing create): free the buffer as a failed submit does, and play nothing
 	if( pMusicSourceVoice1 == NULL )
 	{
-#if defined(USE_FFMPEG)
-		av_freep( &data );
-#elif defined(USE_BINKDEC)
-		Mem_Free( data );
-		data = NULL;
-#endif
+		FreeAudioBuffer( data );
 		return;
 	}
 
@@ -217,17 +252,29 @@ void CinematicAudio_XAudio2::PlayAudio( uint8_t* data, int size )
 	Packet.LoopLength = 0;
 	Packet.LoopCount = 0;
 	Packet.pContext = ( BYTE* )data;	// SRS - Pass the audio buffer pointer to the voice callback methods so it can be freed when buffer playback is finished
+	{
+		idScopedCriticalSection lock( inFlightMutex );
+		inFlightBuffers.Append( data );
+	}
 	HRESULT hr;
 	if( FAILED( hr = pMusicSourceVoice1->SubmitSourceBuffer( &Packet ) ) )
 	{
 		// SRS - We should free the audio buffer if XAudio2 buffer submit failed
-#if defined(USE_FFMPEG)
-		av_freep( &data );
-#elif defined(USE_BINKDEC)
-		Mem_Free( data );
-		data = NULL;
-#endif
-		int fail = 1;
+		bool removed = false;
+		{
+			idScopedCriticalSection lock( inFlightMutex );
+			const int idx = inFlightBuffers.FindIndex( data );
+			if( idx >= 0 )
+			{
+				inFlightBuffers.RemoveIndexFast( idx );
+				removed = true;
+			}
+		}
+		if( removed )
+		{
+			FreeAudioBuffer( data );
+		}
+		return;
 	}
 
 	// Play the source voice
@@ -246,13 +293,21 @@ void CinematicAudio_XAudio2::ResetAudio()
 	}
 }
 
-void CinematicAudio_XAudio2::ShutdownAudio()
+void CinematicAudio_XAudio2::DestroyVoiceForRestart()
 {
-	if( pMusicSourceVoice1 )
+	failedXAudio2 = NULL;
+	if( pMusicSourceVoice1 != NULL )
 	{
 		pMusicSourceVoice1->Stop();
 		pMusicSourceVoice1->FlushSourceBuffers();
 		pMusicSourceVoice1->DestroyVoice();
 		pMusicSourceVoice1 = NULL;
 	}
+	DrainInFlightBuffers();
+}
+
+void CinematicAudio_XAudio2::ShutdownAudio()
+{
+	DestroyVoiceForRestart();
+	hasAudioFormat = false;
 }

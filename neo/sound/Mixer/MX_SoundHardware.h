@@ -262,6 +262,8 @@ private:
 	idDebugGraph*		vuMeterRMS;
 	idDebugGraph*		vuMeterPeak;
 	int					lastResetTime;
+	bool				endpointNotifyPending;
+	int					endpointNotifyTime;
 	float				settingValues[NUM_SETTINGS];
 	bool				hdrOn;
 	bool				meters;

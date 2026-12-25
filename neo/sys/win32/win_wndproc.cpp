@@ -353,11 +353,14 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 			break;
 		}
 		case WM_SYSCOMMAND:
-			if( wParam == SC_SCREENSAVE || wParam == SC_KEYMENU || wParam == SC_MAXIMIZE )
+		{
+			const WPARAM sysCmd = wParam & 0xFFF0;
+			if( sysCmd == SC_SCREENSAVE || sysCmd == SC_KEYMENU || sysCmd == SC_MAXIMIZE )
 			{
 				return 0;
 			}
 			break;
+		}
 
 		case WM_SYSKEYDOWN:
 			if( wParam == 13 )  	// alt-enter toggles full-screen

@@ -27,7 +27,7 @@
 #ifndef __CINEMATIC_AUDIO_XA2_H__
 #define __CINEMATIC_AUDIO_XA2_H__
 
-class CinematicAudio_XAudio2: public CinematicAudio
+class CinematicAudio_XAudio2 : public CinematicAudio, private IXAudio2VoiceCallback
 {
 public:
 	CinematicAudio_XAudio2();
@@ -36,10 +36,28 @@ public:
 	void PlayAudio( uint8_t* data, int size );
 	void ResetAudio();
 	void ShutdownAudio();
+	void DestroyVoiceForRestart();
+
 private:
+	STDMETHOD_( void, OnVoiceProcessingPassStart )( THIS_ UINT32 bytesRequired ) {}
+	STDMETHOD_( void, OnVoiceProcessingPassEnd )( THIS ) {}
+	STDMETHOD_( void, OnStreamEnd )( THIS ) {}
+	STDMETHOD_( void, OnBufferStart )( THIS_ void* context ) {}
+	STDMETHOD_( void, OnBufferEnd )( THIS_ void* context );
+	STDMETHOD_( void, OnLoopEnd )( THIS_ void* context ) {}
+	STDMETHOD_( void, OnVoiceError )( THIS_ void* context, HRESULT error ) {}
+
+	static void				FreeAudioBuffer( void* data );
+	void					DrainInFlightBuffers();
+
 	WAVEFORMATEX			voiceFormatcine = { 0 };
+	WAVEFORMATEXTENSIBLE	cachedExVoice = {};
+	bool					hasAudioFormat = false;
 	IXAudio2SourceVoice*	pMusicSourceVoice1;
+	IXAudio2*				failedXAudio2;
 	XAUDIO2_BUFFER			Packet = { 0 };
+	idSysMutex				inFlightMutex;
+	idList<void*>			inFlightBuffers;
 };
 
 void CinematicAudio_XAudio2_ShutdownAll();
