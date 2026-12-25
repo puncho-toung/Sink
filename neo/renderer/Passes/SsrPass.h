@@ -189,6 +189,7 @@ public:
 	bool					PrepareForRt( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, const froxelFogParms_t* fogParms, bool forceRt = false, bool hasPprRt = false, bool isCheckerboard = false );
 	void					SetResolveForceRt( nvrhi::ICommandList* commandList, bool forceRt, bool hasPprRt = false, bool isCheckerboard = false );
 	void					ClearFogCache();
+	void					ResetForLevelLoad();
 	bool					Resolve( nvrhi::ICommandList* commandList );		// after TraceAndResolve, timed apart
 	nvrhi::ITexture*		TraceTexture() const { return m_Trace.Get(); }
 	nvrhi::IBuffer*			TraceConstantsBuffer() const { return m_TraceConstants.Get(); }

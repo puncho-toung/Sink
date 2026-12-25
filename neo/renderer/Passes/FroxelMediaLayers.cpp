@@ -336,7 +336,7 @@ void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { layout };
 		pipelineDesc.CS = shader;
-		pipeline = device->createComputePipeline( pipelineDesc );
+		pipeline = R_CreateComputePipelineTimed( device, pipelineDesc );
 	}
 	// the look bite: the kernel with its options, on the same layout
 	lookShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_media_layers_look", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
@@ -345,7 +345,7 @@ void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { layout };
 		pipelineDesc.CS = lookShader;
-		lookPipeline = device->createComputePipeline( pipelineDesc );
+		lookPipeline = R_CreateComputePipelineTimed( device, pipelineDesc );
 	}
 	if( !lookPipeline )
 	{
@@ -358,7 +358,7 @@ void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { layout };
 		pipelineDesc.CS = fieldShader;
-		fieldPipeline = device->createComputePipeline( pipelineDesc );
+		fieldPipeline = R_CreateComputePipelineTimed( device, pipelineDesc );
 	}
 	if( !fieldPipeline )
 	{
@@ -463,7 +463,7 @@ void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout
 				nvrhi::ComputePipelineDesc pipelineDesc;
 				pipelineDesc.bindingLayouts = { injectLayouts[g] };
 				pipelineDesc.CS = shaders[c][w];
-				injectPipelines[c][g][w] = device->createComputePipeline( pipelineDesc );
+				injectPipelines[c][g][w] = R_CreateComputePipelineTimed( device, pipelineDesc );
 			}
 		}
 	}
@@ -489,7 +489,7 @@ void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout
 				nvrhi::ComputePipelineDesc pipelineDesc;
 				pipelineDesc.bindingLayouts = { shadowLayouts[g] };
 				pipelineDesc.CS = shader;
-				shadowPipelines[c][g][w] = device->createComputePipeline( pipelineDesc );
+				shadowPipelines[c][g][w] = R_CreateComputePipelineTimed( device, pipelineDesc );
 			}
 		}
 	}
@@ -542,7 +542,7 @@ bool FroxelMediaLayers::InitBillows()
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { billowMapLayout };
 		pipelineDesc.CS = billowMapShader;
-		billowMapPipeline = device->createComputePipeline( pipelineDesc );
+		billowMapPipeline = R_CreateComputePipelineTimed( device, pipelineDesc );
 	}
 	nvrhi::BufferDesc mapConstantDesc;
 	mapConstantDesc.byteSize = sizeof( billowMapConstants_t );
@@ -578,7 +578,7 @@ bool FroxelMediaLayers::InitBillows()
 					nvrhi::ComputePipelineDesc pipelineDesc;
 					pipelineDesc.bindingLayouts = { shadowLayouts[g] };
 					pipelineDesc.CS = billowShader;
-					shadowBillowPipelines[c][g][w] = device->createComputePipeline( pipelineDesc );
+					shadowBillowPipelines[c][g][w] = R_CreateComputePipelineTimed( device, pipelineDesc );
 				}
 			}
 		}
@@ -682,7 +682,7 @@ bool FroxelMediaLayers::InitStirKernels()
 		nvrhi::ComputePipelineDesc pDesc;
 		pDesc.bindingLayouts = { stirLayout };
 		pDesc.CS = stirShader;
-		stirPipeline = device->createComputePipeline( pDesc );
+		stirPipeline = R_CreateComputePipelineTimed( device, pDesc );
 	}
 	nvrhi::BufferDesc cDesc;
 	cDesc.byteSize = sizeof( stirStepConstants_t );
@@ -1620,6 +1620,36 @@ void FroxelMediaLayers::InvalidateInjectSets()
 		}
 	}
 	InvalidateShadowSets();
+}
+
+void FroxelMediaLayers::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): clear external binding sets & world/view pointers while preserving all compiled compute PSOs
+	Reset();
+	InvalidateInjectSets();
+	kernelSet = nullptr;
+	memset( kernelSetKey, 0, sizeof( kernelSetKey ) );
+	billowMapSet = nullptr;
+	memset( billowMapSetKey, 0, sizeof( billowMapSetKey ) );
+	billowMapValid = false;
+	billowMapDirty = false;
+	billowParmsWritten = false;
+	uploadedViewDef = NULL;
+	uploadedFrame = -1;
+	prevWorld = NULL;
+	stirWorld = NULL;
+	view = NULL;
+	probeValid = false;
+}
+
+void FroxelMediaLayers::WarmUpPipelines()
+{
+	if( device == nullptr )
+	{
+		return;
+	}
+	InitBillows();
+	InitStirKernels();
 }
 
 void FroxelMediaLayers::ReleaseVolumes()

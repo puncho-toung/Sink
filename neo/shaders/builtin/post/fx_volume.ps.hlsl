@@ -347,13 +347,17 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float2 topScreenDistort = ( topType >= 2u ) ? topDistort : float2( 0.0, 0.0 );
 	const float2 totalDistort = ( bottomScreenDistort + topScreenDistort ) * ( volMask * opacity );
 
+	const float2 copyUvScale = g_Fx.sceneTexParms.xy;
+	const float2 copyUvOffset = float2( g_Fx.projParms.w, g_Fx.volumeFeather.w );
 	const float2 sceneMinUV = g_Fx.sceneTexParms.zw;
 	const float2 sceneMaxUV = g_Fx.sceneClampParms.xy;
-	const float2 sceneUV0 = clamp( fragment.position.xy * g_Fx.sceneTexParms.xy, sceneMinUV, sceneMaxUV );
+	const float2 viewUV0 = ( fragment.position.xy - g_Fx.viewportParms.xy ) * g_Fx.viewportParms.zw;
+	const float2 sceneUV0 = clamp( viewUV0 * copyUvScale + copyUvOffset, sceneMinUV, sceneMaxUV );
 	const float2 rawOffsetUV = clamp( totalDistort * 0.04, float2( -0.15, -0.15 ), float2( 0.15, 0.15 ) );
-	float2 sampleUV = clamp( sceneUV0 + rawOffsetUV, sceneMinUV, sceneMaxUV );
+	float2 sampleUV = clamp( sceneUV0 + rawOffsetUV * copyUvScale, sceneMinUV, sceneMaxUV );
 
-	const int2 px1 = clamp( int2( sampleUV / g_Fx.sceneTexParms.xy ), pxMin, pxMax );
+	const float2 vpSizePx = float2( pxSize );
+	const int2 px1 = clamp( int2( fragment.position.xy + rawOffsetUV * vpSizePx ), pxMin, pxMax );
 	const float sceneDepth1 = FxLinearizeDepth( t_SceneDepth.Load( int3( px1, 0 ) ).r, g_Fx.camFwd.w, g_Fx.projParms.x );
 	if( sceneDepth1 < tSlice - 2.0 )
 	{

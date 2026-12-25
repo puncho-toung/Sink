@@ -59,6 +59,116 @@ void VolumetricFogPass::ClearSkyMask()
 	m_SkyMaskView = NULL;
 }
 
+void VolumetricFogPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): purge external binding caches, raw world/view pointers, and temporal history
+	// while keeping all compiled compute/graphics PSOs (including m_ApplyPipelines, m_SkyMaskResolvePipelines, and FroxelMediaLayers PSOs).
+	InvalidateInjectSets();
+	m_SliceMaskSet = nullptr;
+	memset( m_SliceMaskSetKey, 0, sizeof( m_SliceMaskSetKey ) );
+	m_HistoryValid = false;
+	m_HistoryFrame = -1;
+	m_PrevNumRecords = 0;
+	m_PrevBoxValid = false;
+	m_PrevFallbackStamp = 0;
+	m_LastLightGridWorld = NULL;
+	m_RenderedView = NULL;
+	m_CurrentFogParmsValid = false;
+	m_FogLightPath = false;
+	m_ApplyTarget = nullptr;
+	m_ApplyColor = NULL;
+	m_SkyMaskResolveTarget = nullptr;
+	m_SkyMaskResolveColor = NULL;
+	ClearSkyMask();
+	m_ProbeWait = 0;
+	m_ProbeStaged = false;
+	m_ProbeHasPixel = false;
+	m_ProbeHasPixelLate = false;
+	m_ProbeLateColor = NULL;
+	m_ProbeLateView = NULL;
+	m_Layers.ResetForLevelLoad();
+}
+
+void VolumetricFogPass::WarmUpPipelines( nvrhi::IFramebuffer* applyColorFB, nvrhi::Format applyColorFmt, uint32_t applySamples, nvrhi::IFramebuffer* skyMaskFB, nvrhi::Format skyMaskFmt )
+{
+	if( !m_Device )
+	{
+		return;
+	}
+	if( applyColorFB != nullptr && m_ApplyVS && m_ApplyLayout )
+	{
+		if( m_ApplyColorFormat != applyColorFmt || m_ApplySampleCount != applySamples )
+		{
+			for( int i = 0; i < 3; i++ )
+			{
+				m_ApplyPipelines[i] = nullptr;
+			}
+			m_ApplyColorFormat = applyColorFmt;
+			m_ApplySampleCount = applySamples;
+		}
+		auto warmApplyVariant = [&]( int variant, nvrhi::IShader* ps )
+		{
+			if( ps == nullptr || m_ApplyPipelines[variant] )
+			{
+				return;
+			}
+			nvrhi::GraphicsPipelineDesc psoDesc;
+			psoDesc.bindingLayouts = { m_ApplyLayout };
+			psoDesc.VS = m_ApplyVS;
+			psoDesc.PS = ps;
+			psoDesc.primType = nvrhi::PrimitiveType::TriangleList;
+			psoDesc.renderState.rasterState.setCullNone();
+			psoDesc.renderState.depthStencilState.depthTestEnable = false;
+			psoDesc.renderState.depthStencilState.depthWriteEnable = false;
+			psoDesc.renderState.depthStencilState.stencilEnable = false;
+			psoDesc.renderState.blendState.targets[0].blendEnable = true;
+			psoDesc.renderState.blendState.targets[0].srcBlend = nvrhi::BlendFactor::One;
+			psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::SrcAlpha;
+			psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::Zero;
+			psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
+			m_ApplyPipelines[variant] = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, applyColorFB );
+		};
+		if( applySamples > 1u )
+		{
+			warmApplyVariant( 1, m_ApplyPSMsaa );
+			warmApplyVariant( 2, m_ApplyPSMsaaSky );
+		}
+		else
+		{
+			warmApplyVariant( 0, m_ApplyPS );
+		}
+	}
+
+	if( applySamples > 1u && skyMaskFB != nullptr && m_ApplyVS && m_SkyMaskResolveLayout )
+	{
+		if( m_SkyMaskResolveFormat != skyMaskFmt )
+		{
+			for( int i = 0; i < 3; i++ )
+			{
+				m_SkyMaskResolvePipelines[i] = nullptr;
+			}
+			m_SkyMaskResolveFormat = skyMaskFmt;
+		}
+		const int c = ( applySamples >= 8u ) ? 2 : ( applySamples >= 4u ) ? 1 : 0;
+		if( m_SkyMaskResolvePS[c] && !m_SkyMaskResolvePipelines[c] )
+		{
+			nvrhi::GraphicsPipelineDesc psoDesc;
+			psoDesc.bindingLayouts = { m_SkyMaskResolveLayout };
+			psoDesc.VS = m_ApplyVS;
+			psoDesc.PS = m_SkyMaskResolvePS[c];
+			psoDesc.primType = nvrhi::PrimitiveType::TriangleList;
+			psoDesc.renderState.rasterState.setCullNone();
+			psoDesc.renderState.rasterState.enableScissor();
+			psoDesc.renderState.depthStencilState.depthTestEnable = false;
+			psoDesc.renderState.depthStencilState.depthWriteEnable = false;
+			psoDesc.renderState.depthStencilState.stencilEnable = false;
+			m_SkyMaskResolvePipelines[c] = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, skyMaskFB );
+		}
+	}
+
+	m_Layers.WarmUpPipelines();
+}
+
 bool VolumetricFogPass::ResolveSkyMaskFromMsaa( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::ITexture* mask, nvrhi::ITexture* maskMsaa, int sampleCount )
 {
 	if( mask == NULL || maskMsaa == NULL || !m_ApplyVS || !m_SkyMaskResolveLayout )
@@ -70,13 +180,18 @@ bool VolumetricFogPass::ResolveSkyMaskFromMsaa( nvrhi::ICommandList* commandList
 	{
 		return false;
 	}
+	const nvrhi::Format maskFmt = mask->getDesc().format;
 	if( !m_SkyMaskResolveTarget || m_SkyMaskResolveColor != mask )
 	{
 		m_SkyMaskResolveTarget = m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( mask ) );
 		m_SkyMaskResolveColor = mask;
-		for( int i = 0; i < 3; i++ )
+		if( m_SkyMaskResolveFormat != maskFmt )
 		{
-			m_SkyMaskResolvePipelines[i] = nullptr;
+			for( int i = 0; i < 3; i++ )
+			{
+				m_SkyMaskResolvePipelines[i] = nullptr;
+			}
+			m_SkyMaskResolveFormat = maskFmt;
 		}
 	}
 	if( !m_SkyMaskResolveTarget )
@@ -95,7 +210,7 @@ bool VolumetricFogPass::ResolveSkyMaskFromMsaa( nvrhi::ICommandList* commandList
 		psoDesc.renderState.depthStencilState.depthTestEnable = false;
 		psoDesc.renderState.depthStencilState.depthWriteEnable = false;
 		psoDesc.renderState.depthStencilState.stencilEnable = false;
-		m_SkyMaskResolvePipelines[c] = m_Device->createGraphicsPipeline( psoDesc, m_SkyMaskResolveTarget );
+		m_SkyMaskResolvePipelines[c] = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_SkyMaskResolveTarget );
 	}
 	if( !m_SkyMaskResolvePipelines[c] )
 	{
@@ -1260,9 +1375,14 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 	{
 		m_ApplyTarget = m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( color ) );
 		m_ApplyColor = color;
-		for( int i = 0; i < 3; i++ )
+		if( m_ApplyColorFormat != colorDesc.format || m_ApplySampleCount != colorDesc.sampleCount )
 		{
-			m_ApplyPipelines[i] = nullptr;	// a pipeline is made for a framebuffer's formats
+			for( int i = 0; i < 3; i++ )
+			{
+				m_ApplyPipelines[i] = nullptr;	// a pipeline is made for a framebuffer's formats
+			}
+			m_ApplyColorFormat = colorDesc.format;
+			m_ApplySampleCount = colorDesc.sampleCount;
 		}
 	}
 	if( !m_ApplyPipelines[ variant ] )
@@ -1283,7 +1403,7 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 		psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::SrcAlpha;
 		psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::Zero;
 		psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
-		m_ApplyPipelines[ variant ] = m_Device->createGraphicsPipeline( psoDesc, m_ApplyTarget );
+		m_ApplyPipelines[ variant ] = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_ApplyTarget );
 	}
 	if( !m_ApplyPipelines[ variant ] )
 	{

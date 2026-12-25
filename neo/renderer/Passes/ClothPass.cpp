@@ -784,6 +784,30 @@ void ClothPass::UnregisterSlotHandles()
 	}
 }
 
+void ClothPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): clear per-level slot bindings & history while keeping compiled PSO, BindingLayout, and static GPU buffers
+	UnregisterSlotHandles();
+	if( m_PublishLive )
+	{
+		for( int s = 0; s < MAX_SLOTS; s++ )
+		{
+			s_SlotRestUploadedPanelId[s].store( 0, std::memory_order_release );
+		}
+	}
+	m_LastDispatchedFrame = -1;
+	m_IdleFrames = 0;
+	memset( m_Slots, 0, sizeof( m_Slots ) );
+	for( int s = 0; s < MAX_SLOTS; s++ )
+	{
+		m_Slots[s].boundPanelId = -1;
+		m_Slots[s].lastSimFrame = -1;
+		m_Slots[s].lastWriteBank = -1;
+		m_Slots[s].lastWriteFrame = -1;
+		m_Slots[s].hasValidState = false;
+	}
+}
+
 void ClothPass::ReleaseGpuResources()
 {
 	UnregisterSlotHandles();
@@ -888,7 +912,7 @@ bool ClothPass::EnsurePipeline()
 		nvrhi::ComputePipelineDesc psoDesc;
 		psoDesc.CS = curShader;
 		psoDesc.bindingLayouts = { m_BindingLayout };
-		m_Pso = m_Device->createComputePipeline( psoDesc );
+		m_Pso = R_CreateComputePipelineTimed( m_Device, psoDesc );
 		if( !m_Pso )
 		{
 			return false;

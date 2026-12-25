@@ -1703,7 +1703,7 @@ static bool R_LightSetsGpuReady()
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { lsGpu.layout };
 		pipelineDesc.CS = lsGpu.shaders[i];
-		lsGpu.pipelines[i] = device->createComputePipeline( pipelineDesc );
+		lsGpu.pipelines[i] = R_CreateComputePipelineTimed( device, pipelineDesc );
 		if( !lsGpu.pipelines[i] && ( i >> 1 ) )
 		{
 			lsGpu.packedOk = false;

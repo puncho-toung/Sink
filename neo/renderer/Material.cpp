@@ -154,12 +154,12 @@ void idMaterial::CommonInit()
 	retroFalloff = 1.0f;
 	retroDispersion = 0.0f;
 	// ---- END WP-RETRO ----
-	// ---- WP-E1 ( Wave 2C ) ----
+	// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE ( SFX-D1 ) ----
 	emissiveScaleReg = -1;
 	emissiveBakeReg = -1;
 	emissiveBaseReg = -1;
-	emissiveMaskStrength = 1.0f;
-	emissiveMaskMode = EMISSIVE_MASK_AUTO;
+	emissiveMaskStrength = 0.0f;
+	emissiveMaskMode = EMISSIVE_MASK_NONE;
 	emissiveSpecImage = NULL;
 	// ---- END WP-E1 ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
@@ -721,8 +721,8 @@ int idMaterial::ResolveEmissiveMask( idImage** outImage, float& outStrength ) co
 	{
 		return emissiveMaskMode;
 	}
-	// AUTO: an RMAO map's red is roughness, so it masks by gloss; any other map's red is the specular strength
-	if( emissiveSpecImage->GetUsage() == TD_SPECULAR || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAO || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAOD )
+	// AUTO: an RMAO map's red is roughness, so it masks by gloss; any other map's red (including legacy TD_SPECULAR) is the specular strength
+	if( emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAO || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAOD )
 	{
 		return EMISSIVE_MASK_GLOSS;
 	}

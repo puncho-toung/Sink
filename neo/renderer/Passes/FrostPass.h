@@ -49,6 +49,8 @@ public:
 								idVec2& outMip0InvSize,
 								idVec2& outUvScale );
 	void				ReleaseImages();
+	void				ResetForLevelLoad();
+	void				WarmUpPipelines();
 
 private:
 	void				ReleaseChain( bool dropBackendBindings );

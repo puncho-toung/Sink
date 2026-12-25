@@ -88,6 +88,15 @@ static const gtaoSettings_t gtaoQualityLevels[4] =
 GtaoPass::Settings
 ========================
 */
+void GtaoPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): clear external BindingSet cache & temporal history while keeping all compiled compute PSOs
+	m_Sets.Clear();
+	m_HistoryFrame = -1;
+	m_HistoryUsed = -1;
+	memset( m_HistoryRect, 0, sizeof( m_HistoryRect ) );
+}
+
 void GtaoPass::Settings( gtaoSettings_t& settings )
 {
 	settings = gtaoQualityLevels[ idMath::ClampInt( 0, 3, r_gtaoQuality.GetInteger() ) ];
@@ -298,13 +307,13 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	nvrhi::ComputePipelineDesc pipelineDesc;
 	pipelineDesc.bindingLayouts = { m_DepthLayout };
 	pipelineDesc.CS = m_DepthShader;
-	m_DepthPipeline = m_Device->createComputePipeline( pipelineDesc );
+	m_DepthPipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	pipelineDesc.bindingLayouts = { m_TemporalLayout };
 	pipelineDesc.CS = m_TemporalShader;
-	m_TemporalPipeline = m_Device->createComputePipeline( pipelineDesc );
+	m_TemporalPipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	pipelineDesc.bindingLayouts = { m_UpscaleLayout };
 	pipelineDesc.CS = m_UpscaleShader;
-	m_UpscalePipeline = m_Device->createComputePipeline( pipelineDesc );
+	m_UpscalePipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	if( !m_DepthPipeline || !m_TemporalPipeline || !m_UpscalePipeline )
 	{
 		return;
@@ -315,7 +324,7 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 		{
 			pipelineDesc.bindingLayouts = { m_MainLayout };
 			pipelineDesc.CS = m_MainShaders[bitmask][steps];
-			m_MainPipelines[bitmask][steps] = m_Device->createComputePipeline( pipelineDesc );
+			m_MainPipelines[bitmask][steps] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 			if( !m_MainPipelines[bitmask][steps] )
 			{
 				return;
@@ -326,7 +335,7 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	{
 		pipelineDesc.bindingLayouts = { m_DenoiseLayout };
 		pipelineDesc.CS = m_DenoiseShaders[kernel];
-		m_DenoisePipelines[kernel] = m_Device->createComputePipeline( pipelineDesc );
+		m_DenoisePipelines[kernel] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 		if( !m_DenoisePipelines[kernel] )
 		{
 			return;
@@ -410,10 +419,10 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 			nvrhi::ComputePipelineDesc bentPipelineDesc;
 			bentPipelineDesc.bindingLayouts = { m_TemporalBentLayout };
 			bentPipelineDesc.CS = m_TemporalBentShader;
-			m_TemporalBentPipeline = m_Device->createComputePipeline( bentPipelineDesc );
+			m_TemporalBentPipeline = R_CreateComputePipelineTimed( m_Device, bentPipelineDesc );
 			bentPipelineDesc.bindingLayouts = { m_UpscaleLayout };
 			bentPipelineDesc.CS = m_UpscaleBentShader;
-			m_UpscaleBentPipeline = m_Device->createComputePipeline( bentPipelineDesc );
+			m_UpscaleBentPipeline = R_CreateComputePipelineTimed( m_Device, bentPipelineDesc );
 			if( !m_TemporalBentPipeline || !m_UpscaleBentPipeline )
 			{
 				bentOk = false;
@@ -424,7 +433,7 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 				{
 					bentPipelineDesc.bindingLayouts = { m_MainLayout };
 					bentPipelineDesc.CS = m_MainBentShaders[bitmask][steps];
-					m_MainBentPipelines[bitmask][steps] = m_Device->createComputePipeline( bentPipelineDesc );
+					m_MainBentPipelines[bitmask][steps] = R_CreateComputePipelineTimed( m_Device, bentPipelineDesc );
 					if( !m_MainBentPipelines[bitmask][steps] )
 					{
 						bentOk = false;
@@ -435,7 +444,7 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 			{
 				bentPipelineDesc.bindingLayouts = { m_DenoiseLayout };
 				bentPipelineDesc.CS = m_DenoiseBentShaders[kernel];
-				m_DenoiseBentPipelines[kernel] = m_Device->createComputePipeline( bentPipelineDesc );
+				m_DenoiseBentPipelines[kernel] = R_CreateComputePipelineTimed( m_Device, bentPipelineDesc );
 				if( !m_DenoiseBentPipelines[kernel] )
 				{
 					bentOk = false;

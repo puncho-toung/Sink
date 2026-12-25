@@ -262,7 +262,7 @@ void BasicTriangle::Render( nvrhi::IFramebuffer* framebuffer )
 		psoDesc.renderState.depthStencilState.depthTestEnable = false;
 		//psoDesc.renderState.rasterState.frontCounterClockwise = true;
 
-		pipeline = GetDevice()->createGraphicsPipeline( psoDesc, framebuffer );
+		pipeline = R_CreateGraphicsPipelineTimed( GetDevice(), psoDesc, framebuffer );
 	}
 
 	commandList->open();

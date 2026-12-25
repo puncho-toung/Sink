@@ -253,6 +253,7 @@ struct bakeStage_t
 // ( 0 the materials' anisotropic one, 2 linear clamp: the cube's own filter; a cube ignores the address mode )
 #define RB_STAGE_CUBE					( 1u << 12 )
 #define RB_STAGE_EMISSIVE				( 1u << 13 )	// WP-E4 ( Wave 2C ): emissive linear scale + specular mask in S.cube
+#define RB_STAGE_LINEAR_COLOR			( 1u << 14 )	// WP-EMISSIVE (SFX-D2): S.color.rgb is physical linear HDR; decode tex & vc separately
 
 // the blend factors ( RenderWorld_lightgrid_rays.cpp R_RayBakeBlendCode )
 #define RB_BLEND_ZERO					0
@@ -464,7 +465,16 @@ float4 RB_StageColor( bakeStage_t S, float2 st, float2 stDx, float2 stDy, float 
 	const float2 duvdx = float2( dot( S.s.xy, stDx ), dot( S.t.xy, stDx ) );
 	const float2 duvdy = float2( dot( S.s.xy, stDy ), dot( S.t.xy, stDy ) );
 	const float4 tex = RB_StageSample( S.image.x, S.image.z, uv, lod, duvdx, duvdy );
-	float4 c = sRGBAToLinearRGBA( tex * ( vcol * S.vertexColor.x + S.vertexColor.y ) * S.color );
+	const float4 vc = vcol * S.vertexColor.x + S.vertexColor.y;
+	float4 c;
+	if( ( S.image.y & RB_STAGE_LINEAR_COLOR ) != 0u )
+	{
+		c = float4( sRGBToLinearRGB( tex.rgb ) * sRGBToLinearRGB( vc.rgb ) * S.color.rgb, saturate( tex.a * vc.a * S.color.a ) );
+	}
+	else
+	{
+		c = sRGBAToLinearRGBA( tex * vc * S.color );
+	}
 	if( ( S.image.y & RB_STAGE_EMISSIVE ) != 0u )
 	{
 		float mask = 1.0;

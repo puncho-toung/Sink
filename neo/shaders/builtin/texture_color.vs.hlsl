@@ -149,5 +149,13 @@ void main( VS_IN vertex, out VS_OUT result )
 	}
 
 	float4 vertexColor = ( swizzleColor( vertex.color ) * pc.rpVertexColorModulate ) + pc.rpVertexColorAdd;
-	result.color =  vertexColor * pc.rpColor;
+#if !defined( USE_SRGB ) || !USE_SRGB
+	// WP-EMISSIVE (SFX-D2): flag-gated linear vertex color decode (bit 4 = STAGE_FLAG_LINEAR_COLOR)
+	const uint sFlags = uint( pc.rpTexGen0Enabled.w + 0.5 );
+	if( ( sFlags & 16u ) != 0u )
+	{
+		vertexColor.rgb = sRGBToLinearRGB( vertexColor.rgb );
+	}
+#endif
+	result.color = vertexColor * pc.rpColor;
 }

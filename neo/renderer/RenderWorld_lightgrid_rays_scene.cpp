@@ -141,6 +141,7 @@ the view origin of a probe's capture being the probe, turned by the wobble sky's
 ==================
 */
 static int R_RayBakeCube( idImage* image );
+static constexpr uint32 RB_STAGE_LINEAR_COLOR = ( 1u << 14 );	// WP-EMISSIVE (SFX-D2): matches raybake.inc.hlsl
 
 static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, const renderEntity_t& parms, const renderView_t& view, bool allowSky,
 								  idList<rbStage_t, TAG_RENDER>& stages, rbStats_t& stats )
@@ -183,15 +184,15 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, c
 			stats.stagesBlendUnknown++;
 			continue;
 		}
-		// GL_Color's clamp ( part F: part C took the registers unclamped )
-		for( int i = 0; i < 4; i++ )
-		{
-			color[i] = idMath::ClampFloat( 0.0f, 1.0f, color[i] );
-		}
 		rbStage_t rs;
 		memset( &rs, 0, sizeof( rs ) );
 		if( sky )
 		{
+			// GL_Color's clamp ( part F: part C took the registers unclamped ); cubes/skies stay on the legacy sRGB path
+			for( int i = 0; i < 4; i++ )
+			{
+				color[i] = idMath::ClampFloat( 0.0f, 1.0f, color[i] );
+			}
 			const int slot = ( allowSky && rb.drawSky ) ? R_RayBakeCube( stage->texture.image ) : -1;
 			if( slot < 0 )
 			{
@@ -261,16 +262,35 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, c
 		}
 		else
 		{
-			const bool isEmissiveStage = ( stage->isEmissive != 0 && shader->IsEmissive()
-											&& !shader->HasGui() && parms.gui[0] == NULL && parms.gui[1] == NULL && parms.gui[2] == NULL );
+			const bool isGui = ( shader->HasGui() || parms.gui[0] != NULL || parms.gui[1] != NULL || parms.gui[2] != NULL );
+			const bool isEmissiveStage = ( stage->isEmissive != 0 && shader->IsEmissive() && !isGui );
 			float totalScale = 1.0f;
 			if( isEmissiveStage )
 			{
-				totalScale = Max( 0.0f, regs[ shader->GetEmissiveScaleReg() ] * r_emissiveScale.GetFloat()
-											* regs[ shader->GetEmissiveBakeReg() ] * r_bakeEmissiveScale.GetFloat() );
+				const bool isBeamOrMd3 = ( parms.hModel != NULL && parms.hModel->UsesLegacyModelParms() );
+				const float scaleRegVal = isBeamOrMd3 ? regs[ shader->GetEmissiveBaseReg() ] : regs[ shader->GetEmissiveScaleReg() ];
+				const float bakeRegVal = isBeamOrMd3 ? 1.0f : regs[ shader->GetEmissiveBakeReg() ];
+				totalScale = Max( 0.0f, scaleRegVal * r_emissiveScale.GetFloat()
+											* bakeRegVal * r_bakeEmissiveScale.GetFloat() );
 				if( totalScale <= 0.0f )
 				{
 					continue;
+				}
+			}
+			// WP-EMISSIVE (SFX-D2): flag-gated physical linear stage color (excludes RB_STAGE_CUBE & GUIs)
+			const bool useLinearStageColor = !isGui && R_StageEligibleForLinearColor( shader, stage, regs, bits );
+			if( useLinearStageColor )
+			{
+				if( !R_EvalLinearStageColor( shader, stage, regs, NULL, true, color ) )
+				{
+					continue;
+				}
+			}
+			else
+			{
+				for( int i = 0; i < 4; i++ )
+				{
+					color[i] = idMath::ClampFloat( 0.0f, 1.0f, color[i] );
 				}
 			}
 			rs.image[0] = R_RayBakeImage( stage->texture.image, globalImages->whiteImage );
@@ -303,7 +323,7 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, c
 				}
 				// Use the base stage's sampler code (rs.image[2]) to match texture_color.ps.hlsl:116 (s_Sampler)
 				const uint32 specMeta = ( maskMode & 0xFu ) | ( rs.image[2] << 4 );
-				rs.image[1] = ( uint32 )blend | RB_STAGE_EMISSIVE;
+				rs.image[1] = ( uint32 )blend | RB_STAGE_EMISSIVE | ( useLinearStageColor ? RB_STAGE_LINEAR_COLOR : 0u );
 				rs.cube.x = totalScale;
 				rs.cube.y = maskStrength;
 				memcpy( &rs.cube.z, &specIdx, sizeof( specIdx ) );
@@ -311,7 +331,7 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, c
 			}
 			else
 			{
-				rs.image[1] = ( uint32 )blend;
+				rs.image[1] = ( uint32 )blend | ( useLinearStageColor ? RB_STAGE_LINEAR_COLOR : 0u );
 			}
 			R_RayBakeStageMatrix( stage, regs, rs.s, rs.t );
 			rs.color = color;

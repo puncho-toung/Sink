@@ -82,6 +82,7 @@ public:
 	// The view's shrink from frame ( _taaResolved or _currentRenderHDR ), the glow mask and the Hi-Z, all at the render
 	// size, into the images below over the view's place in the window ( held inside them ). False where it drew nothing
 	bool				Shrink( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::ITexture* frame, nvrhi::ITexture* mask, nvrhi::ITexture* hiZ, uint32_t flags );
+	void				ResetForLevelLoad();
 
 	nvrhi::ITexture*	GetColor() const
 	{

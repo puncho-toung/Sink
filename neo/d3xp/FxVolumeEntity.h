@@ -45,6 +45,8 @@ public:
 
 	virtual void		Think();
 	virtual void		PostBind();
+	virtual void		Hide() override;
+	virtual void		Show() override;
 	virtual void		WriteToSnapshot( idBitMsg& msg ) const;
 	virtual void		ReadFromSnapshot( const idBitMsg& msg );
 

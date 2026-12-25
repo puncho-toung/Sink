@@ -849,7 +849,7 @@ void VolumetricFogPass::InitKernel( kernel_t& kernel, const char* shaderName, bo
 	nvrhi::ComputePipelineDesc pipelineDesc;
 	pipelineDesc.bindingLayouts = { kernel.layout };
 	pipelineDesc.CS = kernel.shader;
-	kernel.pipeline = m_Device->createComputePipeline( pipelineDesc );
+	kernel.pipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 }
 
 /*
@@ -886,7 +886,7 @@ void VolumetricFogPass::InitResolve()
 	nvrhi::ComputePipelineDesc pipelineDesc;
 	pipelineDesc.bindingLayouts = { m_Resolve.layout };
 	pipelineDesc.CS = m_Resolve.shader;
-	m_Resolve.pipeline = m_Device->createComputePipeline( pipelineDesc );
+	m_Resolve.pipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 }
 
 /*
@@ -921,7 +921,7 @@ void VolumetricFogPass::InitColumns()
 	nvrhi::ComputePipelineDesc pipelineDesc;
 	pipelineDesc.bindingLayouts = { m_ColumnsKernel.layout };
 	pipelineDesc.CS = m_ColumnsKernel.shader;
-	m_ColumnsKernel.pipeline = m_Device->createComputePipeline( pipelineDesc );
+	m_ColumnsKernel.pipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 
 	nvrhi::BindingLayoutDesc dilateLayoutDesc;
 	dilateLayoutDesc.visibility = nvrhi::ShaderType::Compute;
@@ -936,9 +936,9 @@ void VolumetricFogPass::InitColumns()
 	nvrhi::ComputePipelineDesc dilatePipelineDesc;
 	dilatePipelineDesc.bindingLayouts = { m_ColumnsDilateLayout };
 	dilatePipelineDesc.CS = dilateHShader;
-	m_ColumnsDilateHPipeline = m_Device->createComputePipeline( dilatePipelineDesc );
+	m_ColumnsDilateHPipeline = R_CreateComputePipelineTimed( m_Device, dilatePipelineDesc );
 	dilatePipelineDesc.CS = dilateVShader;
-	m_ColumnsDilateVPipeline = m_Device->createComputePipeline( dilatePipelineDesc );
+	m_ColumnsDilateVPipeline = R_CreateComputePipelineTimed( m_Device, dilatePipelineDesc );
 }
 
 /*
@@ -966,13 +966,13 @@ void VolumetricFogPass::InitMedia()
 	nvrhi::ComputePipelineDesc pipelineDesc;
 	pipelineDesc.bindingLayouts = { m_MediaKernel.layout };
 	pipelineDesc.CS = m_MediaKernel.shader;
-	m_MediaKernel.pipeline = m_Device->createComputePipeline( pipelineDesc );
+	m_MediaKernel.pipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	// ---- TRACK M ( WP-B1 ): the fallback's placed boxes ( r_fieldFog 0 ) in a permutation of their own: the plain media blob stays as it was ----
 	nvrhi::ShaderHandle placeShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_media_place", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
 	if( placeShader )
 	{
 		pipelineDesc.CS = placeShader;
-		m_MediaPlacePipeline = m_Device->createComputePipeline( pipelineDesc );
+		m_MediaPlacePipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	}
 	// ---- TRACK M end ----
 }
@@ -1005,7 +1005,7 @@ void VolumetricFogPass::InitSliceMask()
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { m_SliceMaskKernel.layout };
 		pipelineDesc.CS = m_SliceMaskKernel.shader;
-		m_SliceMaskKernel.pipeline = m_Device->createComputePipeline( pipelineDesc );
+		m_SliceMaskKernel.pipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	}
 }
 
@@ -1072,18 +1072,18 @@ void VolumetricFogPass::InitInject()
 	nvrhi::ComputePipelineDesc pipelineDesc;
 	pipelineDesc.bindingLayouts = { m_Inject.layout };
 	pipelineDesc.CS = m_Inject.shader;
-	m_Inject.pipeline = m_Device->createComputePipeline( pipelineDesc );
+	m_Inject.pipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	pipelineDesc.CS = m_InjectClearAirShader;
-	m_InjectClearAir = m_Device->createComputePipeline( pipelineDesc );
+	m_InjectClearAir = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	if( injectWaveShader )
 	{
 		pipelineDesc.CS = injectWaveShader;
-		m_InjectWave = m_Device->createComputePipeline( pipelineDesc );
+		m_InjectWave = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	}
 	if( injectClearAirWaveShader )
 	{
 		pipelineDesc.CS = injectClearAirWaveShader;
-		m_InjectClearAirWave = m_Device->createComputePipeline( pipelineDesc );
+		m_InjectClearAirWave = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	}
 	// ---- TRACK M ( WP-M1b ): the span forms ( froxel_inject_span.cs.hlsl ) on this layout and t17 ----
 	{
@@ -1126,18 +1126,18 @@ void VolumetricFogPass::InitInject()
 		{
 			pipelineDesc.bindingLayouts = { m_InjectGlowLayout };
 			pipelineDesc.CS = m_InjectGlowShader;
-			m_InjectGlow = m_Device->createComputePipeline( pipelineDesc );
+			m_InjectGlow = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 			pipelineDesc.CS = m_InjectGlowClearAirShader;
-			m_InjectGlowClearAir = m_Device->createComputePipeline( pipelineDesc );
+			m_InjectGlowClearAir = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 			if( glowWaveShader )
 			{
 				pipelineDesc.CS = glowWaveShader;
-				m_InjectGlowWave = m_Device->createComputePipeline( pipelineDesc );
+				m_InjectGlowWave = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 			}
 			if( glowClearAirWaveShader )
 			{
 				pipelineDesc.CS = glowClearAirWaveShader;
-				m_InjectGlowClearAirWave = m_Device->createComputePipeline( pipelineDesc );
+				m_InjectGlowClearAirWave = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 			}
 		}
 		// ---- TRACK M ( WP-M1b ): the span forms' glow twins ----
@@ -1175,7 +1175,7 @@ void VolumetricFogPass::InitInject()
 			nvrhi::ComputePipelineDesc integratePipelineDesc;
 			integratePipelineDesc.bindingLayouts = { m_IntegrateGlow.layout };
 			integratePipelineDesc.CS = m_IntegrateGlow.shader;
-			m_IntegrateGlow.pipeline = m_Device->createComputePipeline( integratePipelineDesc );
+			m_IntegrateGlow.pipeline = R_CreateComputePipelineTimed( m_Device, integratePipelineDesc );
 		}
 		m_GlowDead = !m_InjectGlow || !m_InjectGlowClearAir || !m_IntegrateGlow.pipeline;
 	}

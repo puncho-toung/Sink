@@ -311,22 +311,22 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 	nvrhi::ComputePipelineDesc pd;
 	pd.bindingLayouts = { rb.sceneLayout, rb.tableLayout };
 	pd.CS = traceCS;
-	rb.tracePipeline = device->createComputePipeline( pd );
+	rb.tracePipeline = R_CreateComputePipelineTimed( device, pd );
 	pd.CS = standinCS;
-	rb.standinPipeline = device->createComputePipeline( pd );
+	rb.standinPipeline = R_CreateComputePipelineTimed( device, pd );
 	pd.CS = shadeCS;
-	rb.shadePipeline = device->createComputePipeline( pd );
+	rb.shadePipeline = R_CreateComputePipelineTimed( device, pd );
 	pd.CS = bounceCS;
-	rb.bouncePipeline = device->createComputePipeline( pd );
+	rb.bouncePipeline = R_CreateComputePipelineTimed( device, pd );
 	pd.bindingLayouts = { rb.resolveLayout };
 	pd.CS = resolveCS;
-	rb.resolvePipeline = device->createComputePipeline( pd );
+	rb.resolvePipeline = R_CreateComputePipelineTimed( device, pd );
 	pd.bindingLayouts = { rb.binLayout };
 	pd.CS = binCS;
-	rb.binPipeline = device->createComputePipeline( pd );
+	rb.binPipeline = R_CreateComputePipelineTimed( device, pd );
 	pd.bindingLayouts = { rb.tileLayout };
 	pd.CS = tileCS;
-	rb.tilePipeline = device->createComputePipeline( pd );
+	rb.tilePipeline = R_CreateComputePipelineTimed( device, pd );
 
 	bool timersOk = true;
 	for( int i = 0; i < RB_MAX_CHUNK_BATCHES * 3; i++ )

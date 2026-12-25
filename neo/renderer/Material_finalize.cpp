@@ -1752,8 +1752,9 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			emissiveScaleReg = EmitOp( pd->emissiveExprReg, scaleFactor, OP_TYPE_MULTIPLY );
 			emissiveBakeReg = EmitOp( GetExpressionConstant( 1.0f ), EXP_REG_PARM10, OP_TYPE_ADD );
 			pd->registersAreConstant = false;
-			emissiveMaskMode = ( byte )( pd->hasEmissiveMask ? pd->emissiveMaskMode : EMISSIVE_MASK_AUTO );
-			emissiveMaskStrength = pd->hasEmissiveMask ? pd->emissiveMaskStrength : 1.0f;
+			// WP-EMISSIVE (SFX-D1): omitted emissiveMask defaults to EMISSIVE_MASK_NONE (0.0 strength); explicit declarations keep their mode/strength
+			emissiveMaskMode = ( byte )( pd->hasEmissiveMask ? pd->emissiveMaskMode : EMISSIVE_MASK_NONE );
+			emissiveMaskStrength = pd->hasEmissiveMask ? pd->emissiveMaskStrength : 0.0f;
 		}
 	}
 	// ---- END WP-E1 ----
@@ -1793,6 +1794,65 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	}
 	// ---- END WP-DEC1 ----
+
+	// ---- WP-EMISSIVE (SFX-D2): classify whether each stage's RGB color expression depends on entity _color (EXP_REG_PARM0..2) ----
+	// Computed AFTER implicit emissive EXP_REG_PARM0..2 assignment and BEFORE R_GlowStageMark.
+	{
+		bool regUsesEntityColor[MAX_EXPRESSION_REGISTERS];
+		const int regCount = Min( numRegisters, MAX_EXPRESSION_REGISTERS );
+		memset( regUsesEntityColor, 0, regCount * sizeof( regUsesEntityColor[0] ) );
+		if( EXP_REG_PARM0 < regCount )
+		{
+			regUsesEntityColor[EXP_REG_PARM0] = true;
+		}
+		if( EXP_REG_PARM1 < regCount )
+		{
+			regUsesEntityColor[EXP_REG_PARM1] = true;
+		}
+		if( EXP_REG_PARM2 < regCount )
+		{
+			regUsesEntityColor[EXP_REG_PARM2] = true;
+		}
+		for( int opIdx = 0; opIdx < numOps; opIdx++ )
+		{
+			const expOp_t& op = pd->shaderOps[opIdx];
+			if( op.c < 0 || op.c >= regCount )
+			{
+				continue;
+			}
+			bool uses = false;
+			if( op.opType == OP_TYPE_TABLE )
+			{
+				if( op.b >= 0 && op.b < regCount )
+				{
+					uses = regUsesEntityColor[op.b];
+				}
+			}
+			else if( op.opType != OP_TYPE_SOUND )
+			{
+				if( op.a >= 0 && op.a < regCount && regUsesEntityColor[op.a] )
+				{
+					uses = true;
+				}
+				if( op.b >= 0 && op.b < regCount && regUsesEntityColor[op.b] )
+				{
+					uses = true;
+				}
+			}
+			regUsesEntityColor[op.c] = uses;
+		}
+		for( i = 0; i < numStages; i++ )
+		{
+			const int r0 = pd->parseStages[i].color.registers[0];
+			const int r1 = pd->parseStages[i].color.registers[1];
+			const int r2 = pd->parseStages[i].color.registers[2];
+			pd->parseStages[i].colorUsesEntityParms =
+				( r0 >= 0 && r0 < regCount && regUsesEntityColor[r0] ) ||
+				( r1 >= 0 && r1 < regCount && regUsesEntityColor[r1] ) ||
+				( r2 >= 0 && r2 < regCount && regUsesEntityColor[r2] );
+		}
+	}
+	// ---- END WP-EMISSIVE ----
 
 	// ---- WP-J21: each stage's glow mark, by the conservative rule ( R_GlowStageMark ) ----
 	for( i = 0 ; i < numStages ; i++ )

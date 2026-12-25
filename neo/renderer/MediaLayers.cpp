@@ -2622,7 +2622,7 @@ static bool ML_RunGPU( const idList<mediaLayerTestCaseGPU_t>& cases, idList<floa
 	nvrhi::ComputePipelineDesc pipelineDesc;
 	pipelineDesc.bindingLayouts = { layout };
 	pipelineDesc.CS = shader;
-	nvrhi::ComputePipelineHandle pipeline = device->createComputePipeline( pipelineDesc );
+	nvrhi::ComputePipelineHandle pipeline = R_CreateComputePipelineTimed( device, pipelineDesc );
 	if( !caseBuffer || !outBuffer || !readBuffer || !layout || !set || !pipeline )
 	{
 		common->Printf( "mediaLayersTest gpu: the device refused a buffer, the layout or the pipeline\n" );

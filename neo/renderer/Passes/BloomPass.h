@@ -93,6 +93,8 @@ public:
 	// the tonemap without bloom ).
 	const BloomMix*		Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exposureBuffer );
 	void				ClearFogCache();
+	void				ResetForLevelLoad();
+	void				WarmUpPipelines();
 
 private:
 	void				ReleaseChain();

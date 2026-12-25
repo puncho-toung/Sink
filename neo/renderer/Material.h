@@ -298,6 +298,9 @@ typedef struct
 	// ---- WP-E1 ( Wave 2C ): baked emissive stage flag ( sits in bool/byte tail padding, 0 B growth ) ----
 	byte				isEmissive;			// non-zero on additive ambient stages of materials with `emissive`
 	// ---- END WP-E1 ----
+	// ---- WP-EMISSIVE: true when color.registers[0..2] depend on EXP_REG_PARM0..2 ( fits tail padding, 0 B growth ) ----
+	bool				colorUsesEntityParms;
+	// ---- END WP-EMISSIVE ----
 } shaderStage_t;
 
 // ---- WP-E1 ( Wave 2C ): emissive mask sampling modes ( texture_color.ps.hlsl & raybake.inc.hlsl ) ----

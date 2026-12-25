@@ -172,7 +172,7 @@ void TemporalAntiAliasingPass::Init(
 		pipelineDesc.CS = m_TemporalAntiAliasingCS;
 		pipelineDesc.bindingLayouts = { m_ResolveBindingLayout };
 
-		m_ResolvePso = device->createComputePipeline( pipelineDesc );
+		m_ResolvePso = R_CreateComputePipelineTimed( device, pipelineDesc );
 
 		// ---- TAA REPAIR: the same pipeline with the sharpening's permutation ( one sample a pixel; the unused MSAA
 		// forms have none ). Its layout and its constants are the resolve's ----
@@ -180,7 +180,7 @@ void TemporalAntiAliasingPass::Init(
 		if( m_TemporalAntiAliasingSharpenCS )
 		{
 			pipelineDesc.CS = m_TemporalAntiAliasingSharpenCS;
-			m_ResolveSharpenPso = device->createComputePipeline( pipelineDesc );
+			m_ResolveSharpenPso = R_CreateComputePipelineTimed( device, pipelineDesc );
 		}
 		// ---- END TAA REPAIR ----
 
@@ -211,11 +211,11 @@ void TemporalAntiAliasingPass::Init(
 				nvrhi::ComputePipelineDesc ssrPipelineDesc;
 				ssrPipelineDesc.bindingLayouts = { m_ResolveSsrBindingLayout };
 				ssrPipelineDesc.CS = taaSsrInfo.cs;
-				m_ResolveSsrPso = device->createComputePipeline( ssrPipelineDesc );
+				m_ResolveSsrPso = R_CreateComputePipelineTimed( device, ssrPipelineDesc );
 				if( taaSharpenSsrInfo.cs && taaSharpenSsrInfo.usesPushConstants == pcEnabled )
 				{
 					ssrPipelineDesc.CS = taaSharpenSsrInfo.cs;
-					m_ResolveSharpenSsrPso = device->createComputePipeline( ssrPipelineDesc );
+					m_ResolveSharpenSsrPso = R_CreateComputePipelineTimed( device, ssrPipelineDesc );
 				}
 			}
 		}
@@ -227,6 +227,12 @@ void TemporalAntiAliasingPass::ClearSsrCache()
 	m_ResolveSsrBindingSet[0] = nullptr;
 	m_ResolveSsrBindingSet[1] = nullptr;
 	m_ResolveSsrColor = nullptr;
+}
+
+void TemporalAntiAliasingPass::ResetForLevelLoad()
+{
+	ClearSsrCache();
+	m_FrameIndex = 0;
 }
 
 bool TemporalAntiAliasingPass::TemporalResolve(

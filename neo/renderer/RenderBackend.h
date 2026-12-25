@@ -177,11 +177,7 @@ public:
 	void				CheckCVars();
 
 	void				ClearCaches( bool keepPipelines = false );
-	void				WarmUpPipelines()
-	{
-		pipelineCache.WarmUp();
-		ShadowCacheWarmUpPipelines();
-	}
+	void				WarmUpPipelines();
 	static int			GetNumRenderPrograms();
 	static idStr		GetRenderProgramId( int index );
 
@@ -398,6 +394,11 @@ private:
 	ID_INLINE void		GL_Color( const idVec4& color )
 	{
 		GL_Color( color[0], color[1], color[2], color[3] );
+	}
+	void				GL_ColorLinear( float r, float g, float b, float a );
+	ID_INLINE void		GL_ColorLinear( const idVec4& color )
+	{
+		GL_ColorLinear( color[0], color[1], color[2], color[3] );
 	}
 
 //	void				GL_Color( float* color );
@@ -667,7 +668,7 @@ private:
 	// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes & post-Forward+ distortion pass ----
 	FxVolumePass*					fxVolumePass;
 	friend class FxVolumePass;
-	void							DrawFxVolumePass( const viewDef_t* _viewDef, bool hiZBuiltThisView );
+	void							DrawFxVolumePass( const viewDef_t* _viewDef, bool hiZBuiltThisView, bool fxSoftDepthValid );
 	// ---- END WP-SPRITE-FX ----
 	// ---- GX6: 5-mip GPU fractal material pass ----
 	FractalMaterialPass*			fractalMaterialPass;
@@ -961,7 +962,8 @@ private:
 	// was cleared and holds what passes the gate ( the bloom reads it ). Both are set where the view binds _hdr ----
 	bool							glowGateView;
 	bool							glowMaskWritten;
-	bool							glowMaskCleared;		// Wave 4 (H7): pre-cleared once before MRB_DRAW_SHADER_PASSES
+	bool							msaaGlowMaskCleared;	// WP-EMISSIVE (P1-4): pre-cleared MSAA _msaaGlow mask
+	bool							glowMaskCleared;		// WP-EMISSIVE (P1-4): pre-cleared single-sampled _glowMask
 	idScreenRect					glowMaskRect;			// Wave 5B (M7): union of emitting stages' scissors (top-down pixels)
 	int								prevFillGbufferSvc;		// Wave 4 (H5): last vertexColor sent during fillGbuffer
 	bool							GlowStagePasses( const idMaterial* shader, const shaderStage_t* pStage, const drawSurf_t* surf, uint64 stageGLState ) const;

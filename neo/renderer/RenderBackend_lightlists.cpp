@@ -443,7 +443,7 @@ void idRenderBackend::DBG_LightLists()
 		psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::InvSrcAlpha;
 		psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::Zero;
 		psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
-		lightListHeatmapPipeline = device->createGraphicsPipeline( psoDesc, lightListHeatmapTarget );
+		lightListHeatmapPipeline = R_CreateGraphicsPipelineTimed( device, psoDesc, lightListHeatmapTarget );
 	}
 
 	nvrhi::BindingSetDesc bindingSetDesc;
@@ -637,11 +637,11 @@ void idRenderBackend::LightDiffPass( const drawSurf_t* const* drawSurfs, int num
 		psoDesc.renderState.depthStencilState.stencilEnable = false;
 		if( !lightDiffShowPipeline )
 		{
-			lightDiffShowPipeline = device->createGraphicsPipeline( psoDesc, lightDiffShowTarget );
+			lightDiffShowPipeline = R_CreateGraphicsPipelineTimed( device, psoDesc, lightDiffShowTarget );
 		}
 		if( !lightDiffReducePipeline )
 		{
-			lightDiffReducePipeline = device->createGraphicsPipeline( psoDesc, lightDiffReducedTarget );
+			lightDiffReducePipeline = R_CreateGraphicsPipelineTimed( device, psoDesc, lightDiffReducedTarget );
 		}
 	}
 

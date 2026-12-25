@@ -120,6 +120,7 @@ public:
 		nvrhi::ITexture* ssrColor = nullptr );
 
 	void ClearSsrCache();
+	void ResetForLevelLoad();
 
 	void AdvanceFrame();
 	idVec2 GetCurrentPixelOffset( int frameIndex );

@@ -1215,6 +1215,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	glowGateView = is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && globalFramebuffers.hdrGlowFBO != NULL
 				   && BloomPass::GateWantedForView( _viewDef );
 	glowMaskWritten = false;
+	msaaGlowMaskCleared = false;
 	glowMaskCleared = false;
 	glowMaskRect.Clear();
 	bloodViewCached = NULL;
@@ -2086,18 +2087,23 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 	if( drawShaderPasses )
 	{
-		if( optStages && glowGateView && !glowMaskCleared && ViewHasActiveGlowStage( drawSurfs, numDrawSurfs, stereoEye ) )
+		if( optStages && glowGateView && ViewHasActiveGlowStage( drawSurfs, numDrawSurfs, stereoEye ) )
 		{
-			glowMaskCleared = true;
 			if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
 			{
-				commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+				if( !msaaGlowMaskCleared )
+				{
+					msaaGlowMaskCleared = true;
+					commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+					ResetGraphicsStateCache();
+				}
 			}
-			else
+			else if( !glowMaskCleared )
 			{
+				glowMaskCleared = true;
 				commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+				ResetGraphicsStateCache();
 			}
-			ResetGraphicsStateCache();
 		}
 
 		OPTICK_GPU_EVENT( "Render_GenericShaderPasses" );
@@ -2478,7 +2484,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	froxelFogTranslucent = false;
 	// ---- END TRACK V ----
 
-	// ---- TRACK T ( WP-T1 ) ----
+	// ---- TRACK T ( WP-T1 ) + WP-SFX0 (F2 P1-10): capture soft depth validity before clearing for fog/blend lights ----
+	const bool fxSoftDepthValid = softParticleDepthValid;
 	softParticleDepthValid = false;
 	// ---- END TRACK T ----
 	// ---- WP-R6 ( Wave 3A ) ----
@@ -2686,7 +2693,6 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 		// render the remaining surfaces
 		DrawShaderPasses( drawSurfs + processed, numDrawSurfs - processed, 0.0f /* definitely not a gui */, stereoEye, DSP_ALL );
-		avboitDistortionValid = false;
 		renderLog.CloseMainBlock( MRB_DRAW_SHADER_PASSES_POST );
 	}
 
@@ -2694,8 +2700,9 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	if( is3D && ( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0 && !bakeCaptureView && !_viewDef->isRefractMirror
 			&& _viewDef->fxVolumes != NULL && _viewDef->fxVolumes->numVolumes > 0 && !r_skipPostProcess.GetBool() )
 	{
-		DrawFxVolumePass( _viewDef, hiZBuiltThisView );
+		DrawFxVolumePass( _viewDef, hiZBuiltThisView, fxSoftDepthValid );
 	}
+	avboitDistortionValid = false;
 	// ---- END WP-SPRITE-FX ----
 
 	//-------------------------------------------------

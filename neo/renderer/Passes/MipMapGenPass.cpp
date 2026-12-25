@@ -219,7 +219,7 @@ MipMapGenPass::MipMapGenPass(
 	computePipelineDesc.CS = m_Shader;
 	computePipelineDesc.bindingLayouts = { m_BindingLayout };
 
-	m_Pso = device->createComputePipeline( computePipelineDesc );
+	m_Pso = R_CreateComputePipelineTimed( device, computePipelineDesc );
 }
 
 void MipMapGenPass::Dispatch( nvrhi::ICommandList* commandList, int maxLOD )

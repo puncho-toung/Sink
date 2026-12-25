@@ -471,7 +471,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_ClassifyLayout };
 		pd.CS = m_ClassifyShader;
-		m_ClassifyPipeline = m_Device->createComputePipeline( pd );
+		m_ClassifyPipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 	{
 		nvrhi::BindingLayoutDesc desc;
@@ -491,7 +491,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_FinalizeLayout };
 		pd.CS = m_FinalizeShader;
-		m_FinalizePipeline = m_Device->createComputePipeline( pd );
+		m_FinalizePipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 	{
 		nvrhi::BindingLayoutDesc desc;
@@ -560,7 +560,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_MissLayout, m_TableLayout };
 		pd.CS = m_MissShader;
-		m_MissPipeline = m_Device->createComputePipeline( pd );
+		m_MissPipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 	{
 		nvrhi::BindingLayoutDesc desc;
@@ -582,7 +582,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_SkinLayout };
 		pd.CS = m_SkinShader;
-		m_SkinPipeline = m_Device->createComputePipeline( pd );
+		m_SkinPipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 
 	// Shared buffers
@@ -698,25 +698,25 @@ bool SsrRtPass::EnsurePipelines()
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_ClassifyLayout };
 		pd.CS = m_ClassifyShader;
-		m_ClassifyPipeline = m_Device->createComputePipeline( pd );
+		m_ClassifyPipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 	{
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_FinalizeLayout };
 		pd.CS = m_FinalizeShader;
-		m_FinalizePipeline = m_Device->createComputePipeline( pd );
+		m_FinalizePipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 	{
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_MissLayout, m_TableLayout };
 		pd.CS = m_MissShader;
-		m_MissPipeline = m_Device->createComputePipeline( pd );
+		m_MissPipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 	{
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_SkinLayout };
 		pd.CS = m_SkinShader;
-		m_SkinPipeline = m_Device->createComputePipeline( pd );
+		m_SkinPipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 
 	return m_ClassifyPipeline && m_FinalizePipeline && m_MissPipeline && m_SkinPipeline;

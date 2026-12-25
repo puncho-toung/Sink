@@ -2636,7 +2636,7 @@ void idCommonLocal::Frame()
 			const float thresholdMs = com_hitchThresholdMs.GetFloat();
 			const bool loadingOrPaused = pauseGame || !mapSpawned || loadTransition != 0 || insideExecuteMapChange
 										 || loadGUI != NULL || LoadPacifierRunning() || loadPacifierBinarizeActive || !activeAppNow
-										 || R_IsTakingEnvprobe() || R_IsBaking() || renderSystem->IsTakingScreenshot();
+										 || R_IsTakingEnvprobe() || R_IsBaking() || R_IsPipelineWarmUpActive() || renderSystem->IsTakingScreenshot();
 
 			if( !g_hitchSnap.valid || g_hitchSnap.mapSpawned != mapSpawned || g_hitchSnap.activeApp != activeAppNow
 					|| g_hitchSnap.bakeCount != curBakeCount || loadingOrPaused )

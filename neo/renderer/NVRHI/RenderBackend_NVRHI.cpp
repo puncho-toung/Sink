@@ -791,6 +791,10 @@ static ID_INLINE bool R_IsSkinnedBindingLayout( int layoutType )
 		case BINDING_LAYOUT_DEPTH_WOUND_SKINNED:
 		case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED:
 		case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG:
+		case BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG:
+		case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG:
 			return true;
 		default:
 			return false;
@@ -1871,6 +1875,23 @@ void idRenderBackend::GL_Color( float r, float g, float b, float a )
 	parm[0] = idMath::ClampFloat( 0.0f, 1.0f, r );
 	parm[1] = idMath::ClampFloat( 0.0f, 1.0f, g );
 	parm[2] = idMath::ClampFloat( 0.0f, 1.0f, b );
+	parm[3] = idMath::ClampFloat( 0.0f, 1.0f, a );
+	renderProgManager.SetRenderParm( RENDERPARM_COLOR, parm );
+}
+
+/*
+====================
+idRenderBackend::GL_ColorLinear
+
+WP-EMISSIVE (SFX-D2): uploads a physical linear HDR stage color without LDR RGB clamping.
+====================
+*/
+void idRenderBackend::GL_ColorLinear( float r, float g, float b, float a )
+{
+	float parm[4];
+	parm[0] = idMath::ClampFloat( 0.0f, 16.0f, r );
+	parm[1] = idMath::ClampFloat( 0.0f, 16.0f, g );
+	parm[2] = idMath::ClampFloat( 0.0f, 16.0f, b );
 	parm[3] = idMath::ClampFloat( 0.0f, 1.0f, a );
 	renderProgManager.SetRenderParm( RENDERPARM_COLOR, parm );
 }

@@ -232,6 +232,7 @@ AvboitPass::~AvboitPass()
 		s_AvboitInstance = NULL;
 	}
 	ReleaseImages();
+	ClearPipelines();
 }
 
 bool AvboitPass::LoadShaders()
@@ -471,18 +472,23 @@ bool AvboitPass::EnsureIntegratePipeline()
 	nvrhi::ComputePipelineDesc pso;
 	pso.bindingLayouts = { m_IntegrateLayout };
 	pso.CS = m_IntegrateCS;
-	m_IntegratePipeline = m_Device->createComputePipeline( pso );
+	m_IntegratePipeline = R_CreateComputePipelineTimed( m_Device, pso );
 	return m_IntegratePipeline != nullptr;
 }
 
 bool AvboitPass::EnsureMsaaDepthPipeline( bool useMsaaDepth )
+{
+	return EnsureMsaaDepthPipelineForFB( useMsaaDepth, m_MsaaFarDepthFBO );
+}
+
+bool AvboitPass::EnsureMsaaDepthPipelineForFB( bool useMsaaDepth, nvrhi::IFramebuffer* fb )
 {
 	const int m = useMsaaDepth ? 1 : 0;
 	if( m_MsaaDepthPipe[m] )
 	{
 		return true;
 	}
-	if( !m_Device || !m_CompVS || !m_MsaaDepthPS[m] || !m_MsaaDepthLayout || !m_MsaaFarDepthFBO )
+	if( !m_Device || !m_CompVS || !m_MsaaDepthPS[m] || !m_MsaaDepthLayout || !fb )
 	{
 		return false;
 	}
@@ -499,7 +505,7 @@ bool AvboitPass::EnsureMsaaDepthPipeline( bool useMsaaDepth )
 		.setDepthFunc( nvrhi::ComparisonFunc::Always )
 		.disableStencil();
 
-	m_MsaaDepthPipe[m] = m_Device->createGraphicsPipeline( desc, m_MsaaFarDepthFBO );
+	m_MsaaDepthPipe[m] = R_CreateGraphicsPipelineTimed( m_Device, desc, fb );
 	return m_MsaaDepthPipe[m] != nullptr;
 }
 
@@ -921,18 +927,12 @@ bool AvboitPass::EnsureRenderTargets( int accumW, int accumH, int gridW, int gri
 		m_MsaaFarDepth = nullptr;
 		m_SplatFBO = nullptr;
 		m_MsaaFarDepthFBO = nullptr;
-		m_MsaaDepthPipe[0] = nullptr;
-		m_MsaaDepthPipe[1] = nullptr;
 		for( int g = 0; g < 2; g++ )
 		{
 			for( int m = 0; m < 2; m++ )
 			{
 				m_AccumFBOs[g][m] = nullptr;
 			}
-		}
-		for( int c = 0; c < 3; c++ )
-		{
-			m_SplatPipelines[c] = nullptr;
 		}
 		backEnd.DropBindingSets();
 
@@ -1207,7 +1207,12 @@ nvrhi::FramebufferHandle AvboitPass::GetOrCreateCompFBO( bool useMsaa, bool useG
 
 nvrhi::IGraphicsPipeline* AvboitPass::GetOrCreateSplatPipeline( int cullIdx )
 {
-	if( cullIdx < 0 || cullIdx >= 3 || !m_SplatFBO )
+	return GetOrCreateSplatPipelineForFB( cullIdx, m_SplatFBO );
+}
+
+nvrhi::IGraphicsPipeline* AvboitPass::GetOrCreateSplatPipelineForFB( int cullIdx, nvrhi::IFramebuffer* fb )
+{
+	if( cullIdx < 0 || cullIdx >= 3 || !fb )
 	{
 		return nullptr;
 	}
@@ -1226,7 +1231,7 @@ nvrhi::IGraphicsPipeline* AvboitPass::GetOrCreateSplatPipeline( int cullIdx )
 	desc.renderState.depthStencilState.disableDepthTest().disableDepthWrite().disableStencil();
 	desc.renderState.blendState.targets[0].disableBlend().setColorWriteMask( nvrhi::ColorMask( 0 ) );
 
-	m_SplatPipelines[cullIdx] = m_Device->createGraphicsPipeline( desc, m_SplatFBO );
+	m_SplatPipelines[cullIdx] = R_CreateGraphicsPipelineTimed( m_Device, desc, fb );
 	return m_SplatPipelines[cullIdx];
 }
 
@@ -1234,8 +1239,15 @@ nvrhi::IGraphicsPipeline* AvboitPass::GetOrCreateAccumPipeline( bool needGlow, b
 {
 	const int g = needGlow ? 1 : 0;
 	const int m = needMsaaDepth ? 1 : 0;
+	return GetOrCreateAccumPipelineForFB( needGlow, needMsaaDepth, useFog, cullIdx, m_AccumFBOs[g][m] );
+}
+
+nvrhi::IGraphicsPipeline* AvboitPass::GetOrCreateAccumPipelineForFB( bool needGlow, bool needMsaaDepth, bool useFog, int cullIdx, nvrhi::IFramebuffer* fb )
+{
+	const int g = needGlow ? 1 : 0;
+	const int m = needMsaaDepth ? 1 : 0;
 	const int f = useFog ? 1 : 0;
-	if( cullIdx < 0 || cullIdx >= 3 || !m_AccumFBOs[g][m] )
+	if( cullIdx < 0 || cullIdx >= 3 || !fb )
 	{
 		return nullptr;
 	}
@@ -1323,7 +1335,7 @@ nvrhi::IGraphicsPipeline* AvboitPass::GetOrCreateAccumPipeline( bool needGlow, b
 			.setColorWriteMask( nvrhi::ColorMask::Red );
 	}
 
-	m_AccumPipelines[g][m][f][cullIdx] = m_Device->createGraphicsPipeline( desc, m_AccumFBOs[g][m] );
+	m_AccumPipelines[g][m][f][cullIdx] = R_CreateGraphicsPipelineTimed( m_Device, desc, fb );
 	return m_AccumPipelines[g][m][f][cullIdx];
 }
 
@@ -1378,13 +1390,13 @@ nvrhi::IGraphicsPipeline* AvboitPass::GetOrCreateCompositePipeline( bool useGlow
 			.setColorWriteMask( nvrhi::ColorMask::Red | nvrhi::ColorMask::Green );
 	}
 
-	m_CompPipelines[g][m] = m_Device->createGraphicsPipeline( desc, fb );
+	m_CompPipelines[g][m] = R_CreateGraphicsPipelineTimed( m_Device, desc, fb );
 	m_CompPipeSampleCount[g][m] = sampleCount;
 	m_CompPipeColorFmt[g][m] = colorFmt;
 	return m_CompPipelines[g][m];
 }
 
-nvrhi::IGraphicsPipeline* AvboitPass::GetOrCreateAdditivePipeline( bool useFog, bool useGlow, bool useMsaa, int cullIdx, nvrhi::IFramebuffer* fb )
+nvrhi::IGraphicsPipeline* AvboitPass::GetOrCreateAdditivePipeline( bool useFog, bool useGlow, bool useMsaa, int cullIdx, nvrhi::IFramebuffer* fb, int reversedOverride )
 {
 	if( !fb || cullIdx < 0 || cullIdx >= 3 )
 	{
@@ -1398,7 +1410,7 @@ nvrhi::IGraphicsPipeline* AvboitPass::GetOrCreateAdditivePipeline( bool useFog, 
 	const nvrhi::Format colorFmt = ( !fbInfo.colorFormats.empty() ) ? fbInfo.colorFormats[0] : nvrhi::Format::RGBA16_FLOAT;
 	const Framebuffer* rbFb = Framebuffer::GetActiveFramebuffer();
 #if ID_REVERSED_Z
-	const bool reversed = rbFb ? R_IsReversedDepth( rbFb ) : true;
+	const bool reversed = ( reversedOverride >= 0 ) ? ( reversedOverride != 0 ) : ( rbFb ? R_IsReversedDepth( rbFb ) : true );
 #else
 	const bool reversed = false;
 #endif
@@ -1450,7 +1462,7 @@ nvrhi::IGraphicsPipeline* AvboitPass::GetOrCreateAdditivePipeline( bool useFog, 
 			.setColorWriteMask( nvrhi::ColorMask::Red | nvrhi::ColorMask::Green );
 	}
 
-	m_AddPipelines[f][g][msaaIdx][cullIdx] = m_Device->createGraphicsPipeline( desc, fb );
+	m_AddPipelines[f][g][msaaIdx][cullIdx] = R_CreateGraphicsPipelineTimed( m_Device, desc, fb );
 	m_AddPipeSampleCount[f][g][msaaIdx][cullIdx] = sampleCount;
 	m_AddPipeReversed[f][g][msaaIdx][cullIdx] = reversed;
 	m_AddPipeColorFmt[f][g][msaaIdx][cullIdx] = colorFmt;
@@ -1630,10 +1642,23 @@ void AvboitPass::CollectViewDraws( const viewDef_t* viewDef,
 			}
 
 			idVec4 color;
-			color[0] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[0] ] );
-			color[1] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[1] ] );
-			color[2] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[2] ] );
-			color[3] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[3] ] );
+			bool useLinearStageColor = false;
+			if( !viewDef->is2Dgui && !surf->space->isGuiSurface && !viewDef->targetRender
+					&& R_StageEligibleForLinearColor( shader, pStage, regs, stageGLState ) )
+			{
+				if( !R_EvalLinearStageColor( shader, pStage, regs, viewDef, false, color ) )
+				{
+					continue;
+				}
+				useLinearStageColor = true;
+			}
+			else
+			{
+				color[0] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[0] ] );
+				color[1] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[1] ] );
+				color[2] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[2] ] );
+				color[3] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[3] ] );
+			}
 
 			const uint64 src = stageGLState & GLS_SRCBLEND_BITS;
 			const uint64 dst = stageGLState & GLS_DSTBLEND_BITS;
@@ -1753,7 +1778,12 @@ void AvboitPass::CollectViewDraws( const viewDef_t* viewDef,
 				}
 			}
 
-			dd.miscParms.Set( ( float )fogKind, premulOrSrcAlpha, ( kind == AVBOIT_STAGE_ADDITIVE ) ? 1.0f : 0.0f, glowSlot );
+			uint32 miscFlags = ( kind == AVBOIT_STAGE_ADDITIVE ) ? 1u : 0u;
+			if( useLinearStageColor )
+			{
+				miscFlags |= STAGE_FLAG_LINEAR_COLOR;
+			}
+			dd.miscParms.Set( ( float )fogKind, premulOrSrcAlpha, ( float )miscFlags, glowSlot );
 
 			const int32_t dataIdx = m_DrawDataScratch.Append( dd );
 
@@ -2183,20 +2213,21 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 		// Pass 4: depthless composite onto hdrFBO / msaaFBO (plus glow attenuation/emission when gate active)
 		if( alphaNeedGlow )
 		{
-			if( !backEnd.glowMaskWritten )
+			backEnd.glowMaskWritten = true;
+			if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
 			{
-				backEnd.glowMaskWritten = true;
+				if( !backEnd.msaaGlowMaskCleared )
+				{
+					backEnd.msaaGlowMaskCleared = true;
+					commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+				}
+			}
+			else if( globalImages->glowMaskImage != NULL )
+			{
 				if( !backEnd.glowMaskCleared )
 				{
 					backEnd.glowMaskCleared = true;
-					if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
-					{
-						commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-					}
-					else if( globalImages->glowMaskImage != NULL )
-					{
-						commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-					}
+					commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 				}
 			}
 			for( int idx = 0; idx < m_AlphaDraws.Num(); idx++ )
@@ -2288,20 +2319,21 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 												: ( globalFramebuffers.hdrGlowFBO != NULL && globalImages->glowMaskImage != NULL ) );
 		if( addUseGlow )
 		{
-			if( !backEnd.glowMaskWritten )
+			backEnd.glowMaskWritten = true;
+			if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
 			{
-				backEnd.glowMaskWritten = true;
+				if( !backEnd.msaaGlowMaskCleared )
+				{
+					backEnd.msaaGlowMaskCleared = true;
+					commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+				}
+			}
+			else if( globalImages->glowMaskImage != NULL )
+			{
 				if( !backEnd.glowMaskCleared )
 				{
 					backEnd.glowMaskCleared = true;
-					if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
-					{
-						commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-					}
-					else if( globalImages->glowMaskImage != NULL )
-					{
-						commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-					}
+					commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 				}
 			}
 			for( int idx = 0; idx < m_AdditiveDraws.Num(); idx++ )
@@ -2426,8 +2458,133 @@ void AvboitPass::ReleaseImages()
 	m_HasAlphaThisView = false;
 	m_ActiveForView = false;
 
-	ClearPipelines();
+	// WP-SFX5 (F2 P0-9): preserve compiled AVBOIT PSOs across 60-frame idle release and level loads!
+	// ClearPipelines() is only invoked from ~AvboitPass() / ResetPipelines() / ClearCaches(false).
 	backEnd.DropBindingSets();
+}
+
+void AvboitPass::ResetForLevelLoad()
+{
+	// Release cached external composite FBOs (rebuilt lazily on demand) and transient state while keeping all PSOs
+	m_CompHdrFBO = nullptr;
+	m_CompHdrGlowFBO = nullptr;
+	m_CompMsaaFBO = nullptr;
+	m_CompMsaaGlowFBO = nullptr;
+	m_HasAlphaThisView = false;
+	m_ActiveForView = false;
+	m_SawAlphaThisFrame = false;
+	m_SawAnyDrawThisFrame = false;
+}
+
+void AvboitPass::WarmUpPipelines( bool useMsaa,
+								  bool useFog,
+								  nvrhi::IFramebuffer* compFbNoGlow,
+								  nvrhi::IFramebuffer* compFbGlow,
+								  nvrhi::IFramebuffer* addFbNoGlow,
+								  nvrhi::IFramebuffer* addFbGlow,
+								  bool addReversed )
+{
+	if( !IsSupported() || !m_Device )
+	{
+		return;
+	}
+
+	EnsureIntegratePipeline();
+
+	// Construct temporary 1x1 format-only dummy textures/FBOs so PSO warmup allocates zero full-res VRAM
+	auto makeDummyRT = [&]( nvrhi::Format fmt, const char* name, nvrhi::ResourceStates state ) -> nvrhi::TextureHandle
+	{
+		nvrhi::TextureDesc desc;
+		desc.width = 1u;
+		desc.height = 1u;
+		desc.format = fmt;
+		desc.isRenderTarget = true;
+		desc.initialState = state;
+		desc.keepInitialState = true;
+		desc.debugName = name;
+		return m_Device->createTexture( desc );
+	};
+
+	nvrhi::TextureHandle dummySplat = makeDummyRT( nvrhi::Format::R8_UNORM, "_avboitWarmSplat", nvrhi::ResourceStates::RenderTarget );
+	nvrhi::FramebufferHandle dummySplatFBO = dummySplat ? m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummySplat ) ) : nullptr;
+	if( dummySplatFBO )
+	{
+		for( int c = 0; c < 3; c++ )
+		{
+			GetOrCreateSplatPipelineForFB( c, dummySplatFBO );
+		}
+	}
+
+	nvrhi::TextureHandle dummyFarDepth = makeDummyRT( nvrhi::Format::D32, "_avboitWarmFarDepth", nvrhi::ResourceStates::DepthWrite );
+	nvrhi::FramebufferHandle dummyFarDepthFBO = dummyFarDepth ? m_Device->createFramebuffer( nvrhi::FramebufferDesc().setDepthAttachment( dummyFarDepth ) ) : nullptr;
+	if( dummyFarDepthFBO )
+	{
+		EnsureMsaaDepthPipelineForFB( useMsaa, dummyFarDepthFBO );
+	}
+
+	nvrhi::TextureHandle dummyAccumColor = makeDummyRT( nvrhi::Format::RGBA16_FLOAT, "_avboitWarmAccumColor", nvrhi::ResourceStates::RenderTarget );
+	nvrhi::TextureHandle dummyAccumWeight = makeDummyRT( nvrhi::Format::R16_FLOAT, "_avboitWarmAccumWeight", nvrhi::ResourceStates::RenderTarget );
+	nvrhi::TextureHandle dummyAccumGlow = makeDummyRT( nvrhi::Format::RG16_FLOAT, "_avboitWarmAccumGlow", nvrhi::ResourceStates::RenderTarget );
+	nvrhi::TextureHandle dummyAccumDepth = makeDummyRT( m_AccumDepthFormat, "_avboitWarmAccumDepth", nvrhi::ResourceStates::RenderTarget );
+
+	if( dummyAccumColor && dummyAccumWeight && dummyAccumGlow && dummyAccumDepth && dummyFarDepth )
+	{
+		const int maxFog = useFog ? 1 : 0;
+		const int mIdx = useMsaa ? 1 : 0;
+		for( int g = 0; g < 2; g++ )
+		{
+			nvrhi::FramebufferDesc fbDesc;
+			fbDesc.addColorAttachment( dummyAccumColor );
+			fbDesc.addColorAttachment( dummyAccumWeight );
+			if( g != 0 )
+			{
+				fbDesc.addColorAttachment( dummyAccumGlow );
+			}
+			if( mIdx != 0 )
+			{
+				fbDesc.addColorAttachment( dummyAccumDepth );
+				fbDesc.setDepthAttachment( dummyFarDepth );
+			}
+			nvrhi::FramebufferHandle dummyAccumFBO = m_Device->createFramebuffer( fbDesc );
+			if( !dummyAccumFBO )
+			{
+				continue;
+			}
+			for( int f = 0; f <= maxFog; f++ )
+			{
+				for( int c = 0; c < 3; c++ )
+				{
+					GetOrCreateAccumPipelineForFB( g != 0, mIdx != 0, f != 0, c, dummyAccumFBO );
+				}
+			}
+		}
+	}
+
+	if( compFbNoGlow )
+	{
+		GetOrCreateCompositePipeline( false, useMsaa, compFbNoGlow );
+	}
+	if( compFbGlow )
+	{
+		GetOrCreateCompositePipeline( true, useMsaa, compFbGlow );
+	}
+
+	const int maxFog = useFog ? 1 : 0;
+	const int revInt = addReversed ? 1 : 0;
+	for( int f = 0; f <= maxFog; f++ )
+	{
+		for( int c = 0; c < 3; c++ )
+		{
+			if( addFbNoGlow )
+			{
+				GetOrCreateAdditivePipeline( f != 0, false, useMsaa, c, addFbNoGlow, revInt );
+			}
+			if( addFbGlow )
+			{
+				GetOrCreateAdditivePipeline( f != 0, true, useMsaa, c, addFbGlow, revInt );
+			}
+		}
+	}
 }
 
 void AvboitPass::ClearPipelines()

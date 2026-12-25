@@ -65,6 +65,12 @@ void main( VS_IN vertex, out VS_OUT result )
 		result.texcoord0.xy *= warp;
 	}
 
-	const float4 vertexColor = ( swizzleColor( vertex.color ) * draw.vertexColorModulate ) + draw.vertexColorAdd;
+	float4 vertexColor = ( swizzleColor( vertex.color ) * draw.vertexColorModulate ) + draw.vertexColorAdd;
+	// WP-EMISSIVE (SFX-D2): flag-gated linear vertex color decode (bit 4 of miscParms.z = STAGE_FLAG_LINEAR_COLOR)
+	const uint sFlags = uint( draw.miscParms.z + 0.5 );
+	if( ( sFlags & 16u ) != 0u )
+	{
+		vertexColor.rgb = sRGBToLinearRGB( vertexColor.rgb );
+	}
 	result.color = vertexColor * draw.color;
 }

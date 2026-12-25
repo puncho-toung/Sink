@@ -45,6 +45,7 @@ public:
 	void		BeginFrame();
 	bool		PreViewUpdate( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );
 	void		ReleaseGpuResources();
+	void		ResetForLevelLoad();
 
 	// Helpers shared with gxClothTest
 	bool		DispatchDirectForTest( int slotIdx,

@@ -236,6 +236,8 @@ float4 RtSampleSkyCube( uint slot, uint samplerCode, float3 dir )
 	return t_SkyCube3.SampleLevel( s_Material, dir, 0.0 );
 }
 
+#define RT_STAGE_LINEAR_COLOR			( 1u << 14 )	// WP-EMISSIVE (SFX-D2): S.color.rgb is physical linear HDR; decode tex & vc separately
+
 float4 RtEvaluateStageEx( rtStage_t S, float2 st, float stPerUnit, float footprint, float4 vcol, float3 relDir, out float outTexAlpha )
 {
 	if( ( S.image.y & RT_STAGE_CUBE ) != 0u )
@@ -250,7 +252,16 @@ float4 RtEvaluateStageEx( rtStage_t S, float2 st, float stPerUnit, float footpri
 	const float lod = clamp( log2( max( footprint * stPerUnit * scale * float( max( S.image.w, 1u ) ), 1e-6 ) ), 0.0, 8.0 );
 	const float4 tex = RtSampleTex2D( S.image.x, S.image.z, uv, lod );
 	outTexAlpha = tex.a;
-	float4 c = sRGBAToLinearRGBA( tex * ( vcol * S.vertexColor.x + S.vertexColor.y ) * S.color );
+	const float4 vc = vcol * S.vertexColor.x + S.vertexColor.y;
+	float4 c;
+	if( ( S.image.y & RT_STAGE_LINEAR_COLOR ) != 0u )
+	{
+		c = float4( sRGBToLinearRGB( tex.rgb ) * sRGBToLinearRGB( vc.rgb ) * S.color.rgb, saturate( tex.a * vc.a * S.color.a ) );
+	}
+	else
+	{
+		c = sRGBAToLinearRGBA( tex * vc * S.color );
+	}
 	if( ( S.image.y & RT_STAGE_EMISSIVE ) != 0u )
 	{
 		float mask = 1.0;

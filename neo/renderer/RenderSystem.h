@@ -261,6 +261,9 @@ struct performanceCounters_t
 	int		c_shadowSidePairs;
 	int		c_shadowSideTotal;
 	int		c_shadowSideHist[6];
+
+	// WP-SFX5 (F2 P1-13): _msaaGlow / _hdrGlow FBO bind/unbind switches per frame
+	int		c_glowFboBinds;
 };
 
 //puncho - CPU intervals in backend order. COMMANDS also covers work between views;
@@ -742,6 +745,9 @@ struct renderHitchCounters_t
 
 void	R_GetHitchCounters( renderHitchCounters_t& out );
 void	R_NotePipelineCompile( uint64 compileUs );
+void	R_SetPipelineWarmUpActive( bool active );
+bool	R_IsPipelineWarmUpActive();
+bool	R_PipelineWarmUpEnabled();
 void	R_NoteVmaAlloc();
 void	R_NoteGpuTexAlloc();
 bool	R_IsTakingEnvprobe();

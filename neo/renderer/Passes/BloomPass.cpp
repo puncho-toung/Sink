@@ -728,15 +728,11 @@ void BloomPass::ReleaseChain()
 		m_UpSets[i] = nullptr;
 		m_ProbeStagings[i] = nullptr;
 	}
-	m_DownFirstPipeline = nullptr;
-	m_DownPipeline = nullptr;
-	m_UpPipeline = nullptr;
 	m_FirstSet = nullptr;
 	m_FirstSource = NULL;
 	m_FirstExposure = NULL;
 	m_Wide = nullptr;
 	m_FirstFrame = nullptr;
-	m_DownFirstDepthPipeline = nullptr;
 	m_DownWideSet = nullptr;
 	m_FirstDepthSet = nullptr;
 	m_FirstDepthSource = NULL;
@@ -745,15 +741,12 @@ void BloomPass::ReleaseChain()
 	m_ProbeUpStaging = nullptr;
 	m_ProbeFrameStaging = nullptr;
 	m_ProbeWait = 0;
-	// WP-J24: what of the convolution names the chain's textures or draws into them ( its field stays )
-	m_FftReentryPipeline = nullptr;
+	// WP-J24: what of the convolution names the chain's textures or draws into them ( its field and format-immutable PSOs stay )
 	m_FftSets[1] = nullptr;
 	m_FftSet1Source = NULL;
 	// WP-J21: the gate's textures are the frame's size and go with the chain, and so does what names them
 	m_Gated = nullptr;
 	m_GateFlags = nullptr;
-	m_DownGatedPipeline = nullptr;
-	m_DownGatedDepthPipeline = nullptr;
 	m_GateSet = nullptr;
 	m_GateFrame = NULL;
 	m_GateMask = NULL;
@@ -764,13 +757,139 @@ void BloomPass::ReleaseChain()
 	m_GatedDepthSet = nullptr;
 	m_GatedDepthExposure = NULL;
 	m_GatedDepthImage = NULL;
-	m_DownFogPipeline = nullptr;
 	m_FogSet = nullptr;
 	memset( m_FogSetKey, 0, sizeof( m_FogSetKey ) );
 	// WP-J27: the styles' sums and shares are the frame's size too ( the rows' set, released above, names the shares )
 	m_StyleSums = nullptr;
 	m_StyleShares = nullptr;
 	m_ShareSet = nullptr;
+}
+
+void BloomPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): purge external binding sets & raw input pointers while preserving all compiled graphics/compute PSOs
+	m_FirstSet = nullptr;
+	m_FirstSource = NULL;
+	m_FirstExposure = NULL;
+	m_FirstDepthSet = nullptr;
+	m_FirstDepthSource = NULL;
+	m_FirstDepthExposure = NULL;
+	m_FirstDepthImage = NULL;
+	m_GateSet = nullptr;
+	m_GateFrame = NULL;
+	m_GateMask = NULL;
+	m_GateExposure = NULL;
+	m_GateDepth = NULL;
+	m_GatedSet = nullptr;
+	m_GatedExposure = NULL;
+	m_GatedDepthSet = nullptr;
+	m_GatedDepthExposure = NULL;
+	m_GatedDepthImage = NULL;
+	ClearFogCache();
+	m_FftSets[1] = nullptr;
+	m_FftSet1Source = NULL;
+	m_ProbeWait = 0;
+	m_DumpWait = 0;
+}
+
+void BloomPass::WarmUpPipelines()
+{
+	if( m_Dead || !m_Device )
+	{
+		return;
+	}
+
+	// Pre-warm compute PSOs (gate + FFT + style share)
+	GateInit();
+	FftInit();
+
+	// Pre-warm chain / gate / fog / FFT re-entry graphics PSOs using lightweight 1x1 format-only dummy FBOs
+	nvrhi::TextureDesc dummyDesc;
+	dummyDesc.dimension = nvrhi::TextureDimension::Texture2D;
+	dummyDesc.width = 1u;
+	dummyDesc.height = 1u;
+	dummyDesc.mipLevels = 1u;
+	dummyDesc.format = m_ChainFormat;
+	dummyDesc.isRenderTarget = true;
+	dummyDesc.initialState = nvrhi::ResourceStates::RenderTarget;
+	dummyDesc.keepInitialState = true;
+	dummyDesc.debugName = "Bloom/WarmDummy0";
+	nvrhi::TextureHandle dummy0 = m_Device->createTexture( dummyDesc );
+	dummyDesc.debugName = "Bloom/WarmDummy1";
+	nvrhi::TextureHandle dummy1 = m_Device->createTexture( dummyDesc );
+	if( !dummy0 || !dummy1 )
+	{
+		return;
+	}
+	nvrhi::FramebufferHandle dummySingleFB = m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummy0 ) );
+	nvrhi::FramebufferHandle dummyDualFB = m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummy0 ).addColorAttachment( dummy1 ) );
+	if( !dummySingleFB || !dummyDualFB )
+	{
+		return;
+	}
+
+	nvrhi::GraphicsPipelineDesc psoDesc;
+	psoDesc.VS = m_VS;
+	psoDesc.primType = nvrhi::PrimitiveType::TriangleStrip;
+	psoDesc.renderState.rasterState.setCullNone();
+	psoDesc.renderState.depthStencilState.depthTestEnable = false;
+	psoDesc.renderState.depthStencilState.depthWriteEnable = false;
+	psoDesc.renderState.depthStencilState.stencilEnable = false;
+
+	if( !m_DownFirstPipeline && m_FirstLayout && m_DownFirstPS )
+	{
+		psoDesc.bindingLayouts = { m_FirstLayout };
+		psoDesc.PS = m_DownFirstPS;
+		m_DownFirstPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummyDualFB );
+	}
+	if( !m_DownFirstDepthPipeline && m_FirstDepthLayout && m_DownFirstDepthPS )
+	{
+		psoDesc.bindingLayouts = { m_FirstDepthLayout };
+		psoDesc.PS = m_DownFirstDepthPS;
+		m_DownFirstDepthPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummyDualFB );
+	}
+	if( !m_DownGatedPipeline && m_GatedLayout && m_DownGatedPS )
+	{
+		psoDesc.bindingLayouts = { m_GatedLayout };
+		psoDesc.PS = m_DownGatedPS;
+		m_DownGatedPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummyDualFB );
+	}
+	if( !m_DownGatedDepthPipeline && m_GatedDepthLayout && m_DownGatedDepthPS )
+	{
+		psoDesc.bindingLayouts = { m_GatedDepthLayout };
+		psoDesc.PS = m_DownGatedDepthPS;
+		m_DownGatedDepthPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummyDualFB );
+	}
+	if( !m_DownFogPipeline && m_FogLayout && m_DownFogPS )
+	{
+		psoDesc.bindingLayouts = { m_FogLayout };
+		psoDesc.PS = m_DownFogPS;
+		m_DownFogPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummySingleFB );
+	}
+	if( !m_DownPipeline && m_DownUpLayout && m_DownPS )
+	{
+		psoDesc.bindingLayouts = { m_DownUpLayout };
+		psoDesc.PS = m_DownPS;
+		m_DownPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummySingleFB );
+	}
+
+	psoDesc.renderState.blendState.targets[0].blendEnable = true;
+	psoDesc.renderState.blendState.targets[0].srcBlend = nvrhi::BlendFactor::One;
+	psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::One;
+	psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::One;
+	psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
+	if( !m_UpPipeline && m_DownUpLayout && m_UpPS )
+	{
+		psoDesc.bindingLayouts = { m_DownUpLayout };
+		psoDesc.PS = m_UpPS;
+		m_UpPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummySingleFB );
+	}
+	if( !m_FftReentryPipeline && m_FftReentryLayout && m_FftReentryPS )
+	{
+		psoDesc.bindingLayouts = { m_FftReentryLayout };
+		psoDesc.PS = m_FftReentryPS;
+		m_FftReentryPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummySingleFB );
+	}
 }
 
 /*
@@ -870,13 +989,16 @@ bool BloomPass::CheckChain( int frameWidth, int frameHeight )
 	}
 	if( m_FirstFrame )
 	{
-		psoDesc.PS = m_DownFirstPS;		// m_FirstLayout: the frame, the exposure buffer, a sampler
-		m_DownFirstPipeline = m_Device->createGraphicsPipeline( psoDesc, m_FirstFrame );
-		if( m_DownFirstDepthPS && m_FirstDepthLayout )
+		if( !m_DownFirstPipeline )
+		{
+			psoDesc.PS = m_DownFirstPS;		// m_FirstLayout: the frame, the exposure buffer, a sampler
+			m_DownFirstPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_FirstFrame );
+		}
+		if( !m_DownFirstDepthPipeline && m_DownFirstDepthPS && m_FirstDepthLayout )
 		{
 			psoDesc.bindingLayouts = { m_FirstDepthLayout };
 			psoDesc.PS = m_DownFirstDepthPS;
-			m_DownFirstDepthPipeline = m_Device->createGraphicsPipeline( psoDesc, m_FirstFrame );
+			m_DownFirstDepthPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_FirstFrame );
 			if( !m_DownFirstDepthPipeline )
 			{
 				common->Warning( "BloomPass: the device could not make the first pass's depth pipeline of a %d x %d frame: the tail is the same at every distance and the view weapon glows", frameWidth, frameHeight );
@@ -892,19 +1014,26 @@ bool BloomPass::CheckChain( int frameWidth, int frameHeight )
 		m_DownWideSet = m_Device->createBindingSet( wideSetDesc, m_DownUpLayout );
 	}
 
-	psoDesc.bindingLayouts = { m_DownUpLayout };
-	psoDesc.PS = m_DownPS;
-	m_DownPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[0] );
+	if( !m_DownPipeline )
+	{
+		psoDesc.bindingLayouts = { m_DownUpLayout };
+		psoDesc.PS = m_DownPS;
+		m_DownPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_Frames[0] );
+	}
 
-	psoDesc.PS = m_UpPS;
-	// the up passes add a level into the one below: source * ONE + destination * ONE, colour and alpha. The chain's
-	// alpha is never read, so what accumulates there is of no consequence
-	psoDesc.renderState.blendState.targets[0].blendEnable = true;
-	psoDesc.renderState.blendState.targets[0].srcBlend = nvrhi::BlendFactor::One;
-	psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::One;
-	psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::One;
-	psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
-	m_UpPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[0] );
+	if( !m_UpPipeline )
+	{
+		psoDesc.bindingLayouts = { m_DownUpLayout };
+		psoDesc.PS = m_UpPS;
+		// the up passes add a level into the one below: source * ONE + destination * ONE, colour and alpha. The chain's
+		// alpha is never read, so what accumulates there is of no consequence
+		psoDesc.renderState.blendState.targets[0].blendEnable = true;
+		psoDesc.renderState.blendState.targets[0].srcBlend = nvrhi::BlendFactor::One;
+		psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::One;
+		psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::One;
+		psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
+		m_UpPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_Frames[0] );
+	}
 
 	// the pass owns its sets ( not the backend's binding cache, whose sets would keep a dead chain's textures
 	// alive ): the down pass into level i reads level i - 1 ( level 1 reads m_Wide: m_DownWideSet ), the up pass into
@@ -1416,9 +1545,9 @@ bool BloomPass::GateInit()
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { m_GateLayout };
 		pipelineDesc.CS = m_GateCS;
-		m_GatePipeline = m_Device->createComputePipeline( pipelineDesc );
+		m_GatePipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 		pipelineDesc.CS = m_GateStylesCS;
-		m_GateStylesPipeline = m_Device->createComputePipeline( pipelineDesc );
+		m_GateStylesPipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	}
 	if( !m_GatePipeline || !m_GateStylesPipeline || !m_GatedLayout || !m_GatedDepthLayout )
 	{
@@ -1490,10 +1619,10 @@ bool BloomPass::GateCheckSets( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* e
 		psoDesc.renderState.depthStencilState.stencilEnable = false;
 		psoDesc.bindingLayouts = { m_GatedLayout };
 		psoDesc.PS = m_DownGatedPS;
-		m_DownGatedPipeline = m_Device->createGraphicsPipeline( psoDesc, m_FirstFrame );
+		m_DownGatedPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_FirstFrame );
 		psoDesc.bindingLayouts = { m_GatedDepthLayout };
 		psoDesc.PS = m_DownGatedDepthPS;
-		m_DownGatedDepthPipeline = m_Device->createGraphicsPipeline( psoDesc, m_FirstFrame );
+		m_DownGatedDepthPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_FirstFrame );
 		if( !m_DownGatedPipeline )
 		{
 			return false;
@@ -1603,7 +1732,7 @@ bool BloomPass::FogCheckSet( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exp
 		psoDesc.renderState.depthStencilState.depthWriteEnable = false;
 		psoDesc.renderState.depthStencilState.stencilEnable = false;
 		psoDesc.bindingLayouts = { m_FogLayout };
-		m_DownFogPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[1] );
+		m_DownFogPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_Frames[1] );
 		if( !m_DownFogPipeline )
 		{
 			return false;
@@ -1758,7 +1887,7 @@ bool BloomPass::FftInit()
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { m_FftLayouts[0] };
 		pipelineDesc.CS = m_FftCS[0][0];
-		m_FftPipelines[0][0] = m_Device->createComputePipeline( pipelineDesc );
+		m_FftPipelines[0][0] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 		if( !m_FftPipelines[0][0] )
 		{
 			common->Warning( "BloomPass: the device could not make the convolution's pipelines, the bloom keeps the chain" );
@@ -1772,7 +1901,7 @@ bool BloomPass::FftInit()
 			nvrhi::ComputePipelineDesc pipelineDesc;
 			pipelineDesc.bindingLayouts = { m_FftLayouts[pass] };
 			pipelineDesc.CS = m_FftCS[q][pass];
-			m_FftPipelines[q][pass] = m_Device->createComputePipeline( pipelineDesc );
+			m_FftPipelines[q][pass] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 			if( !m_FftPipelines[q][pass] )
 			{
 				common->Warning( "BloomPass: the device could not make the convolution's pipelines, the bloom keeps the chain" );
@@ -1781,7 +1910,7 @@ bool BloomPass::FftInit()
 			if( m_FftCSRadix4[q][pass] )
 			{
 				pipelineDesc.CS = m_FftCSRadix4[q][pass];
-				m_FftPipelinesRadix4[q][pass] = m_Device->createComputePipeline( pipelineDesc );
+				m_FftPipelinesRadix4[q][pass] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 				if( !m_FftPipelinesRadix4[q][pass] )
 				{
 					r4Missing = true;
@@ -1820,7 +1949,7 @@ bool BloomPass::FftInit()
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { m_ShareLayout };
 		pipelineDesc.CS = m_ShareCS;
-		m_SharePipeline = m_Device->createComputePipeline( pipelineDesc );
+		m_SharePipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	}
 	if( !m_SharePipeline )
 	{
@@ -2030,7 +2159,7 @@ bool BloomPass::FftCheckReentry()
 	psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::One;
 	psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
 	psoDesc.bindingLayouts = { m_FftReentryLayout };
-	m_FftReentryPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[0] );
+	m_FftReentryPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_Frames[0] );
 	return m_FftReentryPipeline != nullptr;
 }
 

@@ -182,7 +182,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 		nvrhi::BindingLayoutHandle layout = ( pass < 4 ) ? m_ReduceLayout : m_ReduceMultiLayouts[multiPassUavCount[pass - 4] - 2];
 		pipelineDesc.bindingLayouts = { layout };
 		pipelineDesc.CS = m_ReduceShaders[pass];
-		m_ReducePipelines[pass] = m_Device->createComputePipeline( pipelineDesc );
+		m_ReducePipelines[pass] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 		if( !m_ReducePipelines[pass] )
 		{
 			return;
@@ -214,7 +214,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 			nvrhi::ComputePipelineDesc pso;
 			pso.bindingLayouts = { m_CaptureFusedLayout };
 			pso.CS = m_CaptureFusedShader;
-			m_CaptureFusedPipeline = m_Device->createComputePipeline( pso );
+			m_CaptureFusedPipeline = R_CreateComputePipelineTimed( m_Device, pso );
 			// the same pass reading a multisampled main view's colour: the mean of its samples, in place of the copy MsaaCopyColor
 			// would make for it alone
 			const char* sampleCounts[3] = { "2", "4", "8" };
@@ -225,7 +225,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 				if( msShader )
 				{
 					pso.CS = msShader;
-					m_CaptureFusedMsPipelines[i] = m_Device->createComputePipeline( pso );
+					m_CaptureFusedMsPipelines[i] = R_CreateComputePipelineTimed( m_Device, pso );
 				}
 			}
 		}
@@ -246,7 +246,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { m_DebugLayout };
 		pipelineDesc.CS = m_DebugShaders[mode];
-		m_DebugPipelines[mode] = m_Device->createComputePipeline( pipelineDesc );
+		m_DebugPipelines[mode] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 		if( !m_DebugPipelines[mode] )
 		{
 			return;
@@ -316,7 +316,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 			nvrhi::ComputePipelineDesc pipelineDesc;
 			pipelineDesc.bindingLayouts = { m_TraceLayouts[pass < 3 ? pass : 0] };		// PASS 3 is the trace's
 			pipelineDesc.CS = m_TraceShaders[pass];
-			m_TracePipelines[pass] = m_Device->createComputePipeline( pipelineDesc );
+			m_TracePipelines[pass] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 			if( !m_TracePipelines[pass] )
 			{
 				return;
@@ -1566,6 +1566,35 @@ bool SsrPass::BuildColorFused( nvrhi::ICommandList* commandList, nvrhi::ITexture
 	return true;
 }
 
+void SsrPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): clear external binding sets, raw input pointers, and temporal SSR history while keeping all compiled PSOs
+	InvalidateColor();
+	m_DepthFrame = -1;
+	m_PrevDepthFrame = -1;
+	ClearReduceSets();
+	ClearCaptureFusedCache();
+	ClearFogCache();
+	for( int i = 0; i < 3; i++ )
+	{
+		m_TraceSets[i] = nullptr;
+		m_TraceSetInputs[i][0] = NULL;
+		m_TraceSetInputs[i][1] = NULL;
+	}
+	m_WakeSet = nullptr;
+	m_WakeSetInputs[0] = NULL;
+	m_WakeSetInputs[1] = NULL;
+	for( int i = 0; i < 3; i++ )
+	{
+		m_WakeFrame[i] = -1;
+	}
+	m_WakeCountRead = -1;
+	m_WakeZeroReads = 0;
+	m_Sleeping = false;
+	m_ResolvedZero = false;
+	m_ResolvedHasSsrPixels = false;
+}
+
 void SsrPass::ClearFogCache()
 {
 	ClearCaptureFusedCache();
@@ -1841,7 +1870,7 @@ bool SsrPass::WakeTest( nvrhi::ICommandList* commandList, ssrTraceConstants_t& c
 			nvrhi::ComputePipelineDesc pipelineDesc;
 			pipelineDesc.bindingLayouts = { m_WakeLayout };
 			pipelineDesc.CS = m_WakeShader;
-			m_WakePipeline = m_Device->createComputePipeline( pipelineDesc );
+			m_WakePipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 		}
 		if( !m_WakePipeline )
 		{

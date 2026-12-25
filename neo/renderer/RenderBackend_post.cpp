@@ -693,7 +693,7 @@ nvrhi::IGraphicsPipeline* idRenderBackend::ObjMvGetPipeline( int mode, int cullI
 	blendTarget.setColorWriteMask( nvrhi::ColorMask::All );
 	desc.renderState.blendState.setRenderTarget( 0, blendTarget );
 
-	objMvPipelines[mode][cullIdx] = deviceManager->GetDevice()->createGraphicsPipeline( desc, target->GetApiObject() );
+	objMvPipelines[mode][cullIdx] = R_CreateGraphicsPipelineTimed( deviceManager->GetDevice(), desc, target->GetApiObject() );
 	if( objMvPipelines[mode][cullIdx] == nullptr )
 	{
 		objMvPipelineFailed[mode][cullIdx] = true;
@@ -1796,7 +1796,7 @@ static nvrhi::GraphicsPipelineHandle R_MsaaResolvePipeline( nvrhi::GraphicsPipel
 		{
 			blendTarget.disableBlend();
 		}
-		pipeline = deviceManager->GetDevice()->createGraphicsPipeline( desc, target->GetApiObject() );
+		pipeline = R_CreateGraphicsPipelineTimed( deviceManager->GetDevice(), desc, target->GetApiObject() );
 		if( !pipeline )
 		{
 			failed = true;
@@ -1950,6 +1950,11 @@ void idRenderBackend::MsaaResolveColor( const viewDef_t* _viewDef )
 		};
 		nvrhi::BindingSetHandle bindings = bindingCache.GetOrCreateBindingSet( bindingSetDesc, msaaResolveLayout );
 		R_MsaaResolveDraw( commandList, pipeline, target, bindings, _viewDef, &constants, sizeof( constants ) );
+		if( glow != 0 )
+		{
+			// WP-EMISSIVE (P1-4): single-sampled _glowMask was written across the view only when glow == 1
+			glowMaskCleared = true;
+		}
 		if( concurrencyStats )
 		{
 			pc.passDraws[currentPass]++;
@@ -1968,6 +1973,7 @@ void idRenderBackend::MsaaResolveColor( const viewDef_t* _viewDef )
 		if( glowMaskWritten && globalFramebuffers.msaaGlowMask != NULL )
 		{
 			commandList->resolveTexture( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources );
+			glowMaskCleared = true;
 		}
 	}
 
@@ -2023,7 +2029,7 @@ bool idRenderBackend::MsaaResolveDepth( const viewDef_t* _viewDef )
 		desc.renderState.depthStencilState.depthWriteEnable = true;
 		desc.renderState.depthStencilState.depthFunc = nvrhi::ComparisonFunc::Always;
 		desc.renderState.depthStencilState.stencilEnable = false;
-		msaaDepthResolvePipeline[c] = deviceManager->GetDevice()->createGraphicsPipeline( desc, target->GetApiObject() );
+		msaaDepthResolvePipeline[c] = R_CreateGraphicsPipelineTimed( deviceManager->GetDevice(), desc, target->GetApiObject() );
 		if( !msaaDepthResolvePipeline[c] )
 		{
 			msaaDepthResolvePipelineFailed[c] = true;

@@ -602,10 +602,8 @@ static void SsrRtEvaluateSurfaceFrontend(
 			{
 				continue;
 			}
-			for( int c = 0; c < 4; c++ )
-			{
-				color[c] = idMath::ClampFloat( 0.0f, 1.0f, color[c] );
-			}
+
+			static const uint32 SSR_RT_STAGE_LINEAR_COLOR = ( 1u << 14 ); // matches RT_STAGE_LINEAR_COLOR in ssr_rt_miss.cs.hlsl
 
 			ssrRtStageEval_t rstage;
 			rstage.image = stage->texture.image;
@@ -622,6 +620,10 @@ static void SsrRtEvaluateSurfaceFrontend(
 
 			if( sky )
 			{
+				for( int c = 0; c < 4; c++ )
+				{
+					color[c] = idMath::ClampFloat( 0.0f, 1.0f, color[c] );
+				}
 				if( stage->texture.image == NULL )
 				{
 					continue;
@@ -687,11 +689,16 @@ static void SsrRtEvaluateSurfaceFrontend(
 			}
 			else
 			{
-				const bool isEmissiveStage = ( stage->isEmissive != 0 && shader->IsEmissive() && !shader->HasGui() && parms.gui[0] == NULL && parms.gui[1] == NULL && parms.gui[2] == NULL );
+				const bool isGui = ( shader->HasGui() || parms.gui[0] != NULL || parms.gui[1] != NULL || parms.gui[2] != NULL );
+				const bool isEmissiveStage = ( stage->isEmissive != 0 && shader->IsEmissive() && !isGui );
+				const bool isUntaggedSelfLit = ( !shader->IsEmissive() && stage->glowMark == GLOW_MARK_SELFLIT && !isGui );
+				const bool isBeamOrMd3 = ( parms.hModel != NULL && parms.hModel->UsesLegacyModelParms() );
 				float totalScale = 1.0f;
 				if( isEmissiveStage )
 				{
-					totalScale = Max( 0.0f, regs[shader->GetEmissiveScaleReg()] );
+					// WP-EMISSIVE (SFX-D1 / P0-1): DO NOT multiply by r_emissiveScale here (multiplied live on GPU via g_Rt.renderOrigin.w);
+					// use GetEmissiveBaseReg() for beams/MD3s matching RenderBackend_stages.cpp:715-717.
+					totalScale = Max( 0.0f, isBeamOrMd3 ? regs[shader->GetEmissiveBaseReg()] : regs[shader->GetEmissiveScaleReg()] );
 					if( totalScale <= 0.0f )
 					{
 						continue;
@@ -706,6 +713,40 @@ static void SsrRtEvaluateSurfaceFrontend(
 						rstage.specImage = resolvedSpec;
 						rstage.maskMode = ( uint32 )resolvedMode;
 						rstage.maskStrength = maskStrength;
+					}
+				}
+				// WP-EMISSIVE (SFX-D2 / F2 P0-3): flag-gated linear stage color (excludes RT_STAGE_CUBE & GUIs)
+				const bool useLinearStageColor = ( !isGui && R_StageEligibleForLinearColor( shader, stage, regs, bits ) );
+				if( useLinearStageColor )
+				{
+					if( isUntaggedSelfLit )
+					{
+						// Pack linear stage color WITHOUT r_emissiveScale and delegate r_emissiveScale to GPU g_Rt.renderOrigin.w via SSR_RT_STAGE_EMISSIVE
+						for( int c = 0; c < 3; c++ )
+						{
+							float v = idMath::ClampFloat( 0.0f, 16.0f, regs[stage->color.registers[c]] );
+							if( !stage->colorUsesEntityParms )
+							{
+								v = ( v <= 1.0f ) ? R_SrgbToLinearFloat( v ) : v;
+							}
+							color[c] = v;
+						}
+						color[3] = idMath::ClampFloat( 0.0f, 1.0f, regs[stage->color.registers[3]] );
+						const float surfaceUnit = stage->colorUsesEntityParms ? ( 0.5f * R_LightScaleForView( NULL ) ) : 1.0f;
+						rstage.flags = SSR_RT_STAGE_EMISSIVE;
+						rstage.emissiveScale = surfaceUnit;
+					}
+					else
+					{
+						R_EvalLinearStageColor( shader, stage, regs, NULL, false, color );
+					}
+					rstage.blendWord |= SSR_RT_STAGE_LINEAR_COLOR;
+				}
+				else
+				{
+					for( int c = 0; c < 4; c++ )
+					{
+						color[c] = idMath::ClampFloat( 0.0f, 1.0f, color[c] );
 					}
 				}
 				rstage.samplerCode = RtSamplerCode( stage->texture.image );

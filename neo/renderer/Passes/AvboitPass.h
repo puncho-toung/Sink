@@ -94,8 +94,16 @@ public:
 	idVec4				GetHeatHazeParms( const viewDef_t* viewDef ) const;
 
 	void				ReleaseImages();
+	void				ResetForLevelLoad();
 	void				ClearPipelines();
 	void				ResetPipelines();
+	void				WarmUpPipelines( bool useMsaa,
+										 bool useFog,
+										 nvrhi::IFramebuffer* compFbNoGlow,
+										 nvrhi::IFramebuffer* compFbGlow,
+										 nvrhi::IFramebuffer* addFbNoGlow,
+										 nvrhi::IFramebuffer* addFbGlow,
+										 bool addReversed );
 
 	int64				HeldBytes() const;
 	void				PrintImages() const;
@@ -106,15 +114,18 @@ private:
 	bool				CreateStaticLayouts();
 	bool				EnsureIntegratePipeline();
 	bool				EnsureMsaaDepthPipeline( bool useMsaaDepth );
+	bool				EnsureMsaaDepthPipelineForFB( bool useMsaaDepth, nvrhi::IFramebuffer* fb );
 	bool				EnsureDummyResources( nvrhi::ICommandList* commandList );
 	bool				EnsureRenderTargets( int accumW, int accumH, int gridW, int gridH, bool halfRes, bool needGlow, bool needAccumDepth );
 	bool				EnsureDrawsBuffer( int neededDraws );
 
 	nvrhi::FramebufferHandle	GetOrCreateCompFBO( bool useMsaa, bool useGlow );
 	nvrhi::IGraphicsPipeline*	GetOrCreateSplatPipeline( int cullIdx );
+	nvrhi::IGraphicsPipeline*	GetOrCreateSplatPipelineForFB( int cullIdx, nvrhi::IFramebuffer* fb );
 	nvrhi::IGraphicsPipeline*	GetOrCreateAccumPipeline( bool needGlow, bool needMsaaDepth, bool useFog, int cullIdx );
+	nvrhi::IGraphicsPipeline*	GetOrCreateAccumPipelineForFB( bool needGlow, bool needMsaaDepth, bool useFog, int cullIdx, nvrhi::IFramebuffer* fb );
 	nvrhi::IGraphicsPipeline*	GetOrCreateCompositePipeline( bool useGlow, bool useMsaaDepth, nvrhi::IFramebuffer* fb );
-	nvrhi::IGraphicsPipeline*	GetOrCreateAdditivePipeline( bool useFog, bool useGlow, bool useMsaa, int cullIdx, nvrhi::IFramebuffer* fb );
+	nvrhi::IGraphicsPipeline*	GetOrCreateAdditivePipeline( bool useFog, bool useGlow, bool useMsaa, int cullIdx, nvrhi::IFramebuffer* fb, int reversedOverride = -1 );
 
 	void				BuildViewParams( const viewDef_t* viewDef,
 										 int vpX,

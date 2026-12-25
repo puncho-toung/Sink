@@ -154,7 +154,7 @@ void TonemapPass::Init( nvrhi::DeviceHandle _device, CommonRenderPasses* _common
 		pipelineDesc.renderState.depthStencilState.depthTestEnable = false;
 		pipelineDesc.renderState.depthStencilState.stencilEnable = false;
 
-		renderPipeline = device->createGraphicsPipeline( pipelineDesc, _sampleFramebuffer );
+		renderPipeline = R_CreateGraphicsPipelineTimed( device, pipelineDesc, _sampleFramebuffer );
 	}
 
 	isLoaded = true;
@@ -390,7 +390,66 @@ void TonemapPass::InitBloom( nvrhi::IFramebuffer* sampleFramebuffer )
 	pipelineDesc.renderState.depthStencilState.depthTestEnable = false;
 	pipelineDesc.renderState.depthStencilState.stencilEnable = false;
 
-	bloomRenderPipeline = device->createGraphicsPipeline( pipelineDesc, sampleFramebuffer );
+	bloomRenderPipeline = R_CreateGraphicsPipelineTimed( device, pipelineDesc, sampleFramebuffer );
+}
+
+void TonemapPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): purge all binding sets referencing level/scene textures and LUT probe state while preserving all compiled PSOs
+	renderBindingSets.Clear();
+	renderBindingHash.Clear();
+	ReleaseBloomSets();
+	finishDraws[FINISH_PLAIN].bindingSets.Clear();
+	finishDraws[FINISH_PLAIN].bindingHash.Clear();
+	lutDraws[LUT_PLAIN].bindingSets.Clear();
+	lutDraws[LUT_PLAIN].bindingHash.Clear();
+	lutDraws[LUT_FINISH].bindingSets.Clear();
+	lutDraws[LUT_FINISH].bindingHash.Clear();
+	lutUploadedSerial = -1;
+	lutProbeFrame = -1;
+	lutProbeStaging = nullptr;
+}
+
+void TonemapPass::WarmUpPipelines( nvrhi::IFramebuffer* sampleFramebuffer, bool withBloom, bool withFinish, bool withLut )
+{
+	if( !isLoaded || !device || sampleFramebuffer == nullptr )
+	{
+		return;
+	}
+	if( withBloom && !bloomRenderPipeline )
+	{
+		InitBloom( sampleFramebuffer );
+	}
+	if( withFinish )
+	{
+		if( !finishDraws[FINISH_PLAIN].tried )
+		{
+			InitFinish( nullptr, sampleFramebuffer, FINISH_PLAIN );
+		}
+		if( withBloom && !finishDraws[FINISH_BLOOM].tried )
+		{
+			InitFinish( nullptr, sampleFramebuffer, FINISH_BLOOM );
+		}
+	}
+	if( withLut )
+	{
+		if( !lutDraws[LUT_PLAIN].tried )
+		{
+			InitLut( sampleFramebuffer, LUT_PLAIN );
+		}
+		if( withBloom && !lutDraws[LUT_BLOOM].tried )
+		{
+			InitLut( sampleFramebuffer, LUT_BLOOM );
+		}
+		if( withFinish && !lutDraws[LUT_FINISH].tried )
+		{
+			InitLut( sampleFramebuffer, LUT_FINISH );
+		}
+		if( withBloom && withFinish && !lutDraws[LUT_BLOOM_FINISH].tried )
+		{
+			InitLut( sampleFramebuffer, LUT_BLOOM_FINISH );
+		}
+	}
 }
 
 /*
@@ -586,7 +645,7 @@ void TonemapPass::InitFinish( nvrhi::ICommandList* commandList, nvrhi::IFramebuf
 	const size_t constantsSize = withBloom ? sizeof( ToneMappingBloomFinishConstants ) : sizeof( ToneMappingFinishConstants );
 	draw.pcEnabled = pcEnabledTonemap && constantsSize <= deviceManager->GetMaxPushConstantSize();
 
-	if( !finishPlaceholder )
+	if( !finishPlaceholder && commandList != nullptr )
 	{
 		nvrhi::TextureDesc placeholderDesc;
 		placeholderDesc.dimension = nvrhi::TextureDimension::Texture3D;
@@ -660,7 +719,7 @@ void TonemapPass::InitFinish( nvrhi::ICommandList* commandList, nvrhi::IFramebuf
 	pipelineDesc.renderState.depthStencilState.depthTestEnable = false;
 	pipelineDesc.renderState.depthStencilState.stencilEnable = false;
 
-	draw.pipeline = device->createGraphicsPipeline( pipelineDesc, sampleFramebuffer );
+	draw.pipeline = R_CreateGraphicsPipelineTimed( device, pipelineDesc, sampleFramebuffer );
 }
 
 /*
@@ -706,6 +765,26 @@ void TonemapPass::RenderFinish(
 
 	if( !bindingSet )
 	{
+		if( !finishPlaceholder )
+		{
+			nvrhi::TextureDesc placeholderDesc;
+			placeholderDesc.dimension = nvrhi::TextureDimension::Texture3D;
+			placeholderDesc.width = 1;
+			placeholderDesc.height = 1;
+			placeholderDesc.depth = 1;
+			placeholderDesc.mipLevels = 1;
+			placeholderDesc.format = nvrhi::Format::RGBA8_UNORM;
+			placeholderDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+			placeholderDesc.keepInitialState = true;
+			placeholderDesc.debugName = "TonemapFinishPlaceholder3D";
+			finishPlaceholder = device->createTexture( placeholderDesc );
+			if( !finishPlaceholder )
+			{
+				return;
+			}
+			const uint32_t zeroTexel = 0;
+			commandList->writeTexture( finishPlaceholder, 0, 0, &zeroTexel, sizeof( zeroTexel ), sizeof( zeroTexel ) );
+		}
 		nvrhi::BindingSetDesc bindingSetDesc;
 		if( draw.pcEnabled )
 		{
@@ -887,7 +966,7 @@ void TonemapPass::InitLut( nvrhi::IFramebuffer* sampleFramebuffer, const lutVari
 	pipelineDesc.renderState.depthStencilState.depthTestEnable = false;
 	pipelineDesc.renderState.depthStencilState.stencilEnable = false;
 
-	draw.pipeline = device->createGraphicsPipeline( pipelineDesc, sampleFramebuffer );
+	draw.pipeline = R_CreateGraphicsPipelineTimed( device, pipelineDesc, sampleFramebuffer );
 }
 
 /*

@@ -1372,6 +1372,19 @@ void idRenderSystemLocal::EndLevelLoad()
 {
 	renderModelManager->EndLevelLoad();
 	globalImages->EndLevelLoad();
+	// WP-SFX5 (F2 P1-14): refresh active AA/MSAA/supersample config & framebuffers before warming pipelines
+	R_SupersampleFrameDecide();
+	R_SupersampleSetHeld( tr.superSampleQuarters, tr.superSampleTaa, tr.superSampleWindow[0], tr.superSampleWindow[1] );
+	R_MsaaSetHeld( tr.msaaSamples );
+	if( R_SupersampleImagesStale() || R_MsaaTargetsStale() )
+	{
+		if( deviceManager != NULL && deviceManager->GetDevice() != NULL )
+		{
+			deviceManager->GetDevice()->waitForIdle();
+		}
+		Framebuffer::ResizeFramebuffers();
+	}
+	backEnd.CheckCVars();
 	backEnd.WarmUpPipelines();
 	levelReadyFrame = frameCount;
 }

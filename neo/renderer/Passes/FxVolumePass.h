@@ -37,7 +37,10 @@ public:
 	~FxVolumePass();
 
 	void	BeginFrame( uint32 worldSerial );
+	void	EndFrame();
 	void	ClearBindingCache();
+	int		EraseBindingCacheReferencing( nvrhi::ITexture* tex );
+	int		EraseBindingCacheReferencingResource( nvrhi::IResource* res );
 	void	Render( nvrhi::ICommandList* commandList,
 					const viewDef_t* viewDef,
 					nvrhi::ITexture* hdrColorTex,
@@ -48,9 +51,13 @@ public:
 					nvrhi::ITexture* depthTex,
 					const idVec4& blitSourceBox );
 	void	ReleaseImages();
+	void	ResetForLevelLoad();
+	void	ClearPipelines();
+	void	WarmUpPipelines( nvrhi::IFramebuffer* dummyColorFB, nvrhi::Format colorFormat, uint32_t sampleCount );
 
 private:
 	bool	EnsurePipeline( nvrhi::ITexture* hdrColorTex );
+	bool	CreatePipelineForFramebuffer( nvrhi::IFramebuffer* fb, nvrhi::Format colorFormat, uint32_t sampleCount );
 
 	nvrhi::DeviceHandle				m_Device;
 	CommonRenderPasses*				m_CommonPasses;

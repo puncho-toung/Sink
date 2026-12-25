@@ -39,14 +39,34 @@ If you have questions concerning this license or the applicable additional terms
 
 extern DeviceManager* deviceManager;
 
-// WP-RR8 (T1.12): Monotonic renderer hitch counters (relaxed atomics, zero normal-frame overhead).
+// WP-RR8 (T1.12) + WP-SFX5 (F2 P1-14): Monotonic renderer hitch counters (relaxed atomics, zero normal-frame overhead).
+// Load-time warmup compiles are counted separately so mid-play hitch telemetry stays cleanly separated.
 static std::atomic<uint64> g_hitchPipelineCompiles( 0 );
 static std::atomic<uint64> g_hitchPipelineCompileUs( 0 );
+static std::atomic<uint64> g_warmUpPipelineCompiles( 0 );
+static std::atomic<uint64> g_warmUpPipelineCompileUs( 0 );
+static std::atomic<bool>   g_pipelineWarmUpActive( false );
 static std::atomic<uint64> g_hitchVmaAllocs( 0 );
 static std::atomic<uint64> g_hitchGpuTexAllocs( 0 );
 
+void R_SetPipelineWarmUpActive( bool active )
+{
+	g_pipelineWarmUpActive.store( active, std::memory_order_release );
+}
+
+bool R_IsPipelineWarmUpActive()
+{
+	return g_pipelineWarmUpActive.load( std::memory_order_acquire );
+}
+
 void R_NotePipelineCompile( uint64 compileUs )
 {
+	if( g_pipelineWarmUpActive.load( std::memory_order_acquire ) )
+	{
+		g_warmUpPipelineCompiles.fetch_add( 1, std::memory_order_relaxed );
+		g_warmUpPipelineCompileUs.fetch_add( compileUs, std::memory_order_relaxed );
+		return;
+	}
 	g_hitchPipelineCompiles.fetch_add( 1, std::memory_order_relaxed );
 	g_hitchPipelineCompileUs.fetch_add( compileUs, std::memory_order_relaxed );
 }
@@ -71,6 +91,11 @@ void R_GetHitchCounters( renderHitchCounters_t& out )
 }
 
 static idCVar r_pipelineWarmUp( "r_pipelineWarmUp", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "a level load makes the graphics pipelines that earlier runs drew with ( generated/pipelines_*.txt ), so that no draw waits for one in play" );
+
+bool R_PipelineWarmUpEnabled()
+{
+	return r_pipelineWarmUp.GetBool();
+}
 
 //puncho - held off until the alternating-key frame-time gate has passed.
 idCVar r_usePipelineMemo( "r_usePipelineMemo", "1", CVAR_RENDERER | CVAR_BOOL, "reuse the last pipeline lookup when state caching is enabled" );
@@ -745,6 +770,45 @@ void PipelineCache::WarmUp()
 		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR, GLS_DEFAULT | GLS_ALPHAMASK );
 		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR, GLS_DEFAULT | GLS_ALPHAMASK | GLS_CULL_TWOSIDED );
 		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED, GLS_DEFAULT | GLS_ALPHAMASK );
+
+		// WP-SFX5: Cold bootstrap core _msaaGlow / _hdrGlow glow twin states (additive + alpha + opaque)
+		Framebuffer* mainGlowFb = ( globalFramebuffers.msaaSamples > 1 && globalFramebuffers.msaaGlowFBO != NULL )
+								  ? globalFramebuffers.msaaGlowFBO
+								  : globalFramebuffers.hdrGlowFBO;
+		if( mainGlowFb != NULL )
+		{
+			const uint64 kGlowAdd = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
+			const uint64 kGlowSrcAlphaAdd = GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
+			const uint64 kGlowAlpha = GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
+			const int glowBuiltins[] =
+			{
+				BUILTIN_TEXTURE_VERTEXCOLOR_GLOW,
+				BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_GLOW,
+				BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW,
+				BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW,
+				BUILTIN_TEXTURE_VERTEXCOLOR_FOG_GLOW,
+				BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG_GLOW,
+				BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_FOG_GLOW
+			};
+			for( int b : glowBuiltins )
+			{
+				seedBootstrap( mainGlowFb, b, kGlowAdd );
+				seedBootstrap( mainGlowFb, b, kGlowAdd | GLS_CULL_TWOSIDED );
+				seedBootstrap( mainGlowFb, b, kGlowSrcAlphaAdd );
+				seedBootstrap( mainGlowFb, b, kGlowAlpha );
+				seedBootstrap( mainGlowFb, b, kOpaqueEq );
+			}
+			if( mainGlowFb != globalFramebuffers.hdrGlowFBO && globalFramebuffers.hdrGlowFBO != NULL )
+			{
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_GLOW, kGlowAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_GLOW, kGlowSrcAlphaAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_GLOW, kGlowAlpha );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW, kGlowAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW, kGlowSrcAlphaAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW, kGlowAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW, kGlowSrcAlphaAdd );
+			}
+		}
 
 		// Shadow atlas
 		const int shadowBuiltins[] =

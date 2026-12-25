@@ -70,10 +70,14 @@ static const bindingLayoutType_t rpSkinnedLayoutTypes[] =
 	BINDING_LAYOUT_REFRACT_SKINNED, BINDING_LAYOUT_REFRACT_SKINNED_FOG,
 	BINDING_LAYOUT_GLASS_PBR_SKINNED,
 	BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED,
-	// ---- WP-RR10 ----
+	// ---- WP-RR10 + WP-EMISSIVE ----
 	BINDING_LAYOUT_DEPTH_WOUND_SKINNED,
 	BINDING_LAYOUT_TEXTURE_WOUND_SKINNED,
-	BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG
+	BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG,
+	BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED,
+	BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG,
+	BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED,
+	BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG
 };
 
 static bool R_LayoutHasWoundBindings( bindingLayoutType_t layoutType )
@@ -88,6 +92,8 @@ static bool R_LayoutHasWoundBindings( bindingLayoutType_t layoutType )
 		case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG:
 		case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE:
 		case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG:
+		case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG:
 		case BINDING_LAYOUT_SSR_GBUFFER:
 		case BINDING_LAYOUT_SSR_GBUFFER_SKINNED:
 		case BINDING_LAYOUT_SSR_CENSUS:
@@ -700,10 +706,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_SOFT].pcEnabled = false;
 		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_SOFT_FOG].pcEnabled = false;
 		// ---- END TRACK T ----
-		// ---- WP-E1 ( Wave 2C ) ----
+		// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE ----
 		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_EMISSIVE].pcEnabled = false;
 		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG].pcEnabled = false;
-		// ---- END WP-E1 ----
+		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED].pcEnabled = false;
+		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG].pcEnabled = false;
+		// ---- END WP-E1 / WP-EMISSIVE ----
 		// ---- WP-DEC1 ( Wave 3A / H5 ) ----
 		layoutTypeAttributes[BINDING_LAYOUT_DECAL_NORMALS].pcEnabled = false;
 		layoutTypeAttributes[BINDING_LAYOUT_DECAL_NORMALS_SKINNED].pcEnabled = false;
@@ -786,6 +794,11 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG].pcEnabled = false;
 	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE].pcEnabled = false;
 	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG].pcEnabled = false;
+	// WP-EMISSIVE (SFX-D4): 272 B skinned emissive & wound-emissive Set 4 layouts always use volatile CB (USE_PUSH_CONSTANTS=0)
+	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG].pcEnabled = false;
 	// ---- END WP-RR10 ----
 
 	auto defaultLayoutDesc = nvrhi::BindingLayoutDesc()
@@ -858,6 +871,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		emissiveMaterialLayout = device->createBindingLayout( emissiveMaterialLayoutDesc );
 		bindingLayouts[BINDING_LAYOUT_TEXTURE_EMISSIVE] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_EMISSIVE, false ), emissiveMaterialLayout, samplerOneBindingLayout };
 		bindingLayouts[BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG, false ), emissiveMaterialLayout, samplerOneBindingLayout, froxelFogLayout };
+		bindingLayouts[BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED, true ), emissiveMaterialLayout, samplerOneBindingLayout };
+		bindingLayouts[BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG, true ), emissiveMaterialLayout, samplerOneBindingLayout, froxelFogLayout };
 	}
 	// ---- END WP-E1 ----
 	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program ( ssr_gbuffer ): set 1 the material's normal and specular; set 2
@@ -944,6 +959,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG, true ), defaultLayout, samplerOneBindingLayout, froxelFogLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE, false ), emissiveMaterialLayout, samplerOneBindingLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG, false ), emissiveMaterialLayout, samplerOneBindingLayout, froxelFogLayout };
+	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED, true ), emissiveMaterialLayout, samplerOneBindingLayout };
+	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG, true ), emissiveMaterialLayout, samplerOneBindingLayout, froxelFogLayout };
 	// ---- END WP-RR10 ----
 
 	auto defaultMaterialLayoutDesc = nvrhi::BindingLayoutDesc()
@@ -2052,12 +2069,16 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		// ---- TRACK L end ----
 		{ BUILTIN_DEPTH_ONLY, "builtin/depth", "", { { "USE_GPU_SKINNING", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_CONSTANT_BUFFER_ONLY ) } }, false, SHADER_STAGE_VERTEX, LAYOUT_DRAW_VERT, BINDING_LAYOUT_CONSTANT_BUFFER_ONLY },
 		{ BUILTIN_DEPTH_ONLY_SKINNED, "builtin/depth", "_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED ) } }, true, SHADER_STAGE_VERTEX, LAYOUT_DRAW_VERT, BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED },
-		// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants & glow twins ----
+		// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE: unskinned & skinned emissive stage variants & glow twins ----
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE, "builtin/texture_color", "_emissive", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_EMISSIVE ) }, { "USE_EMISSIVE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG, "builtin/texture_color", "_emissive_fog", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_EMISSIVE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED, "builtin/texture_color", "_emissive_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_EMISSIVE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_FOG, "builtin/texture_color", "_emissive_skinned_fog", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_EMISSIVE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW, "builtin/texture_color", "_emissive_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_EMISSIVE ) }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG_GLOW, "builtin/texture_color", "_emissive_fog_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG },
-		// ---- END WP-E1 ----
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW, "builtin/texture_color", "_emissive_skinned_glow", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_FOG_GLOW, "builtin/texture_color", "_emissive_skinned_fog_glow", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG },
+		// ---- END WP-E1 / WP-EMISSIVE ----
 		// ---- WP-DEC1 ( Wave 3A / H5 ): _currentNormals decal stamp builtins ----
 		{ BUILTIN_DECAL_NORMALS, "builtin/decal_normals", "", { { "USE_GPU_SKINNING", "0" }, { "DECAL_ROUGHNESS_RMW", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DECAL_NORMALS ) } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DECAL_NORMALS },
 		{ BUILTIN_DECAL_NORMALS_SKINNED, "builtin/decal_normals", "_skinned", { { "USE_GPU_SKINNING", "1" }, { "DECAL_ROUGHNESS_RMW", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DECAL_NORMALS_SKINNED ) } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DECAL_NORMALS_SKINNED },
@@ -2225,6 +2246,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_FOG, "builtin/texture_color", "_wound_skinned_fog", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WOUND_CUTOUT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE, "builtin/texture_color", "_wound_emissive", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_EMISSIVE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_FOG, "builtin/texture_color", "_wound_emissive_fog", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_EMISSIVE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_SKINNED, "builtin/texture_color", "_wound_emissive_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_EMISSIVE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_SKINNED_FOG, "builtin/texture_color", "_wound_emissive_skinned_fog", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_EMISSIVE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_FOG, "builtin/texture_color", "_wind_fog", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WIND_SWAY", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_GLOW, "builtin/texture_color", "_wound_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_GLOW, "builtin/texture_color", "_wound_skinned_glow", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_GLOW", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_SKINNED },
@@ -2232,6 +2255,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_FOG_GLOW, "builtin/texture_color", "_wound_skinned_fog_glow", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_GLOW", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_GLOW, "builtin/texture_color", "_wound_emissive_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_FOG_GLOW, "builtin/texture_color", "_wound_emissive_fog_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_SKINNED_GLOW, "builtin/texture_color", "_wound_emissive_skinned_glow", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_EMISSIVE_SKINNED_FOG_GLOW, "builtin/texture_color", "_wound_emissive_skinned_fog_glow", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_WOUND_CUTOUT", "1" }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_GLOW, "builtin/texture_color", "_wind_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_GLOW", "1" }, { "USE_WIND_SWAY", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WINDSWAY },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY_FOG_GLOW, "builtin/texture_color", "_wind_fog_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_FROXEL_FOG", "1" }, { "USE_GLOW", "1" }, { "USE_WIND_SWAY", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG },
 		// ---- END A-P2-14/15/16 ----

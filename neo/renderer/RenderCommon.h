@@ -1720,10 +1720,14 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG,
 	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG,
 	// ---- TRACK L end ----
-	// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants ( t1 specular mask ) ----
+	// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE: unskinned, skinned, and wounded-skinned emissive stage variants ----
 	BINDING_LAYOUT_TEXTURE_EMISSIVE,
 	BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG,
-	// ---- END WP-E1 ----
+	BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED,
+	BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG,
+	BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED,
+	BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG,
+	// ---- END WP-E1 / WP-EMISSIVE ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ): _currentNormals decal stamp layouts ( 2 textures or 2 textures + prev normals ) ----
 	BINDING_LAYOUT_DECAL_NORMALS,
 	BINDING_LAYOUT_DECAL_NORMALS_SKINNED,
@@ -3501,5 +3505,28 @@ ID_INLINE float R_ComputeViewModelDepthHack( const viewDef_t* viewDef, const ren
 #include "RenderWorld_local.h"
 #include "GuiModel.h"
 #include "VertexCache.h"
+
+// ---- WP-EMISSIVE: Flag-gated physical linear stage color shared across DrawShaderPasses, AvboitPass, RayBake & RT-SSR ----
+static const uint32 STAGE_FLAG_LINEAR_COLOR = 16u;
+float	R_SrgbToLinearFloat( float c );
+bool	R_StageEligibleForLinearColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, uint64 stageGLState );
+bool	R_EvalLinearStageColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, bool isBake, idVec4& outLinearColor );
+
+// ---- WP-SFX5: Timed direct pipeline creation wrappers for hitch telemetry ----
+ID_INLINE nvrhi::GraphicsPipelineHandle R_CreateGraphicsPipelineTimed( nvrhi::IDevice* device, const nvrhi::GraphicsPipelineDesc& desc, nvrhi::IFramebuffer* fb )
+{
+	const uint64 t0 = Sys_Microseconds();
+	nvrhi::GraphicsPipelineHandle pso = device->createGraphicsPipeline( desc, fb );
+	R_NotePipelineCompile( Sys_Microseconds() - t0 );
+	return pso;
+}
+
+ID_INLINE nvrhi::ComputePipelineHandle R_CreateComputePipelineTimed( nvrhi::IDevice* device, const nvrhi::ComputePipelineDesc& desc )
+{
+	const uint64 t0 = Sys_Microseconds();
+	nvrhi::ComputePipelineHandle pso = device->createComputePipeline( desc );
+	R_NotePipelineCompile( Sys_Microseconds() - t0 );
+	return pso;
+}
 
 #endif /* !__TR_LOCAL_H__ */

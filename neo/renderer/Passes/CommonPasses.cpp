@@ -288,7 +288,7 @@ void CommonRenderPasses::BlitTexture( nvrhi::ICommandList* commandList, const Bl
 		psoDesc.renderState.depthStencilState.stencilEnable = false;
 		psoDesc.renderState.blendState.targets[0] = params.blendState;
 
-		pso = m_Device->createGraphicsPipeline( psoDesc, params.targetFramebuffer );
+		pso = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, params.targetFramebuffer );
 	}
 
 	nvrhi::BindingSetDesc bindingSetDesc;

@@ -129,6 +129,75 @@ void FrostPass::ReleaseImages()
 	ReleaseChain( true );
 }
 
+void FrostPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): clear external binding set & raw input pointers while preserving compiled Frost PSOs
+	m_FirstSet.Reset();
+	m_CachedSource = NULL;
+	m_CachedDepth = NULL;
+	m_UsedThisFrame = false;
+	m_IdleFrames = 0;
+}
+
+void FrostPass::WarmUpPipelines()
+{
+	if( m_Dead || !m_Device )
+	{
+		return;
+	}
+	bool needPipelines = ( !m_FirstPipeline );
+	for( int m = 1; m < FROST_MIP_LEVELS && !needPipelines; m++ )
+	{
+		needPipelines = ( !m_DownPipelines[m - 1] );
+	}
+	if( !needPipelines )
+	{
+		return;
+	}
+	nvrhi::TextureDesc dummyDesc;
+	dummyDesc.dimension = nvrhi::TextureDimension::Texture2D;
+	dummyDesc.width = 1u;
+	dummyDesc.height = 1u;
+	dummyDesc.mipLevels = 1u;
+	dummyDesc.format = m_ChainFormat;
+	dummyDesc.isRenderTarget = true;
+	dummyDesc.initialState = nvrhi::ResourceStates::RenderTarget;
+	dummyDesc.keepInitialState = true;
+	dummyDesc.debugName = "Frost/WarmDummy";
+	nvrhi::TextureHandle dummyTex = m_Device->createTexture( dummyDesc );
+	if( !dummyTex )
+	{
+		return;
+	}
+	nvrhi::FramebufferHandle dummyFB = m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummyTex ) );
+	if( !dummyFB )
+	{
+		return;
+	}
+	nvrhi::GraphicsPipelineDesc psoDesc;
+	psoDesc.VS = m_VS;
+	psoDesc.primType = nvrhi::PrimitiveType::TriangleStrip;
+	psoDesc.renderState.rasterState.setCullNone();
+	psoDesc.renderState.depthStencilState.depthTestEnable = false;
+	psoDesc.renderState.depthStencilState.depthWriteEnable = false;
+	psoDesc.renderState.depthStencilState.stencilEnable = false;
+	psoDesc.bindingLayouts = { m_FirstLayout };
+	if( !m_FirstPipeline )
+	{
+		psoDesc.PS = m_FirstPS;
+		m_FirstPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummyFB );
+	}
+	psoDesc.bindingLayouts = { m_Layout };
+	psoDesc.PS = m_DownPS;
+	for( int m = 1; m < FROST_MIP_LEVELS; m++ )
+	{
+		if( !m_DownPipelines[m - 1] )
+		{
+			m_DownPipelines[m - 1] = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummyFB );
+		}
+	}
+}
+
 void FrostPass::BeginFrame()
 {
 	m_UsedThisFrame = false;
@@ -230,7 +299,7 @@ bool FrostPass::EnsureChain( int srcTexW, int srcTexH )
 		if( !m_FirstPipeline )
 		{
 			psoDesc.PS = m_FirstPS;
-			m_FirstPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[0] );
+			m_FirstPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_Frames[0] );
 		}
 		psoDesc.bindingLayouts = { m_Layout };
 		psoDesc.PS = m_DownPS;
@@ -239,7 +308,7 @@ bool FrostPass::EnsureChain( int srcTexW, int srcTexH )
 		{
 			if( !m_DownPipelines[m - 1] )
 			{
-				m_DownPipelines[m - 1] = m_Device->createGraphicsPipeline( psoDesc, m_Frames[m] );
+				m_DownPipelines[m - 1] = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_Frames[m] );
 			}
 			if( !m_DownPipelines[m - 1] )
 			{

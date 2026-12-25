@@ -964,10 +964,15 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG:
 	case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE:
 	case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG:
+	case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED:
+	case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG:
 	{
-		const bool skinned = ( type == BINDING_LAYOUT_TEXTURE_WOUND_SKINNED || type == BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG );
-		const bool emissive = ( type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE || type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG );
-		const bool fog = ( type == BINDING_LAYOUT_TEXTURE_WOUND_FOG || type == BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG || type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG );
+		const bool skinned = ( type == BINDING_LAYOUT_TEXTURE_WOUND_SKINNED || type == BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG
+							   || type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED || type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG );
+		const bool emissive = ( type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE || type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG
+								|| type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED || type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG );
+		const bool fog = ( type == BINDING_LAYOUT_TEXTURE_WOUND_FOG || type == BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG
+						   || type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG || type == BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG );
 
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
 		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
@@ -2938,17 +2943,42 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	break;
 	// ---- END TRACK T ----
-	// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants (t0 base colour, t1 specular mask) ----
+	// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE: unskinned & skinned emissive stage variants (t0 base colour, t1 specular mask) ----
 	case BINDING_LAYOUT_TEXTURE_EMISSIVE:
 	case BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG:
+	case BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED:
+	case BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG:
 	{
-		if( desc[0].bindings.empty() )
+		const bool skinned = ( type == BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED || type == BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG );
+		const bool fog = ( type == BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG || type == BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG );
+
+		if( skinned )
 		{
-			desc[0].bindings = { uniformsBindingSetItem };
+			if( desc[0].bindings.empty() )
+			{
+				desc[0].bindings =
+				{
+					uniformsBindingSetItem,
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+				};
+			}
+			else
+			{
+				desc[0].bindings[0] = uniformsBindingSetItem;
+				desc[0].bindings[1].resourceHandle = currentJointBuffer;
+				desc[0].bindings[1].range = jointBufferRange;
+			}
 		}
 		else
 		{
-			desc[0].bindings[0] = uniformsBindingSetItem;
+			if( desc[0].bindings.empty() )
+			{
+				desc[0].bindings = { uniformsBindingSetItem };
+			}
+			else
+			{
+				desc[0].bindings[0] = uniformsBindingSetItem;
+			}
 		}
 
 		nvrhi::ITexture* emTex0 = R_SafeBindTex( GetImageAt( 0 ), globalImages->blackImage );
@@ -2969,7 +2999,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[2].bindings[0].resourceHandle = emSamp0;
 		}
 
-		if( type == BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG )
+		if( fog )
 		{
 			desc[3].bindings =
 			{
@@ -2980,7 +3010,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		}
 	}
 	break;
-	// ---- END WP-E1 ----
+	// ---- END WP-E1 / WP-EMISSIVE ----
 	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program ( RenderProgs.cpp ). Written whole every call; the program is
 	// bound only while the pass exists ( DrawSingleInteraction ), so its census buffer is there ----
 	case BINDING_LAYOUT_SSR_GBUFFER:

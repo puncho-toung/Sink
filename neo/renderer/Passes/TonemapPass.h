@@ -69,6 +69,8 @@ public:
 	// empty the bloom variant's binding-set list and its hash: a set must never outlive the chain whose level
 	// it names, nor keep a dead level alive; the backend calls this where it deletes the bloom pass on the cvar
 	void ReleaseBloomSets();
+	void ResetForLevelLoad();
+	void WarmUpPipelines( nvrhi::IFramebuffer* sampleFramebuffer, bool withBloom, bool withFinish, bool withLut );
 	// ---- END TRACK G ----
 
 	// ---- TRACK J ( WP-J3 ): true where the draw is a FINISH variant ( today's tone response after the gamma; in the main

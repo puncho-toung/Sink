@@ -118,9 +118,10 @@ static void R_SanitizeRenderFxVolume( renderFxVolume_t& v )
 	{
 		v.axis.Identity();
 	}
-	v.radius.x = R_FxClampFinite( 0.5f, 4096.0f, idMath::Fabs( v.radius.x ), 64.0f );
-	v.radius.y = R_FxClampFinite( 0.5f, 4096.0f, idMath::Fabs( v.radius.y ), 64.0f );
-	v.radius.z = R_FxClampFinite( 0.5f, 4096.0f, idMath::Fabs( v.radius.z ), 64.0f );
+	// WP-SFX0: clamp radius to 2048 so billboard world AABB span (2*sqrt(3)*2048 = 7094.5) stays below BoundsInAreas's 1e4 cutoff
+	v.radius.x = R_FxClampFinite( 0.5f, 2048.0f, idMath::Fabs( v.radius.x ), 64.0f );
+	v.radius.y = R_FxClampFinite( 0.5f, 2048.0f, idMath::Fabs( v.radius.y ), 64.0f );
+	v.radius.z = R_FxClampFinite( 0.5f, 2048.0f, idMath::Fabs( v.radius.z ), 64.0f );
 	for( int i = 0; i < MAX_FX_SHADER_PARMS; i++ )
 	{
 		v.shaderParms[i] = R_FxFinite( v.shaderParms[i] ) ? v.shaderParms[i] : 0.0f;

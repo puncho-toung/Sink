@@ -1305,7 +1305,7 @@ static bool R_EnvprobeBlurInit( const bakeContext_t* bake, bool withSums )
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { epBlur.layout };
 		pipelineDesc.CS = epBlur.shader;
-		epBlur.pipeline = device->createComputePipeline( pipelineDesc );
+		epBlur.pipeline = R_CreateComputePipelineTimed( device, pipelineDesc );
 		epBlur.made += epBlur.pipeline ? 1 : 0;
 	}
 

@@ -91,10 +91,11 @@ void main( in PS_IN fragment, out PS_OUT result )
 		uv /= fragment.texcoord0.z;
 	}
 
-	float4 color = t_BaseColor.Sample( s_Sampler, uv ) * fragment.color;
+	const float4 texel = t_BaseColor.Sample( s_Sampler, uv );
+	const float alpha = texel.a * fragment.color.a;
 	// Hoist all implicit derivatives BEFORE clip() so Vulkan 1.2 OpKill cannot corrupt helper-lane derivatives.
 #if defined( USE_ALPHA_TO_COVERAGE ) && USE_ALPHA_TO_COVERAGE
-	const float alphaDeriv = max( fwidth( color.a ), 1.0 / 256.0 );
+	const float alphaDeriv = max( fwidth( alpha ), 1.0 / 256.0 );
 #endif
 #if defined( USE_EMISSIVE ) && USE_EMISSIVE
 	const float2 uvDx = ddx( uv );
@@ -114,13 +115,31 @@ void main( in PS_IN fragment, out PS_OUT result )
 	// against them. The colour is the prepass's black, as the plain test writes for a stage whose colour is black ----
 	// an alpha of 0 under a test above 0 covers nothing, as the plain test cuts it, even where the alpha does not change
 	// over the pixel and the test is within half a step of 0 ( a fade's first frames; the Neon review's 5 )
-	const float coverage = ( color.a - pc.rpAlphaTest.x ) / alphaDeriv + 0.5;
-	clip( ( color.a <= 0.0 && pc.rpAlphaTest.x > 0.0 ) ? -1.0 : coverage );
+	const float coverage = ( alpha - pc.rpAlphaTest.x ) / alphaDeriv + 0.5;
+	clip( ( alpha <= 0.0 && pc.rpAlphaTest.x > 0.0 ) ? -1.0 : coverage );
 	result.color = float4( 0.0, 0.0, 0.0, saturate( coverage ) );
 	// ---- END TRACK J ----
 #else
-	clip( color.a - pc.rpAlphaTest.x );
-	result.color = sRGBAToLinearRGBA( color );
+	clip( alpha - pc.rpAlphaTest.x );
+#if !defined( USE_SRGB ) || !USE_SRGB
+	// WP-EMISSIVE (SFX-D2): flag-gated linear stage color (bit 4 = STAGE_FLAG_LINEAR_COLOR, bit 3 = FMT_BC7_SRGB hardware linear)
+	const uint sFlags = uint( pc.rpTexGen0Enabled.w + 0.5 );
+	if( ( sFlags & 16u ) != 0u )
+	{
+		const float3 baseLinear = ( ( sFlags & 8u ) != 0u ) ? texel.rgb : sRGBToLinearRGB( texel.rgb );
+		result.color = float4( baseLinear * fragment.color.rgb, saturate( alpha ) );
+	}
+	else if( ( sFlags & 8u ) != 0u )
+	{
+		result.color = float4( saturate( texel.rgb * fragment.color.rgb ), saturate( alpha ) );
+	}
+	else
+	{
+		result.color = sRGBAToLinearRGBA( texel * fragment.color );
+	}
+#else
+	result.color = sRGBAToLinearRGBA( texel * fragment.color );
+#endif
 #endif
 
 	// ---- WP-E1 ( Wave 2C ): the baked emission. rpAlphaTest.y is the material's emissive expression times its per-entity
@@ -175,7 +194,8 @@ void main( in PS_IN fragment, out PS_OUT result )
 	// green is the luminance times 2^slot, the source's style slot ( rpTexGen0Enabled.z, 0 for the view's bloom ), so the gate
 	// reads the slot back as log2( green / red ); both blend alike, so the ratio holds under the stage's blend, and two slots
 	// blended in a pixel give a ratio between powers of two, which the gate reads as the view's ( review R2-F2 )
-	const float glowLuma = dot( result.color.rgb, float3( 0.2126, 0.7152, 0.0722 ) );
-	result.glow = float4( glowLuma, glowLuma * exp2( pc.rpTexGen0Enabled.z ), 0.0, result.color.a );
+	// WP-EMISSIVE (SFX-D3 / P1-1): peak-channel glow mask (clamped to 1024 for 8x FP16 headroom at style slot 3)
+	const float glowPeak = min( max( result.color.r, max( result.color.g, result.color.b ) ), 1024.0 );
+	result.glow = float4( glowPeak, glowPeak * exp2( pc.rpTexGen0Enabled.z ), 0.0, result.color.a );
 #endif
 }

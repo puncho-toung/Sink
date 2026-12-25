@@ -73,6 +73,8 @@ public:
 	void						UploadMediaDataForView( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );
 	// a fog view off the media path: nothing held, nothing running ( Neon's review of M1b, 2 )
 	void						Reset();
+	void						ResetForLevelLoad();
+	void						WarmUpPipelines();
 	// the grid's volumes go ( VolumetricFogPass::ReleaseVolume ): the span volume and the sets that name volumes
 	void						ReleaseVolumes();
 	void						InvalidateInjectSets();

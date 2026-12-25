@@ -513,6 +513,22 @@ void LightFroxelPass::ReleaseResources()
 	m_LastWorld = NULL;
 }
 
+void LightFroxelPass::ReleaseLevelResources()
+{
+	// WP-SFX5 (F2 P1-14): clear world/light state & binding sets while preserving compiled compute PSO
+	ReleaseResources();
+}
+
+void LightFroxelPass::ResetForLevelLoad()
+{
+	ReleaseLevelResources();
+}
+
+void LightFroxelPass::WarmUpPipelines()
+{
+	EnsurePipeline();
+}
+
 void LightFroxelPass::ResetPipelines()
 {
 	m_FillPipeline = nullptr;
@@ -593,7 +609,7 @@ bool LightFroxelPass::EnsurePipeline()
 	nvrhi::ComputePipelineDesc pipeDesc;
 	pipeDesc.bindingLayouts = { m_FillLayout };
 	pipeDesc.CS = m_FillShader;
-	m_FillPipeline = m_Device->createComputePipeline( pipeDesc );
+	m_FillPipeline = R_CreateComputePipelineTimed( m_Device, pipeDesc );
 	if( !m_FillPipeline )
 	{
 		return false;
@@ -1052,7 +1068,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 
 	if( m_LastWorld != NULL && viewDef->renderWorld != m_LastWorld )
 	{
-		ReleaseResources();
+		ReleaseLevelResources();
 	}
 	m_LastWorld = viewDef->renderWorld;
 

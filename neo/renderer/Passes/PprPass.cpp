@@ -97,7 +97,7 @@ PprPass::PprPass( nvrhi::IDevice* device )
 			nvrhi::ComputePipelineDesc pso;
 			pso.bindingLayouts = { m_CopyLayout };
 			pso.CS = m_CopyShader;
-			m_CopyPipeline = m_Device->createComputePipeline( pso );
+			m_CopyPipeline = R_CreateComputePipelineTimed( m_Device, pso );
 		}
 	}
 
@@ -119,7 +119,7 @@ PprPass::PprPass( nvrhi::IDevice* device )
 				nvrhi::ComputePipelineDesc pso;
 				pso.bindingLayouts = { m_ProjectLayout };
 				pso.CS = m_ProjectShaders[pass];
-				m_ProjectPipelines[pass] = m_Device->createComputePipeline( pso );
+				m_ProjectPipelines[pass] = R_CreateComputePipelineTimed( m_Device, pso );
 			}
 		}
 	}
@@ -154,7 +154,7 @@ PprPass::PprPass( nvrhi::IDevice* device )
 				nvrhi::ComputePipelineDesc pso;
 				pso.bindingLayouts = { m_ReflectLayout };
 				pso.CS = m_ReflectShaders[pass];
-				m_ReflectPipelines[pass] = m_Device->createComputePipeline( pso );
+				m_ReflectPipelines[pass] = R_CreateComputePipelineTimed( m_Device, pso );
 			}
 		}
 	}
@@ -334,6 +334,28 @@ void PprPass::ReleaseImages()
 {
 	ReleaseOpaqueImages();
 	ReleaseTranslucentImages();
+}
+
+void PprPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): purge external binding sets, raw input pointers, and previous-frame color history while keeping all PSOs
+	InvalidatePrevColor();
+	m_CopySet = nullptr;
+	m_CopySrcInput = NULL;
+	m_CopyHiZInput = NULL;
+	m_ProjectSet = nullptr;
+	m_ProjectHiZInput = NULL;
+	m_TransProjectSet = nullptr;
+	m_TransProjectHiZInput = NULL;
+	for( int i = 0; i < REFLECT_SLOTS; i++ )
+	{
+		m_ReflectSets[i] = nullptr;
+		memset( m_ReflectInputs[i], 0, sizeof( m_ReflectInputs[i] ) );
+	}
+	m_ReflectNextSlot = 0;
+	m_DebugSet = nullptr;
+	memset( m_DebugInputs, 0, sizeof( m_DebugInputs ) );
+	m_DebugInterInput = NULL;
 }
 
 void PprPass::ClearFogCache()
