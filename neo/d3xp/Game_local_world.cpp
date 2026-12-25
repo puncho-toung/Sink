@@ -2653,7 +2653,7 @@ bool Game_ConfigureDynamicOmniEmitter( renderLight_t& rl, float sizeFraction, bo
 	memset( &rl.emitter, 0, sizeof( rl.emitter ) );
 	rl.emitter.enabled = true;
 	rl.emitter.shape = EM_OMNI;
-	rl.emitter.falloff = EMF_INVSQUARE_CLAMPED;
+	rl.emitter.falloff = EMF_INVSQUARE;
 	rl.emitter.size = Max( range * sizeFraction, 1.0f );
 	rl.emitter.start = 0.0f;
 	rl.emitter.coneH = 60.0f;
@@ -2665,7 +2665,7 @@ bool Game_ConfigureDynamicOmniEmitter( renderLight_t& rl, float sizeFraction, bo
 	rl.emitter.patternScale = 1.0f;
 	rl.emitter.effectSpeed = 1.0f;
 	rl.emitter.effectAmount = 1.0f;
-	rl.emitter.energyClamp = true;
+	rl.emitter.energyClamp = false;
 	rl.emitter.textureMode = ( rl.shader != NULL ) ? EMT_COLOR : EMT_OWN;
 	return true;
 }
@@ -2710,7 +2710,7 @@ bool Game_ConfigureDynamicSpotEmitter( renderLight_t& rl, const idVec3& target, 
 	memset( &rl.emitter, 0, sizeof( rl.emitter ) );
 	rl.emitter.enabled = true;
 	rl.emitter.shape = EM_SPOT;
-	rl.emitter.falloff = EMF_INVSQUARE_CLAMPED;
+	rl.emitter.falloff = EMF_INVSQUARE;
 	rl.emitter.size = Max( range * sizeFraction, 1.0f );
 	rl.emitter.start = 0.0f;
 	rl.emitter.coneH = coneH;
@@ -2727,7 +2727,7 @@ bool Game_ConfigureDynamicSpotEmitter( renderLight_t& rl, const idVec3& target, 
 	rl.emitter.patternScale = 1.0f;
 	rl.emitter.effectSpeed = 1.0f;
 	rl.emitter.effectAmount = 1.0f;
-	rl.emitter.energyClamp = true;
+	rl.emitter.energyClamp = false;
 	rl.emitter.textureMode = ( rl.shader != NULL ) ? EMT_COLOR : EMT_OWN;
 	return true;
 }

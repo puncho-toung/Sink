@@ -627,7 +627,7 @@ void SeedEmitter( emitterData_t& e, ELightType type )
 	memset( &e, 0, sizeof( e ) );
 	e.enabled = true;
 	e.shape = ShapeForLightType( type );
-	e.falloff = EMF_INVSQUARE_CLAMPED;
+	e.falloff = EMF_INVSQUARE;
 	e.pattern = EMP_NONE;
 	e.effect = EME_NONE;
 	e.size = 96.0f;
@@ -641,7 +641,7 @@ void SeedEmitter( emitterData_t& e, ELightType type )
 	e.effectSpeed = 1.0f;
 	e.effectAmount = 1.0f;
 	e.effectPhase = 0.0f;
-	e.energyClamp = true;
+	e.energyClamp = false;
 }
 
 // what the type radio gives an emitter, 'before' being the light before the switch (G0 9, shape

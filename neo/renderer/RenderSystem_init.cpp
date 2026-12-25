@@ -460,9 +460,9 @@ idCVar r_anisotropicSpecular( "r_anisotropicSpecular", "1", CVAR_RENDERER | CVAR
 idCVar r_shadingExtForce( "r_shadingExtForce", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, MS: force the USE_SHADING_EXT lit shader set even when every shading cvar is at its today value" );
 // ---- END MS ----
 
-idCVar r_exposure( "r_exposure", "0.5", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "HDR exposure or LDR brightness [-4.0 .. 4.0]", -4.0f, 4.0f );
+idCVar r_exposure( "r_exposure", "1.0", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "HDR exposure or LDR brightness [-4.0 .. 4.0]", -4.0f, 4.0f );
 idCVar r_tonemapCurve( "r_tonemapCurve", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "tonemapping curve: 0 = Legacy (Reinhard+ACES+Finish), 1 = AgX Doom Punchy (default), 2 = Stock AgX Base, 3 = Stock ACES 1.0 (RRT+ODT), 4 = Uchimura GT + Crosstalk", 0, 4 );
-idCVar r_tonemapAgxPower( "r_tonemapAgxPower", "1.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "AgX Doom Punchy shadow/contrast CDL power (r_tonemapCurve 1)", 0.8f, 2.0f );
+idCVar r_tonemapAgxPower( "r_tonemapAgxPower", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "AgX Doom Punchy shadow/contrast CDL power (r_tonemapCurve 1)", 0.8f, 2.0f );
 idCVar r_tonemapAgxSat( "r_tonemapAgxSat", "1.30", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "AgX Doom Punchy saturation CDL factor (r_tonemapCurve 1)", 0.5f, 2.0f );
 
 idCVar r_useSSR( "r_useSSR", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "" );
