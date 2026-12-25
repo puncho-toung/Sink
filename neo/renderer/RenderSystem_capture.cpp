@@ -824,6 +824,10 @@ void R_BakeEnd( bool printStages )
 	// ---- TRACK J ( WP-J33 ): the ray source's scene, programs and buffers, on every way out of a bake ----
 	R_RayBakeRelease( true );		// printed after an error too: what an aborted bake gave back
 	// ---- END TRACK J ----
+	if( tr.primaryWorld != NULL )
+	{
+		tr.primaryWorld->emissiveProxyBakeOverride = false;
+	}
 	memset( bake, 0, sizeof( *bake ) );
 
 	tr.bake = NULL;
@@ -858,6 +862,10 @@ uint64 R_GetBakeCount()
 void R_BakeEndAfterError()
 {
 	materialBakeSoundLevel = -1.0f;		// TRACK J ( bake prep, Neon's review A2 ): whatever unwound, the sound system's amplitude again
+	if( tr.primaryWorld != NULL )
+	{
+		tr.primaryWorld->emissiveProxyBakeOverride = false;
+	}
 	if( tr.bake != NULL )
 	{
 		common->Warning( "a bake was ended by an error; its settings are restored and what it held is freed" );

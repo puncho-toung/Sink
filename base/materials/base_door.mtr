@@ -1,5 +1,6 @@
 textures/base_door/stedoorframe2_toggle
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_door/stedoorframe2.tga
 	bumpmap		textures/base_door/stedoorframe2_local.tga
@@ -124,6 +125,7 @@ textures/base_door/leftframe
 
 textures/base_door/nobbydoor_fx
 {
+	emissive 1.5
 
 	qer_editorimage textures/base_door/nobbydoor_fx.tga
 

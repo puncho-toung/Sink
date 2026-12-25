@@ -910,10 +910,10 @@ bool R_EvalLinearStageColor( const idMaterial* shader, const shaderStage_t* pSta
 	}
 	outLinearColor[3] = idMath::ClampFloat( 0.0f, 1.0f, regs[pStage->color.registers[3]] );
 
-	if( !shader->IsEmissive() && pStage->glowMark == GLOW_MARK_SELFLIT )
+	if( R_IsUntaggedEmittingStage( shader, pStage ) )
 	{
 		const float lightScale = isBake ? LIGHTGRID_BAKE_LIGHT_SCALE : R_LightScaleForView( viewDef );
-		const float surfaceUnit = pStage->colorUsesEntityParms ? ( 0.5f * lightScale ) : 1.0f;
+		const float surfaceUnit = 0.5f * lightScale;
 		const float bakeFactor = isBake ? r_bakeEmissiveScale.GetFloat() : 1.0f;
 		const float selfLitScale = Max( 0.0f, surfaceUnit * r_emissiveScale.GetFloat() * bakeFactor );
 		if( selfLitScale <= 0.0f )
@@ -2389,7 +2389,7 @@ bool idRenderBackend::ViewHasActiveGlowStage( const drawSurf_t* const* drawSurfs
 			{
 				continue;
 			}
-			if( !shader->IsEmissive() && pStage->glowMark == GLOW_MARK_SELFLIT
+			if( R_IsUntaggedEmittingStage( shader, pStage )
 					&& !viewDef->is2Dgui && !surf->space->isGuiSurface && !viewDef->targetRender
 					&& R_StageEligibleForLinearColor( shader, pStage, regs, stageGLState ) )
 			{

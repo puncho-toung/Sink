@@ -1748,6 +1748,7 @@ models/characters/swann/swann
 
 models/characters/sarge2/cigar
 {
+	emissive 1.5
         noselfShadow
 	renderbump  -size 128 128 -aa 4  models/characters/sarge2/cigar_local.tga models/characters/sarge2/cigar_hi.lwo
 
@@ -1765,6 +1766,7 @@ models/characters/sarge2/cigar
 
 models/characters/sarge2/cigar2
 {
+	emissive 1.5
         noselfShadow
 	renderbump  -size 128 128 -aa 4  models/characters/sarge2/cigar_local.tga models/characters/sarge2/cigar_hi.lwo
 
@@ -3269,6 +3271,7 @@ ase/bfgguy
 
 ase/bfgguy_V
 {
+	emissive 1.5
 	diffusemap 		ase/bfgguy_Vdif.tga
 	specularmap		ase/girder1spec.tga
 	{

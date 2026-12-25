@@ -177,6 +177,7 @@ models/mapobjects/artifacts/artifacts_crate64
 */
 models/mapobjects/artifacts/erebus_sconce2
 {
+	emissive 1.5
 	renderbump	-size 256 256 -aa 1   models/mapobjects/erebus/erebus_sconce_local.tga models\mapobjects\erebus\erebus_sconce_hi.lwo
 	qer_editorimage	models/mapobjects/erebus/erebus_sconce_d.tga
 	{

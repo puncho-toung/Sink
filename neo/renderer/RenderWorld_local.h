@@ -751,6 +751,7 @@ public:
 	bool											emissiveProxyLightsBuilt;
 	bool											lightGridHasBakedFile;
 	bool											lightGridEmissiveProxiesBaked;
+	bool											emissiveProxyBakeOverride;
 	int												emissivePanelDialSerial;
 	int												emissiveProxyCachedPanelSerial;
 	float											emissiveProxyCachedMinArea;

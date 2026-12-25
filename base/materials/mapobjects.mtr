@@ -331,6 +331,7 @@ models/mapobjects/delta2/puzzcage/puzzcage
 
 models/mapobjects/lights/doublegood/doublegood
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  	-size 256 256 -aa 2 models/mapobjects/lights/doublegood/doublegood_local models/mapobjects/lights/doublegood/doublegood_hi.lwo
 	noselfshadow
@@ -748,6 +749,7 @@ models/mapobjects/caves/digtools/digtools
 
 models/mapobjects/teleporterxl/teleporterxl_top
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          renderbump  -size 1024 1024 -aa 2 models/mapobjects/teleporterxl/teleporterxl_top_local.tga models/mapobjects/teleporterxl/teleporterxl_top_hi.lwo
                
@@ -804,6 +806,7 @@ models/mapobjects/kiosk/infokiosk2
 
 models/mapobjects/lavaballs/oneball
 {
+	emissive 2.5
          
 	 noselfshadow
 	 noshadows
@@ -835,6 +838,7 @@ models/mapobjects/deltadecon/deltadecon
 
 models/mapobjects/deltakiosk/deltakiosk
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/deltakiosk/deltakiosk_local.tga models/mapobjects/deltakiosk/deltakiosk_hi.lwo
@@ -882,6 +886,7 @@ models/mapobjects/loadtrans/loadtranscab
 
 models/mapobjects/loadtrans/loadtranscorners
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/loadtrans/loadtranscorners_local.tga models/mapobjects/loadtrans/loadtranscorners_hi.lwo
@@ -1384,6 +1389,7 @@ models/mapobjects/teleporter/telecolon2
 models/mapobjects/teleporter/telecolon1
 
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows
@@ -1463,6 +1469,7 @@ models/mapobjects/com/snail/snailclawfinger
 
 models/mapobjects/swinglights/juglamp/juglamp
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
@@ -1480,6 +1487,7 @@ models/mapobjects/swinglights/juglamp/juglamp
 
 models/mapobjects/swinglights/saucerlamp/saucerlamp
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
@@ -1570,6 +1578,7 @@ models/mapobjects/com/snail/snailguts
 
 models/mapobjects/mcity/bioscanner/bioscanner
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
@@ -1587,6 +1596,7 @@ models/mapobjects/mcity/bioscanner/bioscanner
 
 models/mapobjects/mcity/bioscanner/bioscannereye
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
@@ -1604,6 +1614,7 @@ models/mapobjects/mcity/bioscanner/bioscannereye
 
 models/mapobjects/mcity/deskcomp/deskcompbase
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
@@ -1621,6 +1632,7 @@ models/mapobjects/mcity/deskcomp/deskcompbase
 
 models/mapobjects/filler/laptop
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
@@ -1662,6 +1674,7 @@ models/mapobjects/mcity/deskcomp/deskcomparm1
 
 models/mapobjects/caves/crane/cranecab
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	unsmoothedtangents
          noselfshadow
@@ -1752,6 +1765,7 @@ models/mapobjects/mcity/mc_underarm/underarmfingers
 
 models/mapobjects/mcity/mc_underarm/underarmhand
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
@@ -1769,6 +1783,7 @@ models/mapobjects/mcity/mc_underarm/underarmhand
 
 models/mapobjects/lab/alphaarm/alphaarm
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
@@ -1810,6 +1825,7 @@ models/mapobjects/lab/mfscomp/mfsclamp
 
 models/mapobjects/lab/mfscomp/mfscompmain
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
@@ -1840,6 +1856,7 @@ models/mapobjects/lab/mfscomp/mfscompbase
 
 models/mapobjects/lab/mfscomp/mfscompcell
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
@@ -1942,6 +1959,7 @@ models/mapobjects/lab/cscope/cscopetop
 
 models/mapobjects/lab/cscope/cscopeback
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
@@ -1960,6 +1978,7 @@ models/mapobjects/lab/cscope/cscopeback
 
 models/mapobjects/lab/cscope/cscopebase
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
@@ -2023,6 +2042,7 @@ models/mapobjects/caves/generator/genmonitor
 
 models/mapobjects/lights/emerlight1/emerlight1
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
@@ -2040,6 +2060,7 @@ models/mapobjects/lights/emerlight1/emerlight1
 
 models/mapobjects/lights/cagelight/cagelight
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfshadow
 	noshadows
@@ -2072,6 +2093,7 @@ models/mapobjects/corpses/hm02
 
 models/mapobjects/skullgate/orb03
 {
+	emissive 1.5
 	noselfshadow
 	noshadows
 		{
@@ -2103,6 +2125,7 @@ models/mapobjects/skullgate/orb03
 
 models/mapobjects/skullgate/orb02
 {
+	emissive 1.5
 	noselfshadow
 	noshadows
 		{
@@ -2132,6 +2155,7 @@ models/mapobjects/skullgate/orb02
 
 models/mapobjects/skullgate/orb01
 {
+	emissive 1.5
 	noselfshadow
 	noshadows
 		{
@@ -2883,6 +2907,7 @@ models/mapobjects/guiobjects/recconpanel1/recconpanel1alpha
 
 models/mapobjects/doors/cavedoor1/cavedoor1frm
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
@@ -2900,6 +2925,7 @@ models/mapobjects/doors/cavedoor1/cavedoor1frm
 
 models/mapobjects/doors/cavedoor1/a_cavedoor1frm_d01
 {
+	emissive 1.5
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/cavedoor1/a_cavedoor1frm_local.tga models/mapobjects/doors/cavedoor1/cavedoor1frm_hi.lwo
@@ -2916,6 +2942,7 @@ models/mapobjects/doors/cavedoor1/a_cavedoor1frm_d01
 
 models/mapobjects/doors/cavedoor1/a_cavedoor1frm_d02
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
@@ -2933,6 +2960,7 @@ models/mapobjects/doors/cavedoor1/a_cavedoor1frm_d02
 
 models/mapobjects/doors/cavedoor1/a_cavedoor1frm_d03
 {
+	emissive 1.5
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/cavedoor1/a_cavedoor1frm_local.tga models/mapobjects/doors/cavedoor1/cavedoor1frm_hi.lwo
@@ -3872,6 +3900,7 @@ models/mapobjects/lab/spigotcan/spigotcan
 
 models/mapobjects/lab/gizmo1/gizmo1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
@@ -3889,6 +3918,7 @@ models/mapobjects/lab/gizmo1/gizmo1
 
 models/mapobjects/lab/gizmo2/gizmo2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
@@ -3906,6 +3936,7 @@ models/mapobjects/lab/gizmo2/gizmo2
 
 models/mapobjects/lab/gizmo3/gizmo3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
@@ -4083,6 +4114,7 @@ models/mapobjects/kiosk/kiosk
 
 models/seneca/xianroom/xianroom1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  -size 256 512 -aa 2 models/seneca/xianroom/xianroom1_local.tga models/seneca/xianroom/xianroom1_hp.lwo
 	bumpmap		models/seneca/xianroom/xianroom1_local.tga
@@ -4096,6 +4128,7 @@ models/seneca/xianroom/xianroom1
 
 models/seneca/xianroom/idlogo
 {
+	emissive 1.5
 	bumpmap		addnormals( models/seneca/xianroom/idlogo_local.tga, heightmap ( models/seneca/xianroom/idlogo_bmp.tga, 20) )
 	diffusemap		models/seneca/xianroom/idlogo_d.tga
 	specularmap		models/seneca/xianroom/idlogo_s.tga
@@ -4334,6 +4367,7 @@ models/mapobjects/storage/meat
 
 models/mapobjects/lamps/cagelight
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 
 	noSelfShadow
@@ -4441,6 +4475,7 @@ models/mapobjects/washroom/blgrill_d
 
 models/mapobjects/washroom/blamp2_d
 {
+	emissive 2.5
 
 	bumpmap 	models/mapobjects/washroom/blamp2_local.tga
 	diffusemap	models/mapobjects/washroom/blamp2_d.tga
@@ -4478,6 +4513,7 @@ models/seneca/reactor/reactorlaser1
 
 models/mapobjects/washroom/blamp_d
 {
+	emissive 2.5
 
 	bumpmap 	models/mapobjects/washroom/blamp_local.tga
 	diffusemap	models/mapobjects/washroom/blamp_d.tga
@@ -4643,6 +4679,7 @@ models/mapobjects/filler/binder1
 
 models/mapobjects/filler/monitor1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	bumpmap		models/mapobjects/filler/monitor_local.tga
 	diffusemap		models/mapobjects/filler/monitor_d.tga
@@ -4688,6 +4725,7 @@ models/mapobjects/cannister/cannister
 
 models/mapobjects/techsign/techsignmon
 {
+	emissive 1.5
 	noSelfShadow
 
 	bumpmap 	models/mapobjects/techsign/techsignmon_local.tga
@@ -4727,6 +4765,7 @@ models/mapobjects/handrail/handrail
 
 models/mapobjects/morgue/mlight
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 
@@ -4797,6 +4836,7 @@ models/mapobjects/base/misc/exitsign1
 
 models/mapobjects/base/misc/exitsign2
 {
+	emissive 1.5
 	bumpmap		models/mapobjects/base/misc/exitsign2_local.tga
 	diffusemap		models/mapobjects/base/misc/exitsign2_d.tga
 	specularmap		models/mapobjects/base/misc/exitsign2_s.tga

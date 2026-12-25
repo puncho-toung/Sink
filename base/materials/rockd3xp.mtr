@@ -180,6 +180,7 @@ textures/rockd3xp/ice_003
 
 textures/rockd3xp/mountain
 {
+	emissive 1.5
  	qer_editorimage textures/rockd3xp/mountain_add.tga
 
  	noSelfShadow

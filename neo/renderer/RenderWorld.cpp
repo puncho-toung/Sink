@@ -274,6 +274,7 @@ idRenderWorldLocal::idRenderWorldLocal()
 	emissiveProxyLightsBuilt = false;
 	lightGridHasBakedFile = false;
 	lightGridEmissiveProxiesBaked = false;
+	emissiveProxyBakeOverride = false;
 	emissivePanelDialSerial = 0;
 	emissiveProxyCachedPanelSerial = -1;
 	emissiveProxyCachedMinArea = -1.0f;
@@ -4521,6 +4522,10 @@ bool idRenderWorldLocal::AreEmissiveProxiesActive() const
 	}
 	if( mode == 1 )
 	{
+		if( emissiveProxyBakeOverride )
+		{
+			return true;
+		}
 		return !lightGridHasBakedFile || lightGridEmissiveProxiesBaked;
 	}
 	return false;
@@ -4714,6 +4719,7 @@ void idRenderWorldLocal::ClearEmissiveProxyLights( bool freeLightDefs )
 	emissiveProxyLastUpdateFrame = -1;
 	if( !freeLightDefs )
 	{
+		emissiveProxyBakeOverride = false;
 		emissiveProxyRebuildPendingFrames = 0;
 		emissiveProxyInteractBuildPending = false;
 		emissiveProxyCachedMaterialFrees = -1;

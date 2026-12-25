@@ -1,5 +1,6 @@
 textures/cavesd3xp/d3xp_cavfloorlift1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/cavesd3xp/d3xp_cavfloorlift1_ed.tga
 	bumpmap			textures/_baked_bump/d3xp_cavfloorlift1_local_fd7f981b.png	
@@ -14,6 +15,7 @@ textures/cavesd3xp/d3xp_cavfloorlift1
 
 textures/cavesd3xp/d3xp_cavfloorlift1_red
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/cavesd3xp/d3xp_cavfloorlift1_red_ed.tga
 	bumpmap			textures/_baked_bump/d3xp_cavfloorlift1_local_fd7f981b.png
@@ -28,6 +30,7 @@ textures/cavesd3xp/d3xp_cavfloorlift1_red
 
 textures/cavesd3xp/d3xp_cavfloorlift1_blu
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/cavesd3xp/d3xp_cavfloorlift1_blu_ed.tga
 	bumpmap			textures/_baked_bump/d3xp_cavfloorlift1_local_fd7f981b.png
@@ -133,6 +136,7 @@ models/mapobjects/exgen/d3xp_gencelhandle_d
 */
 models/mapobjects/exgen/d3xp_pcell
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 2  models/mapobjects/exgen/d3xp_pcell_local.tga models/mapobjects/exgen/d3xp_pcell_hi.lwo

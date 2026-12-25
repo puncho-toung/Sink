@@ -1,5 +1,6 @@
 textures/base_wall/bj_sopanel19a
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/sopanel19a.tga
 	{if ( parm7 == 0 )
@@ -41,6 +42,7 @@ textures/base_wall/bj_sopanel19a
 
 textures/base_door/deltax_doorlightdel
 {
+	emissive 2.5
 	qer_editorimage	textures/base_door/doorlightdel_local.tga
 	bumpmap		textures/base_door/doorlightdel_local.tga
        	diffusemap	textures/base_door/doorlightdel_d.tga
@@ -92,6 +94,7 @@ textures/darintest/stainedglass
 
 textures/base_door/d3xp_doorlight
 {
+	emissive 2.5
 	//noShadows
 	qer_editorimage	textures/base_door/doorlight_red.tga
 	//bumpmap		textures/base_door/doorlight_local.tga

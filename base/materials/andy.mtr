@@ -31,6 +31,7 @@ textures/sfx/chatsprite
 
 textures/base_door/doorlight_grn
 {
+	emissive 2.5
 	//noShadows
 	qer_editorimage	textures/base_door/doorlight_grn.tga
 	bumpmap		textures/base_door/doorlight_local.tga
@@ -85,6 +86,7 @@ textures/base_wall/lfwall14g3trim
 
 textures/mcity/mcity3_grn
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage			textures/mcity/mcity3_grn_d.tga
 	bumpmap				textures/_baked_bump/mcity3_local_326896c2.png
@@ -254,6 +256,7 @@ textures/particles/s_lightning_whi
 
 textures/base_floor/floorpgratecapdirt
 {
+	emissive 1.5
 	qer_editorimage		textures/base_floor/floorpgratecapdirt.tga
 	bumpmap			textures/base_floor/floorpgratecap_local.tga
 	diffusemap		textures/base_floor/floorpgratecapdirt.tga
@@ -268,6 +271,7 @@ textures/base_floor/floorpgratecapdirt
 
 textures/base_floor/floorpgratedirt
 {
+	emissive 1.5
 	qer_editorimage		textures/base_floor/floorpgratedirt.tga
 	bumpmap			textures/base_floor/floorpgrate_local.tga
 	diffusemap		textures/base_floor/floorpgratedirt.tga
@@ -313,6 +317,7 @@ textures/base_wall/boxpanel_rust
 
 models/mapobjects/doors/accesshatch/accesshatch
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		models/mapobjects/doors/accesshatch/accesshatch_local.tga
 	bumpmap			models/mapobjects/doors/accesshatch/accesshatch_local.tga
@@ -418,6 +423,7 @@ textures/base_wall/snpanel2rust
 
 textures/caves/cavsolarmap
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/caves/cavsolarmap_d.tga
 	bumpmap			textures/_baked_bump/cavsolarmap_local_d77c441c.png
@@ -648,6 +654,7 @@ textures/decals/chemstorage
 
 textures/object/modconsole1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/modconsole1_local.tga
 	bumpmap			textures/object/modconsole1_local.tga
@@ -662,6 +669,7 @@ textures/object/modconsole1
 
 textures/object/modconsole1dirt
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/modconsole1_local.tga
 	bumpmap			textures/object/modconsole1_local.tga
@@ -685,6 +693,7 @@ textures/object/modconsole1burn
 
 textures/object/modconsole2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/modconsole2_local.tga
 	bumpmap			textures/object/modconsole2_local.tga
@@ -699,6 +708,7 @@ textures/object/modconsole2
 
 textures/object/modconsole2dirt
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/modconsole2_local.tga
 	bumpmap			textures/object/modconsole2_local.tga
@@ -723,6 +733,7 @@ textures/object/modconsole2burn
 
 textures/object/modconsole3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/modconsole3_local.tga
 	bumpmap			textures/object/modconsole3_local.tga
@@ -737,6 +748,7 @@ textures/object/modconsole3
 
 textures/object/modconsole3dirt
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/modconsole3_local.tga
 	bumpmap			textures/object/modconsole3_local.tga
@@ -760,6 +772,7 @@ textures/object/modconsole3burn
 
 textures/object/modconsole4
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/modconsole4_local.tga
 	bumpmap			textures/object/modconsole4_local.tga
@@ -774,6 +787,7 @@ textures/object/modconsole4
 
 textures/object/modconsole4dirt
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/modconsole4_local.tga
 	bumpmap			textures/object/modconsole4_local.tga
@@ -824,6 +838,7 @@ textures/object/modconsole6dirt
 
 textures/object/modconsole6drive
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/modconsole6drive_local.tga
 	bumpmap			textures/object/modconsole6drive_local.tga
@@ -899,6 +914,7 @@ textures/mcity/mcityc13blu
 
 textures/base_light/striplightxl1
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_light/striplightxl1_d.tga
 	bumpmap			textures/_baked_bump/striplightxl1_local_5f7d5e7b.png
@@ -913,6 +929,7 @@ textures/base_light/striplightxl1
 
 textures/base_light/striplightxl1_cave_group1
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_light/striplightxl1_d.tga
 	bumpmap			textures/_baked_bump/striplightxl1_local_5f7d5e7b.png
@@ -929,6 +946,7 @@ textures/base_light/striplightxl1_cave_group1
 
 textures/base_light/striplightxl1_cave_group2
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_light/striplightxl1_d.tga
 	bumpmap			textures/_baked_bump/striplightxl1_local_5f7d5e7b.png
@@ -945,6 +963,7 @@ textures/base_light/striplightxl1_cave_group2
 
 textures/base_light/striplightxl1_cave_group3
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_light/striplightxl1_d.tga
 	bumpmap			textures/_baked_bump/striplightxl1_local_5f7d5e7b.png
@@ -961,6 +980,7 @@ textures/base_light/striplightxl1_cave_group3
 
 textures/base_wall/sopanel25neolight
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_wall/sopanel25neolight.tga
 	bumpmap			textures/_baked_bump/sopanel25_local_39b803c5.png
@@ -1757,6 +1777,7 @@ textures/caves/tembrick2
 
 textures/caves/tembrick2door
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/caves/tembrick2_local.tga
 	bumpmap 		textures/_baked_bump/tembrick2_local_0bfa6588.png
@@ -2341,6 +2362,7 @@ textures/decals/dirtblast
 
 textures/object/tecserver1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/tecserver1_d.tga
 	bumpmap			textures/object/tecserver1_local.tga
@@ -2355,6 +2377,7 @@ textures/object/tecserver1
 
 textures/object/tecserver2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/tecserver2_d.tga
 	bumpmap			textures/object/tecserver2_local.tga
@@ -2603,6 +2626,7 @@ textures/base_wall/gotbflat2
 
 textures/base_wall/gotbflat3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/gotbflat3.tga
 	bumpmap		textures/base_wall/gotbflat3_local.tga
@@ -2652,6 +2676,7 @@ textures/base_wall/gotsnoshovel1
 
 textures/base_wall/gotsnoshovel2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/gotsnoshovel2.tga
 	bumpmap		textures/base_wall/gotsnoshovel2_local.tga
@@ -2667,6 +2692,7 @@ textures/base_wall/gotsnoshovel2
 
 textures/base_wall/gotbpanel2light
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/gotbpanel2light.tga
 	bumpmap		textures/base_wall/gotbpanel2light_local.tga
@@ -2692,6 +2718,7 @@ textures/base_light/gottubelight_off
 
 textures/base_light/gottubelight
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 	qer_editorimage		textures/base_light/gottubelight.tga
@@ -3556,6 +3583,7 @@ textures/base_light/sterlightdecalred
 textures/base_light/blinkydec1
 
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
  	noShadows
 	nonsolid
@@ -3578,6 +3606,7 @@ textures/base_light/blinkydec1
 textures/base_light/blinkydec1_y
 
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
  	noShadows
 	nonsolid
@@ -3600,6 +3629,7 @@ textures/base_light/blinkydec1_y
 textures/base_light/blinkydec1_b
 
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
  	noShadows
 	nonsolid
@@ -3622,6 +3652,7 @@ textures/base_light/blinkydec1_b
 textures/base_light/blinkydec1_g
 
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
  	noShadows
 	nonsolid
@@ -3652,6 +3683,7 @@ textures/base_floor/stehallpanel
 
 textures/base_door/doorlamp
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_door/doorlamp.tga
 	bumpmap			textures/base_door/doorlight_local.tga
@@ -3666,6 +3698,7 @@ textures/base_door/doorlamp
 
 textures/base_door/doorlamp2
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_door/doorlamp2_add.tga
 	bumpmap			textures/base_door/doorlamp2_local.tga
@@ -3680,6 +3713,7 @@ textures/base_door/doorlamp2
 
 textures/base_light/stehalllight
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	description "andy's textures comment example"
 	qer_editorimage	textures/base_light/stehalllight.tga
@@ -3698,6 +3732,7 @@ textures/base_light/stehalllight
 
 textures/base_light/stehalllight_global
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	description "uses global parms"
 	qer_editorimage	textures/base_light/stehalllight_global.tga
@@ -3725,6 +3760,7 @@ textures/base_light/stehalllight_off
 
 textures/base_light/stelightstrip2
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/stelightstrip2.tga
 	bumpmap		textures/base_light/stelightstrip2_local.tga
@@ -3739,6 +3775,7 @@ textures/base_light/stelightstrip2
 
 textures/base_light/stelightstrip2red
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/stelightstrip2red.tga
 	bumpmap		textures/base_light/stelightstrip2_local.tga
@@ -3753,6 +3790,7 @@ textures/base_light/stelightstrip2red
 
 textures/base_light/stelightstrip2blu
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/stelightstrip2blu.tga
 	bumpmap		textures/base_light/stelightstrip2_local.tga
@@ -3769,6 +3807,7 @@ textures/base_light/stelightstrip2blu
 
 textures/base_floor/stetile4rlight
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_floor/stetile4rlight.tga
 	bumpmap			textures/_baked_bump/stetile4rlight_local_a5dfd789.png
@@ -3783,6 +3822,7 @@ textures/base_floor/stetile4rlight
 
 textures/base_floor/stectile1rlight
 {
+	emissive 2.5
 	qer_editorimage	textures/base_floor/stectile1rlight.tga
 	bumpmap		textures/base_floor/stectile1rlight_local.tga
 	diffusemap		textures/base_floor/stectile1rlight_d.tga
@@ -3796,6 +3836,7 @@ textures/base_floor/stectile1rlight
 
 textures/base_floor/stetile4sqlight
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_floor/stetile4sqlight_d.tga
 	bumpmap			textures/base_floor/stetile4_local.tga
@@ -4185,6 +4226,7 @@ textures/base_wall/steribwall1yel
 
 textures/base_wall/steribwall1light
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_wall/steribwall1light.tga
 	bumpmap			textures/_baked_bump/steribwall1light_local_dbc6772d.png
@@ -4199,6 +4241,7 @@ textures/base_wall/steribwall1light
 
 textures/base_wall/steribwall1grnlight
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_wall/steribwall1grnlight_d.tga
 	bumpmap			textures/_baked_bump/steribwall1light_local_dbc6772d.png
@@ -4213,6 +4256,7 @@ textures/base_wall/steribwall1grnlight
 
 textures/base_wall/steribwall1blulight
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_wall/steribwall1blulight_d.tga
 	bumpmap			textures/_baked_bump/steribwall1light_local_dbc6772d.png
@@ -4227,6 +4271,7 @@ textures/base_wall/steribwall1blulight
 
 textures/base_wall/steribwall1yellight
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_wall/steribwall1yellight_d.tga
 	bumpmap			textures/_baked_bump/steribwall1light_local_dbc6772d.png
@@ -4241,6 +4286,7 @@ textures/base_wall/steribwall1yellight
 
 textures/base_wall/steribwall1grnlight2
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/steribwall1grnlight2_d.tga
 	bumpmap			textures/base_wall/steribwall1grnlight2_local.tga
@@ -4255,6 +4301,7 @@ textures/base_wall/steribwall1grnlight2
 
 textures/base_wall/steribwall1blulight2
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/steribwall1blulight2_d.tga
 	bumpmap			textures/base_wall/steribwall1grnlight2_local.tga
@@ -4269,6 +4316,7 @@ textures/base_wall/steribwall1blulight2
 
 textures/base_wall/steribwall1yellight2
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/steribwall1yellight2_d.tga
 	bumpmap			textures/base_wall/steribwall1grnlight2_local.tga
@@ -4283,6 +4331,7 @@ textures/base_wall/steribwall1yellight2
 
 textures/base_wall/steribwall2light
 {
+	emissive 2.5
 	qer_editorimage		textures/base_wall/steribwall2light.tga
 	bumpmap			textures/base_wall/steribwall2light_local.tga
 	diffusemap		textures/base_wall/steribwall2light_d.tga
@@ -4327,6 +4376,7 @@ textures/base_wall/minbumpoval
 
 textures/base_wall/mintechrect1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/mintechrect1.tga
 	noshadows
@@ -4346,6 +4396,7 @@ textures/base_wall/mintechrect1
 
 textures/base_wall/mintechrect1blu
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/mintechrect1blu.tga
 	noshadows
@@ -4365,6 +4416,7 @@ textures/base_wall/mintechrect1blu
 
 textures/base_wall/mintechrect1yel
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/mintechrect1yel.tga
 	noshadows
@@ -5349,6 +5401,7 @@ textures/base_wall/minwall4cutyel
 
 textures/base_wall/minwall4light
 {
+	emissive 2.5
 	qer_editorimage		textures/base_wall/minwall4light.tga
 	bumpmap			textures/base_wall/minwall4light_local.tga
 	diffusemap		textures/base_wall/minwall4_d.tga
@@ -5867,6 +5920,7 @@ textures/object/gotcablecage
 
 textures/object/conpanel1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conpanel1.tga
 	bumpmap			textures/object/conpanel1_local.tga
@@ -5881,6 +5935,7 @@ textures/object/conpanel1
 
 textures/object/conpanel1tec
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conpanel1tec_d.tga
 	bumpmap			textures/object/conpanel1_local.tga
@@ -5903,6 +5958,7 @@ textures/object/conpanel1tec
 
 textures/object/conpanel2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conpanel2.tga
 	bumpmap			textures/object/conpanel2_local.tga
@@ -5917,6 +5973,7 @@ textures/object/conpanel2
 
 textures/object/conpanel2tec
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conpanel2tec_d.tga
 	bumpmap			textures/object/conpanel2_local.tga
@@ -5931,6 +5988,7 @@ textures/object/conpanel2tec
 
 textures/object/conpanel3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conpanel3.tga
 	bumpmap			textures/object/conpanel3_local.tga
@@ -5945,6 +6003,7 @@ textures/object/conpanel3
 
 textures/object/conpanel3tec
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conpanel3tec_d.tga
 	bumpmap			textures/object/conpanel3_local.tga
@@ -5969,6 +6028,7 @@ textures/object/conpanel3tec
 
 textures/object/conpanel4
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conpanel4.tga
 	bumpmap			textures/object/conpanel4_local.tga
@@ -5983,6 +6043,7 @@ textures/object/conpanel4
 
 textures/object/conpanel4tec
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conpanel4tec_d.tga
 	bumpmap			textures/object/conpanel4_local.tga
@@ -6030,6 +6091,7 @@ textures/object/conpanel5tec
 
 textures/object/conpanel6
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conpanel6.tga
 	bumpmap			textures/object/conpanel6_local.tga
@@ -6044,6 +6106,7 @@ textures/object/conpanel6
 
 textures/object/conpanel6tec
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conpanel6tec_d.tga
 	bumpmap			textures/object/conpanel6_local.tga
@@ -6094,6 +6157,7 @@ textures/object/conpanel7atec
 
 textures/object/conmonitor1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conmonitor1.tga
 	bumpmap			textures/object/conmonitor1_local.tga
@@ -6108,6 +6172,7 @@ textures/object/conmonitor1
 
 textures/object/conmonitorxl1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conmonitorxl1_d.tga
 	bumpmap			textures/object/conmonitorxl1_local.tga
@@ -6122,6 +6187,7 @@ textures/object/conmonitorxl1
 
 textures/object/conmonitorxl1whi
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conmonitorxl1whi_d.tga
 	bumpmap			textures/object/conmonitorxl1_local.tga
@@ -6136,6 +6202,7 @@ textures/object/conmonitorxl1whi
 
 textures/object/conmonitor2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conmonitor2.tga
 	bumpmap			textures/object/conmonitor1_local.tga
@@ -6150,6 +6217,7 @@ textures/object/conmonitor2
 
 textures/object/conmonitor3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/conmonitor3.tga
 	bumpmap			textures/object/conmonitor1_local.tga
@@ -6372,6 +6440,7 @@ textures/base_door/gothatch2
 
 textures/base_door/stedoorpanel1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_door/stedoorpanel1.tga
 	bumpmap		textures/base_door/stedoorpanel1_local.tga
@@ -6453,6 +6522,7 @@ textures/base_door/stedoorframe2
 
 textures/base_door/stedoorframe2e3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_door/stedoorframe2.tga
 	bumpmap		textures/base_door/stedoorframe2_local.tga
@@ -6467,6 +6537,7 @@ textures/base_door/stedoorframe2e3
 
 textures/base_door/stedoorframe2red
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_door/stedoorframered.tga
 	bumpmap		textures/base_door/stedoorframe2_local.tga
@@ -6481,6 +6552,7 @@ textures/base_door/stedoorframe2red
 
 textures/base_door/stedoorframe2grn
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_door/stedoorframegrn.tga
 	bumpmap		textures/base_door/stedoorframe2_local.tga

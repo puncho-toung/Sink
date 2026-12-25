@@ -691,7 +691,7 @@ static void SsrRtEvaluateSurfaceFrontend(
 			{
 				const bool isGui = ( shader->HasGui() || parms.gui[0] != NULL || parms.gui[1] != NULL || parms.gui[2] != NULL );
 				const bool isEmissiveStage = ( stage->isEmissive != 0 && shader->IsEmissive() && !isGui );
-				const bool isUntaggedSelfLit = ( !shader->IsEmissive() && stage->glowMark == GLOW_MARK_SELFLIT && !isGui );
+				const bool isUntaggedEmitting = ( !isGui && R_IsUntaggedEmittingStage( shader, stage ) );
 				const bool isBeamOrMd3 = ( parms.hModel != NULL && parms.hModel->UsesLegacyModelParms() );
 				float totalScale = 1.0f;
 				if( isEmissiveStage )
@@ -719,7 +719,7 @@ static void SsrRtEvaluateSurfaceFrontend(
 				const bool useLinearStageColor = ( !isGui && R_StageEligibleForLinearColor( shader, stage, regs, bits ) );
 				if( useLinearStageColor )
 				{
-					if( isUntaggedSelfLit )
+					if( isUntaggedEmitting )
 					{
 						// Pack linear stage color WITHOUT r_emissiveScale and delegate r_emissiveScale to GPU g_Rt.renderOrigin.w via SSR_RT_STAGE_EMISSIVE
 						for( int c = 0; c < 3; c++ )
@@ -732,7 +732,7 @@ static void SsrRtEvaluateSurfaceFrontend(
 							color[c] = v;
 						}
 						color[3] = idMath::ClampFloat( 0.0f, 1.0f, regs[stage->color.registers[3]] );
-						const float surfaceUnit = stage->colorUsesEntityParms ? ( 0.5f * R_LightScaleForView( NULL ) ) : 1.0f;
+						const float surfaceUnit = 0.5f * R_LightScaleForView( NULL );
 						rstage.flags = SSR_RT_STAGE_EMISSIVE;
 						rstage.emissiveScale = surfaceUnit;
 					}

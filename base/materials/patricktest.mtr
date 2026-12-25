@@ -1948,6 +1948,7 @@ models/mapobjects/demonmuseum/demonmuseum_c
 
 textures/sfx/radiogoop_d
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/sfx/radiogoop_d.tga
 	deform turbulent	sinTable 0.02 (time*0.1) 10
@@ -1986,6 +1987,7 @@ textures/sfx/radiogoop_d
 
 textures/sfx/radiogoopflow_d
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/sfx/radiogoopflow_d.tga
 
@@ -2339,6 +2341,7 @@ textures/hell/warprockc_d
 
 textures/hell/warprockd
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2
 		noSelfShadow
 		noshadows
@@ -2360,6 +2363,7 @@ textures/hell/warprockd
 
 textures/hell/lavatube
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/lava1movenoshadow.tga
 	 noSelfShadow
@@ -2410,6 +2414,7 @@ textures/hell/lavatube
 
 textures/hell/warprockd_lava_blend
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2
 	   noSelfShadow
 	   noshadows
@@ -2860,6 +2865,7 @@ textures/hell/canyonb
 models/mapobjects/hell/Site3/archviletemple/candle_a
 
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 		noShadows
       		noselfShadow
@@ -2888,6 +2894,7 @@ models/mapobjects/hell/Site3/archviletemple/candle_a
 models/mapobjects/hell/Site3/archviletemple/candle_b
 
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 		noShadows
       		noselfShadow
@@ -2911,6 +2918,7 @@ models/mapobjects/hell/Site3/archviletemple/candle_b
 models/mapobjects/hell/Site3/archviletemple/candle_c
 
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 		noShadows
       		noselfShadow
@@ -2931,6 +2939,7 @@ models/mapobjects/hell/Site3/archviletemple/candle_c
 models/mapobjects/hell/Site3/archviletemple/candle_d
 
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 		noShadows
       		noselfShadow
@@ -3813,6 +3822,7 @@ textures/hell/gizpoolblend
 textures/hell/firewall
 
  {
+	emissive 2.5
  qer_editorimage textures/hell/firewall.tga
 
  noSelfShadow

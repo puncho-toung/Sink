@@ -1,5 +1,6 @@
 models/mapobjects/phobos1/reactor_arm
 {
+	emissive 2.5
 	{
 		name	"Stage 1"
 		map	models/mapobjects/phobos/alphaarm_d.tga
@@ -24,6 +25,7 @@ models/mapobjects/phobos1/reactor_center
 
 models/mapobjects/phobos1/reactor_core1
 {
+	emissive 2.5
 	{
 		name	"Stage 1"
 		map	models/mapobjects/phobos/reactor_core_d.tga

@@ -3539,6 +3539,15 @@ float	R_ComputeEmissiveStageScale( const idMaterial* shader, const float* regs, 
 bool	R_ResolveSpriteSheetDraw( const drawSurf_t* surf, const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, const idImage* boundImage, spriteSheetDrawParms_t& out );
 float	R_SrgbToLinearFloat( float c );
 bool	R_StageEligibleForLinearColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, uint64 stageGLState );
+ID_INLINE bool R_IsUntaggedEmittingStage( const idMaterial* shader, const shaderStage_t* pStage )
+{
+	return shader != NULL && pStage != NULL
+		&& !shader->IsEmissive()
+		&& !shader->IsFxSpriteLaneA()
+		&& ( pStage->glowMark == GLOW_MARK_SELFLIT
+			 || pStage->glowMark == GLOW_MARK_UNLIT_ADD
+			 || pStage->glowMark == GLOW_MARK_KEY );
+}
 bool	R_EvalLinearStageColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, bool isBake, idVec4& outLinearColor );
 
 // ---- WP-SFX5: Timed direct pipeline creation wrappers for hitch telemetry ----

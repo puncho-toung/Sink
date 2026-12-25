@@ -1081,6 +1081,7 @@ textures/base_trim/greenpanel1trim
 
 textures/base_trim/lobbytrim1a
 {
+	emissive 1.5
 	qer_editorimage		textures/base_trim/lobbytrim1a.tga
 	bumpmap			models/seneca/textures/lobbytrim1a_local.tga
 	diffusemap			models/seneca/textures/lobbytrim1a_d.tga
@@ -1119,6 +1120,7 @@ textures/base_trim/lobbytrim1b
 
 textures/base_trim/spipe
 {
+	emissive 1.5
 
 	qer_editorimage textures/base_trim/spipe.tga
 	

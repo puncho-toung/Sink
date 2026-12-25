@@ -493,10 +493,36 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	// WP-J33's refusals of a switch, as the probe bake prints it after its own switch refusals ----
 	// the integration with WP-J33 ( 2026-12-03 ): the switches a ray bake rests on, as parsed ( raySub as in force: 256 rays
 	// a face side when it was not given ); r_bakeRayTracing is in the line's cvars
-	// ---- WP-EMISSIVE-LIGHTS (P0-1, P1-2): ensure any pending emissive proxy rebuild or activation takes effect immediately
-	// on the main thread before R_LightSetsCollect / R_BakeMoment / R_RayBakeBuildScene or raster capture begins ----
+	// ---- WP-EMISSIVE-LIGHTS (P0-1, P1-2): wait for the game thread before lifting the legacy-.lightgrid proxy gate
+	// for the duration of bakeLightGrids so mode 1 ("auto") bakes emissive proxies into the new .lightgrid and stamps
+	// emissiveProxyLights 1, and ensure any pending emissive proxy rebuild or activation takes effect immediately on
+	// the main thread before R_LightSetsCollect / R_BakeMoment / R_RayBakeBuildScene or raster capture begins ----
 	commonLocal.WaitGameThread();
+	struct scopedEmissiveProxyBakeOverride_t
+	{
+		idRenderWorldLocal* world;
+		explicit scopedEmissiveProxyBakeOverride_t( idRenderWorldLocal* w ) : world( w )
+		{
+			if( world != NULL )
+			{
+				world->emissiveProxyBakeOverride = true;
+			}
+		}
+		~scopedEmissiveProxyBakeOverride_t()
+		{
+			if( world != NULL && tr.worlds.FindIndex( world ) >= 0 )
+			{
+				world->emissiveProxyBakeOverride = false;
+				world->emissiveProxyLastUpdateFrame = -1;
+				world->emissiveProxyCachedActive = !world->AreEmissiveProxiesActive();
+			}
+		}
+	} emissiveProxyBakeScope( tr.primaryWorld );
 	tr.primaryWorld->FlushPendingEmissiveProxyWork( true );
+	if( tr.primaryView != NULL )
+	{
+		tr.primaryWorld->UpdateEmissiveProxyLights( NULL, &tr.primaryView->renderView );
+	}
 
 	// ---- TRACK J ( WP-J29 ): the light sets of a ray bake ( RenderWorld_lightsets.cpp ) ----
 	lightSetBake_t setBake;

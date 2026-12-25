@@ -53,6 +53,7 @@ void idRenderWorldLocal::FreeWorld()
 	tightSpotBoundsState = -1;
 	lightGridHasBakedFile = false;
 	lightGridEmissiveProxiesBaked = false;
+	emissiveProxyBakeOverride = false;
 
 	// ---- TRACK J ( WP-J29 ): the light sets and their live atlases, before the areas go ----
 	extern void R_LightSetsFree( idRenderWorldLocal* world );

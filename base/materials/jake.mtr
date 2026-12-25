@@ -100,6 +100,7 @@ models/mapobjects/reactor/reactor1
 */
 models/mapobjects/reactor/r_shell
 {
+	emissive 2.5
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 2   models/mapobjects/reactor/r_shell_local.tga models/mapobjects/reactor/r_shell_hi.lwo
 	diffusemap	models/mapobjects/reactor/r_shell_d.tga
@@ -119,6 +120,7 @@ models/mapobjects/reactor/r_shell
 */
 models/mapobjects/reactor/r_arm
 {
+	emissive 2.5
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 2   models/mapobjects/reactor/r_arm_local.tga models/mapobjects/reactor/r_arm_hi.lwo
 	diffusemap	models/mapobjects/reactor/r_arm_d.tga
@@ -138,6 +140,7 @@ models/mapobjects/reactor/r_arm
 */
 models/mapobjects/reactor/r_core
 {
+	emissive 2.5
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 2   models/mapobjects/reactor/r_core_local.tga models/mapobjects/reactor/r_core_hi.lwo
 	diffusemap	models/mapobjects/reactor/r_core_d.tga
@@ -190,6 +193,7 @@ models/mapobjects/reactor/r_fx
 */
 models/mapobjects/turret/turret_d
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 1 -colormap models/mapobjects/turret/turret_local.tga  models/mapobjects/turret/turret_hi.lwo
@@ -226,6 +230,7 @@ models/mapobjects/turret/turret_broken
 */
 models/items/mp_haste2
 {
+	emissive 1.5
 //	twoSided	
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 1   models/items/mp_haste/mphaste_local.tga models/items/mp_haste/mp_haste_pickup_hi.lwo
@@ -331,6 +336,7 @@ models/items/mp_flame
 */
 models/item/mp_invun1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 2 -colormap  models/item/mp_invuln/mp_invun_local.tga models/items/mp_invuln/mp_invun_hi.lwo
@@ -365,6 +371,7 @@ models/weapons/dbs_gun/db_gun_world
 */
 models/weapons/artifact/artifact3rd
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 2   models/weapons/artifact/artifact3rd.tga  models/weapons/artifact/artifact_hi.lwo
@@ -423,6 +430,7 @@ models/mapobjects/barrel_lid/bl_1
 */
 models/mapobjects/ancient_artifact/staff
 {
+	emissive 1.5
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 2 -colormap  models/mapobjects/ancient_artifacts/staff/staff.tga models/mapobjects/ancient_artifacts/staff/ancient_staff_hi.lwo
 	diffusemap	models/mapobjects/ancient_artifacts/staff/staff_d.tga
@@ -442,6 +450,7 @@ models/mapobjects/ancient_artifact/staff
 */
 models/mapobjects/ancient_artifact/buzz_blade1
 {
+	emissive 1.5
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 2   models/mapobjects/ancient_artifacts/buzz_blade/buzz_blade.tga models/mapobjects/ancient_artifacts/buzz_blade/buzz_blade_hi.lwo
 	diffusemap	models/mapobjects/ancient_artifacts/buzz_blade/buzz_blade_d.tga
@@ -467,6 +476,7 @@ models/mapobjects/ancient_artifact/buzz_blade1
 */
 models/mapobjects/ancient_artifact/buzz_blade2
 {
+	emissive 1.5
 	twoSided	
 	renderbump	-size 512 512 -aa 2   models/mapobjects/ancient_artifacts/buzz_blade/buzz_blade2_local.tga models/mapobjects/ancient_artifacts/buzz_blade/buzz_blade2_hi.lwo
 	bumpmap	addnormals(models/mapobjects/ancient_artifacts/buzz_blade/buzz_blade2_local.tga, heightmap(models/mapobjects/ancient_artifacts/buzz_blade/buzz_blade2_h.tga, 1 ) )

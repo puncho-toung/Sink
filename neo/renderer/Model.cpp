@@ -587,6 +587,8 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 				}
 			}
 
+			const int vertBound = ( tri.verts != NULL ) ? tri.numVerts : 0;
+			bool isBfgShadowOnly = false;
 			if( magic == BRM_MAGIC_BFG )
 			{
 				// jmarshall - keep compatibility.
@@ -605,6 +607,7 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 					idVec4 stub;
 					file->ReadVec4( stub );
 				}
+				isBfgShadowOnly = ( tri.verts == NULL && numShadowVerts > 0 );
 				// jmarshall end
 			}
 
@@ -632,10 +635,25 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 			{
 				return "an index count out of range";
 			}
-			if( tri.numIndexes > 0 )
+			const int fileNumIndexes = tri.numIndexes;
+			if( isBfgShadowOnly )
+			{
+				// Stock Doom 3 BFG _prelight_* shadow-only surfaces discard their shadow vertices above
+				// (and some retail BFG mp maps contain an off-by-one cap index == numShadowVerts); skip
+				// the dead shadow-volume index payload without allocating GPU buffers or leaving
+				// tri.numVerts > 0 with tri.verts == NULL.
+				for( int j = 0; j < fileNumIndexes; j++ )
+				{
+					triIndex_t stub;
+					file->ReadBig( stub );
+				}
+				tri.numIndexes = 0;
+				tri.numVerts = 0;
+			}
+			else if( tri.numIndexes > 0 )
 			{
 				R_AllocStaticTriSurfIndexes( &tri, tri.numIndexes );
-				if( !readIndexes( tri.indexes, tri.numIndexes, tri.numVerts ) )
+				if( !readIndexes( tri.indexes, tri.numIndexes, vertBound ) )
 				{
 					return "an index past the vertices";
 				}
@@ -645,18 +663,22 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 				return "cut short in a surface";
 			}
 			file->ReadBig( numInFile );
-			if( numInFile != 0 && numInFile != tri.numIndexes )
+			if( numInFile != 0 && numInFile != fileNumIndexes )
 			{
 				return "a silhouette index count out of range";
 			}
 			if( numInFile > 0 )
 			{
+				if( isBfgShadowOnly )
+				{
+					return "a silhouette index past the vertices";
+				}
 				if( !CacheFile_Fits( file, tri.numIndexes, sizeof( triIndex_t ), MAX_INDEXES ) )
 				{
 					return "more silhouette indexes than bytes";
 				}
 				R_AllocStaticTriSurfSilIndexes( &tri, tri.numIndexes );
-				if( !readIndexes( tri.silIndexes, tri.numIndexes, tri.numVerts ) )
+				if( !readIndexes( tri.silIndexes, tri.numIndexes, vertBound ) )
 				{
 					return "a silhouette index past the vertices";
 				}

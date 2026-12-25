@@ -1720,7 +1720,7 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 
 		emissiveSpecImage = ( specStage != NULL ) ? specStage->texture.image : NULL;
-		if( specStage != NULL && specStage->texture.hasMatrix )
+		if( pd->hasEmissiveMask && pd->emissiveMaskMode != EMISSIVE_MASK_NONE && specStage != NULL && specStage->texture.hasMatrix )
 		{
 			common->Warning( "material '%s': emissiveMask reads specular map at glow stage coordinates; specular stage texture matrix ignored", GetName() );
 		}

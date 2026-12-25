@@ -6,6 +6,7 @@
 */
 models/viewmodels/helmet/breather
 {
+	emissive 1.5
 //	twoSided	
 	sort	12
 	nonsolid	

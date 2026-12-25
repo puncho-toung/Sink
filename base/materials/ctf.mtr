@@ -86,6 +86,7 @@ textures/base_wall/gotbflat1a_red
 
 textures/base_wall/gotbflat3_red
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/gotbflat3_red.tga
 	bumpmap		textures/base_wall/gotbflat3_local.tga
@@ -136,6 +137,7 @@ textures/base_wall/stepanel5ared
 
 textures/base_wall/steribwall1redlight2
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/steribwall1redlight2_d.tga
 	bumpmap			textures/base_wall/steribwall1grnlight2_local.tga
@@ -149,6 +151,7 @@ textures/base_wall/steribwall1redlight2
 }
 textures/base_wall/steribwall1blulight2_blue
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/steribwall1blulight2_d.tga
 	bumpmap			textures/base_wall/steribwall1grnlight2_local.tga
@@ -167,6 +170,7 @@ textures/base_wall/steribwall1blulight2_blue
 // Flag embers
 textures/ctf/flagfx/red
 {
+	emissive 1.5
 	noSelfShadow
 
 	{
@@ -178,6 +182,7 @@ textures/ctf/flagfx/red
 }
 textures/ctf/flagfx/blue
 {
+	emissive 1.5
 	noSelfShadow
 
 	{
@@ -191,6 +196,7 @@ textures/ctf/flagfx/blue
 // Flag stands
 models/ctf/flagstand_blue_diff
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
 	noSelfShadow
@@ -216,6 +222,7 @@ models/ctf/flagstand_blue_diff
 
 models/ctf/flagstand_red_diff
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
 	noSelfShadow
@@ -241,6 +248,7 @@ models/ctf/flagstand_red_diff
 // White flag
 models/ctf/flag_diff
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 
@@ -530,6 +538,7 @@ models/ctf/d3ctf3/hpm_turbine_base
 }
 models/ctf/d3ctf3/hpm_base
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	clamp
@@ -684,6 +693,7 @@ models/mapobjects/doors/hazdoor1/hazdoor1rt_red
 // door frame for d3ctf3
 textures/base_door/doorlight_blue
 {
+	emissive 2.5
 	//noShadows
 	qer_editorimage	textures/base_door/doorlight_blue.tga
 	bumpmap		textures/base_door/doorlight_local.tga

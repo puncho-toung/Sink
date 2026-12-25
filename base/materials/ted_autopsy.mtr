@@ -36,6 +36,7 @@ models/mapobjects/autopsy/suction
 */
 models/mapobjects/autopsy/xraystand
 {
+	emissive 1.5
 	renderbump	-size 512 512 -aa 0   models/mapobjects/autopsy/xraystand_local.tga models/mapobjects/autopsy/xraystand_hi.lwo
 	{
 		name	"Stage 4"
@@ -52,6 +53,7 @@ models/mapobjects/autopsy/xraystand
 }
 models/mapobjects/autopsy/needler
 {
+	emissive 1.5
 	renderbump	-size 512 512 -aa 2   models/mapobjects/autopsy/needler_local.tga models/mapobjects/autopsy/needler_hi.lwo
 	{
 		name	"Stage 4"
@@ -113,6 +115,7 @@ models/mapobjects/doors/techdr2lft_windowred
 */
 models/mapobjects/erebus/sewerpump
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 512 512 -aa 1   models/mapobjects/erebus/sewerpump_local.tga models/mapobjects/erebus/sewerpump_hi.lwo
 	{

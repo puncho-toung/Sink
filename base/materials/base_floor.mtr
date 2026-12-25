@@ -2,6 +2,7 @@ table throbtable { { .5, .6, .7, .8, .9, 1, .9, .8, .7, .6  } }
 
 textures/base_floor/floorpgratecap
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_floor/floorpgratecap.tga
 	bumpmap			textures/base_floor/floorpgratecap_local.tga
@@ -16,6 +17,7 @@ textures/base_floor/floorpgratecap
 
 textures/base_floor/floorpgrate
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_floor/floorpgrate.tga
 	bumpmap			textures/base_floor/floorpgrate_local.tga
@@ -511,6 +513,7 @@ textures/base_floor/sen_techgrate
 
 textures/base_floor/diafloorburn2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_floor/diafloorburn2.tga
 	bumpmap	textures/base_floor/diafloor_local.tga
@@ -530,6 +533,7 @@ textures/base_floor/diafloorburn2
 
 textures/base_floor/diafloorburn
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_floor/diafloorburn.tga
 	{

@@ -1379,6 +1379,7 @@ models/monsters/guardian/guardianfx
 
 models/monsters/guardian/guardian
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	flesh
 	clamp 

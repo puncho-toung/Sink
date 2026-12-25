@@ -28,6 +28,7 @@ textures/helld3xp/boney_1
 
 textures/helld3xp/greenrocks_b
 {
+	emissive 1.5
 	qer_editorimage		textures/helld3xp/greenrocks_b
 	stone
 	bumpmap				addnormals (textures/helld3xp/greenrocks_b_local, heightmap (textures/helld3xp/greenrocks_bmp.tga,8) ) 
@@ -46,6 +47,7 @@ textures/helld3xp/lava1_greenrocks_b
 
 
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	  	noSelfShadow
 	    	noshadows
