@@ -466,6 +466,7 @@ void R_FxVolumesCullView( viewDef_t* viewDef )
 	const int allocBytes = ( int )( offsetof( fxVolumeView_t, volumes ) + ( size_t )numCands * sizeof( fxVolumeDraw_t ) );
 	fxVolumeView_t* out = ( fxVolumeView_t* )R_FrameAlloc( allocBytes, FRAME_ALLOC_VIEW_DEF );
 	out->numVolumes = numCands;
+	const float timeSec = ( float )viewDef->renderView.time[0] * 0.001f;
 	for( int i = 0; i < numCands; i++ )
 	{
 		const idRenderFxVolumeLocal* def = world->fxVolumeDefs[cands[i].defHandle];
@@ -478,8 +479,21 @@ void R_FxVolumesCullView( viewDef_t* viewDef )
 		dst.entityColor.Set( def->parms.shaderParms[0], def->parms.shaderParms[1], def->parms.shaderParms[2], def->parms.shaderParms[3] );
 		dst.scrubValue = def->parms.shaderParms[idMath::ClampInt( 0, MAX_FX_SHADER_PARMS - 1, dst.spec.scrubParm )];
 		dst.startTimeSec = def->parms.startTimeSec;
+		dst.emissiveScale = 1.0f;
+		const idMaterial* mat = def->parms.material;
+		if( mat != NULL && mat->IsEmissive() )
+		{
+			const int numRegs = mat->GetNumRegisters();
+			const int scaleReg = mat->GetEmissiveScaleReg();
+			if( numRegs > 0 && scaleReg >= 0 && scaleReg < numRegs )
+			{
+				float* regs = ( float* )R_FrameAlloc( numRegs * sizeof( float ), FRAME_ALLOC_SHADER_REGISTER );
+				mat->EvaluateRegisters( regs, def->parms.shaderParms, viewDef->renderView.shaderParms, timeSec, NULL );
+				dst.emissiveScale = Max( 0.0f, regs[scaleReg] * r_emissiveScale.GetFloat() );
+			}
+		}
 		dst.defHandle = cands[i].defHandle;
-		dst.glowKey = ( def->parms.material != NULL ) ? ( byte )def->parms.material->GetGlowKey() : ( byte )GLOW_KEY_NONE;
+		dst.glowKey = ( mat != NULL ) ? ( byte )mat->GetGlowKey() : ( byte )GLOW_KEY_NONE;
 	}
 	viewDef->fxVolumes = out;
 }

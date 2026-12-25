@@ -751,6 +751,47 @@ static void SsrRtEvaluateSurfaceFrontend(
 				}
 				rstage.samplerCode = RtSamplerCode( stage->texture.image );
 				RtEvalStageMatrix( stage, regs, rstage.s, rstage.t );
+				const spriteSheetSpec_t* ss = shader->GetSpriteSheetSpec();
+				if( ss != NULL && stage->texture.texgen == TG_EXPLICIT && stage->texture.cinematic == NULL )
+				{
+					const uint16 cols = Max<uint16>( 1, ss->cols );
+					const uint16 rows = Max<uint16>( 1, ss->rows );
+					const int frameCount = idMath::ClampInt( 1, ( int )cols * ( int )rows, ( int )ss->frameCount );
+					int f0 = 0;
+					if( ss->playMode == SPRITE_PLAY_SCRUB )
+					{
+						const int parmIdx = idMath::ClampInt( 0, MAX_ENTITY_SHADER_PARMS - 1, ( int )ss->scrubParm );
+						const float rawScrub = ( regs != NULL ) ? regs[EXP_REG_PARM0 + parmIdx] : 0.0f;
+						const float scrub = idMath::ClampFloat( 0.0f, 0.99999f, rawScrub + ss->phase );
+						f0 = idMath::ClampInt( 0, frameCount - 1, ( int )floorf( scrub * ( float )frameCount ) );
+					}
+					else if( ss->playMode == SPRITE_PLAY_LOOP )
+					{
+						float modF = fmodf( ss->phase, ( float )frameCount );
+						if( modF < 0.0f )
+						{
+							modF += ( float )frameCount;
+						}
+						f0 = idMath::ClampInt( 0, frameCount - 1, ( int )floorf( modF ) );
+					}
+					else // SPRITE_PLAY_PINGPONG / SPRITE_PLAY_ONCE
+					{
+						f0 = idMath::ClampInt( 0, frameCount - 1, ( int )floorf( ss->phase ) );
+					}
+					const int col = f0 % ( int )cols;
+					const int row = f0 / ( int )cols;
+					const idImage* img = stage->texture.image;
+					const int rawW = ( img != NULL ) ? img->GetUploadWidth() : 0;
+					const int rawH = ( img != NULL ) ? img->GetUploadHeight() : 0;
+					const float insetU = ( rawW > 0 ) ? Min( 0.5f / ( float )rawW, 0.49f / ( float )cols ) : 0.0f;
+					const float insetV = ( rawH > 0 ) ? Min( 0.5f / ( float )rawH, 0.49f / ( float )rows ) : 0.0f;
+					const float scaleU = ( 1.0f / ( float )cols ) - 2.0f * insetU;
+					const float offU = ( ( float )col / ( float )cols ) + insetU;
+					const float scaleV = ( 1.0f / ( float )rows ) - 2.0f * insetV;
+					const float offV = ( ( float )row / ( float )rows ) + insetV;
+					rstage.s.Set( rstage.s.x * scaleU, rstage.s.y * scaleU, 0.0f, rstage.s.w * scaleU + offU );
+					rstage.t.Set( rstage.t.x * scaleV, rstage.t.y * scaleV, 0.0f, rstage.t.w * scaleV + offV );
+				}
 				rstage.color = color;
 				switch( stage->vertexColor )
 				{

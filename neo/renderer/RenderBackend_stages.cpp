@@ -759,7 +759,24 @@ bool R_ViewIsIrradianceBake( const viewDef_t* viewDef )
 	return false;
 }
 
-float R_ComputeEmissiveStageScale( const idMaterial* shader, const float* regs, const viewEntity_t* space, const viewDef_t* viewDef )
+float R_SurfaceEmissiveBoost( const drawSurf_t* surf, const idMaterial* shader, bool isBake )
+{
+	if( isBake || surf == NULL || shader == NULL )
+	{
+		return 1.0f;
+	}
+	if( ( surf->surfFlags & SURF_FLAG_PROJECTILE ) != 0 )
+	{
+		return Max( 0.0f, r_projectileEmissiveScale.GetFloat() );
+	}
+	if( ( surf->surfFlags & SURF_FLAG_PARTICLE_QUAD ) != 0 && !shader->IsFxSpriteLaneA() )
+	{
+		return Max( 0.0f, r_particleEmissiveScale.GetFloat() );
+	}
+	return 1.0f;
+}
+
+float R_ComputeEmissiveStageScale( const idMaterial* shader, const float* regs, const viewEntity_t* space, const viewDef_t* viewDef, const drawSurf_t* surf )
 {
 	const float baseScale = space->isBeamOrMd3
 		? regs[ shader->GetEmissiveBaseReg() ]
@@ -768,7 +785,8 @@ float R_ComputeEmissiveStageScale( const idMaterial* shader, const float* regs, 
 	const float bakeFactor = isBake
 		? ( ( space->isBeamOrMd3 ? 1.0f : regs[ shader->GetEmissiveBakeReg() ] ) * r_bakeEmissiveScale.GetFloat() )
 		: 1.0f;
-	return Max( 0.0f, baseScale * r_emissiveScale.GetFloat() * bakeFactor );
+	const float surfBoost = R_SurfaceEmissiveBoost( surf, shader, isBake );
+	return Max( 0.0f, baseScale * r_emissiveScale.GetFloat() * bakeFactor * surfBoost );
 }
 
 bool R_ResolveSpriteSheetDraw( const drawSurf_t* surf, const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, const idImage* boundImage, spriteSheetDrawParms_t& out )
@@ -866,7 +884,7 @@ float R_SrgbToLinearFloat( float c )
 	return ( c <= 0.04045f ) ? ( c / 12.92f ) : idMath::Pow( ( c + 0.055f ) / 1.055f, 2.4f );
 }
 
-bool R_StageEligibleForLinearColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, uint64 stageGLState )
+bool R_StageEligibleForLinearColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, uint64 stageGLState, const drawSurf_t* surf )
 {
 	if( shader == NULL || pStage == NULL || regs == NULL )
 	{
@@ -880,6 +898,11 @@ bool R_StageEligibleForLinearColor( const idMaterial* shader, const shaderStage_
 	{
 		return true;
 	}
+	// Explicit emissive stages (including unlit blend blend sprites) always evaluate in linear HDR color
+	if( pStage->isEmissive != 0 && shader->IsEmissive() )
+	{
+		return true;
+	}
 	const bool hdrAdditive =
 		( ( stageGLState & GLS_DSTBLEND_BITS ) == GLS_DSTBLEND_ONE ) &&
 		( ( stageGLState & GLS_BLENDOP_BITS ) == GLS_BLENDOP_ADD );
@@ -889,14 +912,14 @@ bool R_StageEligibleForLinearColor( const idMaterial* shader, const shaderStage_
 	}
 	const float rawMaxRgb = Max( regs[pStage->color.registers[0]],
 								 Max( regs[pStage->color.registers[1]], regs[pStage->color.registers[2]] ) );
-	return ( pStage->isEmissive != 0 && shader->IsEmissive() ) ||
-		   pStage->glowMark == GLOW_MARK_SELFLIT ||
+	return pStage->glowMark == GLOW_MARK_SELFLIT ||
 		   pStage->glowMark == GLOW_MARK_UNLIT_ADD ||
 		   pStage->glowMark == GLOW_MARK_KEY ||
+		   R_IsProjectileAdditiveEmittingStage( surf, shader, pStage, stageGLState ) ||
 		   rawMaxRgb > 1.0f;
 }
 
-bool R_EvalLinearStageColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, bool isBake, idVec4& outLinearColor )
+bool R_EvalLinearStageColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, bool isBake, idVec4& outLinearColor, const drawSurf_t* surf )
 {
 	const float rgbMax = 16.0f;
 	for( int c = 0; c < 3; c++ )
@@ -910,12 +933,19 @@ bool R_EvalLinearStageColor( const idMaterial* shader, const shaderStage_t* pSta
 	}
 	outLinearColor[3] = idMath::ClampFloat( 0.0f, 1.0f, regs[pStage->color.registers[3]] );
 
-	if( R_IsUntaggedEmittingStage( shader, pStage ) )
+	const uint64 projStageBits = ( surf != NULL )
+		? ( ( ( surf->extraGLState & GLS_OVERRIDE ) != 0 ) ? surf->extraGLState : ( surf->extraGLState | pStage->drawStateBits ) )
+		: pStage->drawStateBits;
+	const bool isUntaggedOrProjAdd = R_IsUntaggedEmittingStage( shader, pStage )
+		|| ( shader != NULL && !shader->IsEmissive() && !shader->IsFxSpriteLaneA()
+			 && R_IsProjectileAdditiveEmittingStage( surf, shader, pStage, projStageBits ) );
+	if( isUntaggedOrProjAdd )
 	{
 		const float lightScale = isBake ? LIGHTGRID_BAKE_LIGHT_SCALE : R_LightScaleForView( viewDef );
 		const float surfaceUnit = 0.5f * lightScale;
 		const float bakeFactor = isBake ? r_bakeEmissiveScale.GetFloat() : 1.0f;
-		const float selfLitScale = Max( 0.0f, surfaceUnit * r_emissiveScale.GetFloat() * bakeFactor );
+		const float surfBoost = R_SurfaceEmissiveBoost( surf, shader, isBake );
+		const float selfLitScale = Max( 0.0f, surfaceUnit * r_emissiveScale.GetFloat() * bakeFactor * surfBoost );
 		if( selfLitScale <= 0.0f )
 		{
 			return false;
@@ -1716,7 +1746,7 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				{
 					continue;
 				}
-				emissiveScale = R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef );
+				emissiveScale = R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef, surf );
 				if( emissiveScale <= 0.0f )
 				{
 					continue;
@@ -1728,11 +1758,11 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			// ---- WP-EMISSIVE (SFX-D2): pre-evaluate eligible physical linear stage color & honor untagged GLOW_MARK_SELFLIT zero-skip ----
 			const bool linearColorCandidate =
 				!viewDef->is2Dgui && !surf->space->isGuiSurface && !viewDef->targetRender &&
-				R_StageEligibleForLinearColor( shader, pStage, regs, stageGLState );
+				R_StageEligibleForLinearColor( shader, pStage, regs, stageGLState, surf );
 			idVec4 linearStageColor;
 			if( linearColorCandidate )
 			{
-				if( !R_EvalLinearStageColor( shader, pStage, regs, viewDef, R_ViewIsIrradianceBake( viewDef ), linearStageColor ) )
+				if( !R_EvalLinearStageColor( shader, pStage, regs, viewDef, R_ViewIsIrradianceBake( viewDef ), linearStageColor, surf ) )
 				{
 					continue;
 				}
@@ -2283,6 +2313,11 @@ bool idRenderBackend::GlowStagePasses( const idMaterial* shader, const shaderSta
 	{
 		return true;
 	}
+	// Exempt additive projectile stages (e.g. BFG/electric beams) from R_GlowDoubtName suppression while keeping map light-shafts untouched
+	if( R_IsProjectileAdditiveEmittingStage( surf, shader, pStage, stageGLState ) )
+	{
+		return true;
+	}
 	if( !surf->space->isGuiSurface )
 	{
 		return false;
@@ -2385,16 +2420,19 @@ bool idRenderBackend::ViewHasActiveGlowStage( const drawSurf_t* const* drawSurfs
 			}
 			if( pStage->isEmissive != 0 && shader->IsEmissive() && pStage->texture.texgen == TG_EXPLICIT
 					&& !surf->space->isGuiSurface && !shader->HasGui() && !pStage->texture.cinematic
-					&& R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef ) <= 0.0f )
+					&& R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef, surf ) <= 0.0f )
 			{
 				continue;
 			}
-			if( R_IsUntaggedEmittingStage( shader, pStage )
+			const bool untaggedOrProjAdd = R_IsUntaggedEmittingStage( shader, pStage )
+					|| ( !shader->IsEmissive() && !shader->IsFxSpriteLaneA()
+						 && R_IsProjectileAdditiveEmittingStage( surf, shader, pStage, stageGLState ) );
+			if( untaggedOrProjAdd
 					&& !viewDef->is2Dgui && !surf->space->isGuiSurface && !viewDef->targetRender
-					&& R_StageEligibleForLinearColor( shader, pStage, regs, stageGLState ) )
+					&& R_StageEligibleForLinearColor( shader, pStage, regs, stageGLState, surf ) )
 			{
 				idVec4 linearColor;
-				if( !R_EvalLinearStageColor( shader, pStage, regs, viewDef, R_ViewIsIrradianceBake( viewDef ), linearColor ) )
+				if( !R_EvalLinearStageColor( shader, pStage, regs, viewDef, R_ViewIsIrradianceBake( viewDef ), linearColor, surf ) )
 				{
 					continue;
 				}

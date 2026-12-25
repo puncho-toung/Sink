@@ -1077,7 +1077,7 @@ bool DrawUnifiedLightGizmo( const LightGizmoView& view, LightGizmoState& state, 
 		else if( IsIntensityFacePart( state.activePart ) )
 		{
 			const float signedPx = ( mousePos - state.startMouse ) * state.startNormalDir2D;
-			const float maxIntensity = Max( 8.0f, le_maxIntensity.GetFloat() );
+			const float maxIntensity = Max( 1.0f, le_maxIntensity.GetFloat() );
 			const float newIntensity = LightGizmoApplyIntensity( cur, state.startTint, state.startIntensity, signedPx, fineMode, useSnap, intensitySnap, maxIntensity, panelColorShown );
 			panelTint = state.startTint;
 			panelIntensity = newIntensity;

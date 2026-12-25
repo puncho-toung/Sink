@@ -700,6 +700,30 @@ void SelfTestColor( LightSelfTest& test )
 	ModalColor( colorTwice, colored, 80.0f, 20.0f, hueSens, intSens, maxIntensity );
 	ModalColor( colorTwice, colored, 200.0f, 0.0f, hueSens, intSens, maxIntensity );
 	test.Check( colorTwice.color == coloredWalked.color, "T: no per-frame integration" );
+
+	// le_maxIntensity default 64.0 and HDR reach/clamp in both T modal and 3D gizmo
+	const float defaultMaxIntensity = ( float )atof( le_maxIntensity.GetDefaultString() );
+	const float hdrMaxIntensity = 64.0f;
+	LightInfo hdrMid = red;
+	ModalColor( hdrMid, red, 0.0f, -idMath::Log( 32.0f ) / intSens, hueSens, intSens, hdrMaxIntensity );
+	LightInfo hdrClamp = red;
+	ModalColor( hdrClamp, red, 0.0f, -100000.0f, hueSens, intSens, hdrMaxIntensity );
+	LightInfo gizmoBase;
+	gizmoBase.DefaultPoint();
+	const idVec3 gizmoTint( 1.0f, 0.5f, 0.25f );
+	idVec3 gizmoShown;
+	LightInfo gizmoMid = gizmoBase;
+	const float gizmoMidInt = LightGizmoApplyIntensity( gizmoMid, gizmoTint, 1.0f, idMath::Log( 32.0f ) / 0.008f, false, false, 0.1f, hdrMaxIntensity, gizmoShown );
+	LightInfo gizmoHi = gizmoBase;
+	const float gizmoHiInt = LightGizmoApplyIntensity( gizmoHi, gizmoTint, 1.0f, 5000.0f, false, false, 0.1f, hdrMaxIntensity, gizmoShown );
+	test.Check( SelfTestNear( defaultMaxIntensity, 64.0f, 1e-4f )
+				&& SelfTestNear( Max3( hdrMid.color.x, hdrMid.color.y, hdrMid.color.z ), 32.0f, 1e-2f )
+				&& SelfTestNear( Max3( hdrClamp.color.x, hdrClamp.color.y, hdrClamp.color.z ), hdrMaxIntensity, 1e-3f )
+				&& SelfTestNear( gizmoMidInt, 32.0f, 1e-2f )
+				&& gizmoMid.color.Compare( gizmoTint * gizmoMidInt, 1e-3f )
+				&& SelfTestNear( gizmoHiInt, hdrMaxIntensity, 1e-4f )
+				&& gizmoHi.color.Compare( gizmoTint * hdrMaxIntensity, 1e-3f ),
+				"T & Gizmo: le_maxIntensity defaults to 64.0; ModalColor and LightGizmoApplyIntensity smoothly reach 32.0 and clamp cleanly at 64.0" );
 }
 
 // a ToDict dict merged onto a light as idGameEdit::EntityChangeSpawnArgs merges it ("" deletes the key)

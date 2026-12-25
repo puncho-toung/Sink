@@ -420,6 +420,8 @@ idCVar r_shadowModelLodBias( "r_shadowModelLodBias", "1", CVAR_RENDERER | CVAR_I
 // ---- WP-E1 ( Wave 2C ) ----
 idCVar r_emissiveScale( "r_emissiveScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-E1: global multiplier for baked emissive surfaces (0 disables emissive scaling)", 0.0f, 100.0f );
 idCVar r_bakeEmissiveScale( "r_bakeEmissiveScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-E1: extra multiplier for baked emissive surfaces during light-grid and envprobe bakes", 0.0f, 100.0f );
+idCVar r_particleEmissiveScale( "r_particleEmissiveScale", "2.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE, "HDR emissive multiplier for self-lit/additive particle quads (.prt / smoke trails, excludes FxVolumes)", 0.0f, 16.0f );
+idCVar r_projectileEmissiveScale( "r_projectileEmissiveScale", "2.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE, "HDR emissive multiplier for self-lit/additive projectile visuals (bolts, fireballs, beams, explosions)", 0.0f, 16.0f );
 // ---- END WP-E1 ----
 // ---- WP-EMISSIVE-LIGHTS ( SFX-D13 ): Tier-1 zero-entity-slot shadow-casting emissive proxy lights ----
 idCVar r_emissiveLights( "r_emissiveLights", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-EMISSIVE-LIGHTS: Tier-1 emissive proxy lights (0 = off, 1 = auto on proxy-baked/unbaked maps, 2 = force on)", 0, 2 );

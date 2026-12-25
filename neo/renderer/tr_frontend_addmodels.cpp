@@ -1846,7 +1846,9 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			baseDrawSurf->particleStripFrames = tri->particleStripFrames;
 			baseDrawSurf->gxBufferHandle = clothGxHandle;
 			baseDrawSurf->decalProjId = surfDecalProjId;
-			byte baseSurfFlags = ( ( surfDecalProjId != 0 ) ? SURF_FLAG_DECAL_PROJ : 0 ) | ( tri->particleQuads ? SURF_FLAG_PARTICLE_QUAD : 0 );
+			byte baseSurfFlags = ( ( surfDecalProjId != 0 ) ? SURF_FLAG_DECAL_PROJ : 0 )
+								 | ( tri->particleQuads ? SURF_FLAG_PARTICLE_QUAD : 0 )
+								 | ( ( ( entityDef->parms.entityFlags & RE_FLAG_PROJECTILE ) != 0 ) ? SURF_FLAG_PROJECTILE : 0 );
 			if( worldHasEmissiveProxies && worldAreaNum >= 0 && entityDef->world->IsAreaSurfaceCoveredByEmissiveProxy( worldAreaNum, surfaceNum ) )
 			{
 				baseSurfFlags |= SURF_FLAG_SKIP_EMISSIVE_BAKE;

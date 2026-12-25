@@ -1667,7 +1667,7 @@ void AvboitPass::CollectViewDraws( const viewDef_t* viewDef,
 				{
 					continue;
 				}
-				emissiveScale = R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef );
+				emissiveScale = R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef, surf );
 				if( emissiveScale <= 0.0f )
 				{
 					continue;
@@ -1677,9 +1677,9 @@ void AvboitPass::CollectViewDraws( const viewDef_t* viewDef,
 			idVec4 color;
 			bool useLinearStageColor = false;
 			if( !viewDef->is2Dgui && !surf->space->isGuiSurface && !viewDef->targetRender
-					&& R_StageEligibleForLinearColor( shader, pStage, regs, stageGLState ) )
+					&& R_StageEligibleForLinearColor( shader, pStage, regs, stageGLState, surf ) )
 			{
-				if( !R_EvalLinearStageColor( shader, pStage, regs, viewDef, R_ViewIsIrradianceBake( viewDef ), color ) )
+				if( !R_EvalLinearStageColor( shader, pStage, regs, viewDef, R_ViewIsIrradianceBake( viewDef ), color, surf ) )
 				{
 					continue;
 				}

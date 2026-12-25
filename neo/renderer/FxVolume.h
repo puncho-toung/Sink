@@ -150,6 +150,7 @@ struct fxVolumeDraw_t
 	idVec4			entityColor;
 	float			scrubValue;
 	float			startTimeSec;
+	float			emissiveScale;
 	qhandle_t		defHandle;
 	byte			glowKey;			// WP-SFX4: material glowKey_t (GLOW_KEY_NONE/GLOW/NOGLOW)
 };

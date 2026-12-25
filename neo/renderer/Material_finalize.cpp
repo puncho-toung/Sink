@@ -176,7 +176,14 @@ static int R_GlowStageMark( const shaderStage_t* stage, bool lit, bool doubtName
 	{
 		return GLOW_MARK_VIDEO;
 	}
-	if( src != GLS_SRCBLEND_ONE || dst != GLS_DSTBLEND_ONE )
+	// WP-E1 / Sprite-Emissive: an explicit `emissive' stage is the author saying the surface emits, so neither the
+	// additive blend-mode gate (e.g. gl_src_alpha, gl_one or unlit blend blend) nor the name's doubt shuts it;
+	// "noGlow" and R_GlowStageNever above still keep it out.
+	if( stage->isEmissive != 0 )
+	{
+		return lit ? GLOW_MARK_SELFLIT : GLOW_MARK_UNLIT_ADD;
+	}
+	if( ( src != GLS_SRCBLEND_ONE && src != GLS_SRCBLEND_SRC_ALPHA ) || dst != GLS_DSTBLEND_ONE )
 	{
 		return GLOW_MARK_NONE;
 	}
@@ -184,9 +191,7 @@ static int R_GlowStageMark( const shaderStage_t* stage, bool lit, bool doubtName
 	{
 		return GLOW_MARK_SELFLIT;
 	}
-	// WP-E1: an explicit `emissive' stage is the author saying the surface emits, so the name's doubt does not shut it:
-	// it reaches the glow mask on the same terms as any other unlit additive stage. "noGlow" above still keeps it out
-	if( stage->isEmissive == 0 && ( doubtName || ( image != NULL && R_GlowDoubtName( image->GetName() ) ) ) )
+	if( doubtName || ( image != NULL && R_GlowDoubtName( image->GetName() ) ) )
 	{
 		return GLOW_MARK_NONE;
 	}
@@ -1691,6 +1696,66 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	*/
 
+	// ---- WP-SFX4 (Lane A): Synthesize canonical SL_AMBIENT stage for pure-sprite fxVolumeSpec materials ----
+	// Runs BEFORE WP-E1 emissive finalization, BEFORE WP-EMISSIVE colorUsesEntityParms DAG walk, and BEFORE R_GlowStageMark.
+	if( fxVolumeSpec != NULL && numStages == 0 && fxVolumeSpec->spriteImage != NULL
+			&& fxVolumeSpec->bottom.type == FX_LAYER_NONE && fxVolumeSpec->top.type == FX_LAYER_NONE
+			&& ( fxVolumeSpec->blendMode == FX_BLEND_ADD || fxVolumeSpec->blendMode == FX_BLEND_ALPHA ) )
+	{
+		shaderStage_t& st = pd->parseStages[0];
+		ClearStage( &st );
+		st.lighting = SL_AMBIENT;
+		st.vertexColor = SVC_MODULATE;
+		st.texture.texgen = TG_EXPLICIT;
+		st.texture.dynamic = DI_STATIC;
+		st.texture.image = fxVolumeSpec->spriteImage;
+		const bool isAdd = ( fxVolumeSpec->blendMode == FX_BLEND_ADD );
+		st.drawStateBits = GLS_DEPTHMASK | ( isAdd
+				? ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE )
+				: ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA ) );
+		st.color.registers[0] = EXP_REG_PARM0;
+		st.color.registers[1] = EXP_REG_PARM1;
+		st.color.registers[2] = EXP_REG_PARM2;
+		st.color.registers[3] = EXP_REG_PARM3;
+		pd->stageColorExplicit[0] = true;
+		pd->registersAreConstant = false;
+
+		numStages = 1;
+		numAmbientStages = 1;
+		cullType = CT_TWO_SIDED;
+		coverage = MC_TRANSLUCENT;
+		sort = SS_MEDIUM;
+		softParticleDistance = fxVolumeSpec->depthFeather;
+		isFxSpriteLaneA = true;
+
+		// F2 P0-7: enable bloom gate for Lane A additive or explicit-emissive fxSprite unless explicitly opted out via noGlow
+		if( ( isAdd || pd->hasEmissive ) && glowKey == GLOW_KEY_NONE )
+		{
+			glowKey = GLOW_KEY_GLOW;
+		}
+
+		if( spriteSheetSpec == NULL )
+		{
+			spriteSheetSpec = ( spriteSheetSpec_t* )Mem_Alloc( sizeof( spriteSheetSpec_t ), TAG_MATERIAL );
+		}
+		spriteSheetSpec->cols = ( uint16 )idMath::ClampInt( 1, 64, fxVolumeSpec->cols );
+		spriteSheetSpec->rows = ( uint16 )idMath::ClampInt( 1, 64, fxVolumeSpec->rows );
+		spriteSheetSpec->frameCount = ( uint16 )idMath::ClampInt( 1, ( int )spriteSheetSpec->cols * ( int )spriteSheetSpec->rows, fxVolumeSpec->frameCount );
+		switch( fxVolumeSpec->playMode )
+		{
+			case FX_PLAY_ONCE:		spriteSheetSpec->playMode = SPRITE_PLAY_ONCE;		break;
+			case FX_PLAY_PINGPONG:	spriteSheetSpec->playMode = SPRITE_PLAY_PINGPONG;	break;
+			case FX_PLAY_SHADERVAR:	spriteSheetSpec->playMode = SPRITE_PLAY_SCRUB;		break;
+			case FX_PLAY_LOOP:
+			default:				spriteSheetSpec->playMode = SPRITE_PLAY_LOOP;		break;
+		}
+		spriteSheetSpec->crossFade = fxVolumeSpec->crossFade ? 1 : 0;
+		spriteSheetSpec->fps = fxVolumeSpec->fps;
+		spriteSheetSpec->phase = fxVolumeSpec->phase;
+		spriteSheetSpec->scrubParm = ( uint8 )idMath::ClampInt( 0, MAX_ENTITY_SHADER_PARMS - 1, fxVolumeSpec->scrubParm );
+	}
+	// ---- END WP-SFX4 (Lane A) ----
+
 	// ---- WP-E1 ( Wave 2C ): the `emissive' keyword's finalization. It runs here, after the whole material is parsed,
 	// because the mask needs the specular stage the material may declare after the keyword, and a stage's colour can only
 	// be defaulted once the author's own colour words are known. It emits its registers before the ops and registers are
@@ -1699,23 +1764,52 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	{
 		const shaderStage_t*	specStage = NULL;
 		int						emissiveStageCount = 0;
+		bool					hasLitStage = false;
 
+		// Pass 1: additive ambient stages (ONE, ONE or SRC_ALPHA, ONE)
 		for( int e = 0 ; e < numStages ; e++ )
 		{
 			shaderStage_t* s = &pd->parseStages[e];
+			if( s->lighting == SL_DIFFUSE || s->lighting == SL_BUMP || s->lighting == SL_SPECULAR )
+			{
+				hasLitStage = true;
+			}
 			if( specStage == NULL && s->lighting == SL_SPECULAR )
 			{
 				specStage = s;
 			}
-			// an emissive stage is a plain additive ambient one: nothing lit, no program, no movie, surface coordinates
+			const uint64 src = s->drawStateBits & GLS_SRCBLEND_BITS;
+			const uint64 dst = s->drawStateBits & GLS_DSTBLEND_BITS;
+			const uint64 op = s->drawStateBits & GLS_BLENDOP_BITS;
 			if( s->lighting == SL_AMBIENT && s->newStage == NULL && s->texture.cinematic == NULL
 					&& s->texture.texgen == TG_EXPLICIT
-					&& ( s->drawStateBits & GLS_SRCBLEND_BITS ) == GLS_SRCBLEND_ONE
-					&& ( s->drawStateBits & GLS_DSTBLEND_BITS ) == GLS_DSTBLEND_ONE
-					&& ( s->drawStateBits & GLS_BLENDOP_BITS ) == GLS_BLENDOP_ADD )
+					&& ( src == GLS_SRCBLEND_ONE || src == GLS_SRCBLEND_SRC_ALPHA )
+					&& dst == GLS_DSTBLEND_ONE
+					&& op == GLS_BLENDOP_ADD )
 			{
 				s->isEmissive = 1;
 				emissiveStageCount++;
+			}
+		}
+
+		// Pass 2: fallback for unlit alpha-blended emissive sprites (e.g. blend blend particles/explosions or Lane A fxBlend alpha)
+		if( emissiveStageCount == 0 && !hasLitStage )
+		{
+			for( int e = 0 ; e < numStages ; e++ )
+			{
+				shaderStage_t* s = &pd->parseStages[e];
+				const uint64 src = s->drawStateBits & GLS_SRCBLEND_BITS;
+				const uint64 dst = s->drawStateBits & GLS_DSTBLEND_BITS;
+				const uint64 op = s->drawStateBits & GLS_BLENDOP_BITS;
+				if( s->lighting == SL_AMBIENT && s->newStage == NULL && s->texture.cinematic == NULL
+						&& s->texture.texgen == TG_EXPLICIT
+						&& ( src == GLS_SRCBLEND_SRC_ALPHA || src == GLS_SRCBLEND_ONE )
+						&& dst == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA
+						&& op == GLS_BLENDOP_ADD )
+				{
+					s->isEmissive = 1;
+					emissiveStageCount++;
+				}
 			}
 		}
 
@@ -1725,7 +1819,22 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			common->Warning( "material '%s': emissiveMask reads specular map at glow stage coordinates; specular stage texture matrix ignored", GetName() );
 		}
 
-		if( emissiveStageCount == 0 )
+		if( emissiveStageCount == 0 && fxVolumeSpec != NULL && !isFxSpriteLaneA )
+		{
+			// Lane B FxVolume emissive support: emit registers directly without warning
+			emissiveBaseReg = pd->emissiveExprReg;
+			const int scaleFactor = EmitOp( GetExpressionConstant( 1.0f ), EXP_REG_PARM6, OP_TYPE_ADD );
+			emissiveScaleReg = EmitOp( pd->emissiveExprReg, scaleFactor, OP_TYPE_MULTIPLY );
+			emissiveBakeReg = EmitOp( GetExpressionConstant( 1.0f ), EXP_REG_PARM10, OP_TYPE_ADD );
+			pd->registersAreConstant = false;
+			emissiveMaskMode = EMISSIVE_MASK_NONE;
+			emissiveMaskStrength = 0.0f;
+			if( glowKey == GLOW_KEY_NONE )
+			{
+				glowKey = GLOW_KEY_GLOW;
+			}
+		}
+		else if( emissiveStageCount == 0 )
 		{
 			// nothing to scale: leave the three registers at -1, so IsEmissive() stays false
 			common->Warning( "material '%s': 'emissive' has no additive ambient stage", GetName() );
@@ -1794,65 +1903,6 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	}
 	// ---- END WP-DEC1 ----
-
-	// ---- WP-SFX4 (Lane A): Synthesize canonical SL_AMBIENT stage for pure-sprite fxVolumeSpec materials ----
-	// Runs BEFORE WP-EMISSIVE colorUsesEntityParms DAG walk and BEFORE R_GlowStageMark.
-	if( fxVolumeSpec != NULL && numStages == 0 && fxVolumeSpec->spriteImage != NULL
-			&& fxVolumeSpec->bottom.type == FX_LAYER_NONE && fxVolumeSpec->top.type == FX_LAYER_NONE
-			&& ( fxVolumeSpec->blendMode == FX_BLEND_ADD || fxVolumeSpec->blendMode == FX_BLEND_ALPHA ) )
-	{
-		shaderStage_t& st = pd->parseStages[0];
-		ClearStage( &st );
-		st.lighting = SL_AMBIENT;
-		st.vertexColor = SVC_MODULATE;
-		st.texture.texgen = TG_EXPLICIT;
-		st.texture.dynamic = DI_STATIC;
-		st.texture.image = fxVolumeSpec->spriteImage;
-		const bool isAdd = ( fxVolumeSpec->blendMode == FX_BLEND_ADD );
-		st.drawStateBits = GLS_DEPTHMASK | ( isAdd
-				? ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE )
-				: ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA ) );
-		st.color.registers[0] = EXP_REG_PARM0;
-		st.color.registers[1] = EXP_REG_PARM1;
-		st.color.registers[2] = EXP_REG_PARM2;
-		st.color.registers[3] = EXP_REG_PARM3;
-		pd->registersAreConstant = false;
-
-		numStages = 1;
-		numAmbientStages = 1;
-		cullType = CT_TWO_SIDED;
-		coverage = MC_TRANSLUCENT;
-		sort = SS_MEDIUM;
-		softParticleDistance = fxVolumeSpec->depthFeather;
-		isFxSpriteLaneA = true;
-
-		// F2 P0-7: enable bloom gate for Lane A additive fxSprite unless explicitly opted out via noGlow
-		if( isAdd && glowKey == GLOW_KEY_NONE )
-		{
-			glowKey = GLOW_KEY_GLOW;
-		}
-
-		if( spriteSheetSpec == NULL )
-		{
-			spriteSheetSpec = ( spriteSheetSpec_t* )Mem_Alloc( sizeof( spriteSheetSpec_t ), TAG_MATERIAL );
-		}
-		spriteSheetSpec->cols = ( uint16 )idMath::ClampInt( 1, 64, fxVolumeSpec->cols );
-		spriteSheetSpec->rows = ( uint16 )idMath::ClampInt( 1, 64, fxVolumeSpec->rows );
-		spriteSheetSpec->frameCount = ( uint16 )idMath::ClampInt( 1, ( int )spriteSheetSpec->cols * ( int )spriteSheetSpec->rows, fxVolumeSpec->frameCount );
-		switch( fxVolumeSpec->playMode )
-		{
-			case FX_PLAY_ONCE:		spriteSheetSpec->playMode = SPRITE_PLAY_ONCE;		break;
-			case FX_PLAY_PINGPONG:	spriteSheetSpec->playMode = SPRITE_PLAY_PINGPONG;	break;
-			case FX_PLAY_SHADERVAR:	spriteSheetSpec->playMode = SPRITE_PLAY_SCRUB;		break;
-			case FX_PLAY_LOOP:
-			default:				spriteSheetSpec->playMode = SPRITE_PLAY_LOOP;		break;
-		}
-		spriteSheetSpec->crossFade = fxVolumeSpec->crossFade ? 1 : 0;
-		spriteSheetSpec->fps = fxVolumeSpec->fps;
-		spriteSheetSpec->phase = fxVolumeSpec->phase;
-		spriteSheetSpec->scrubParm = ( uint8 )idMath::ClampInt( 0, MAX_ENTITY_SHADER_PARMS - 1, fxVolumeSpec->scrubParm );
-	}
-	// ---- END WP-SFX4 (Lane A) ----
 
 #if !defined( DMAP )
 	// ---- WP-SFX1 (P1-7 / R2 P1-4): ensure spriteSheet stage textures use TR_CLAMP (preserving filter & usage, keeping retail TD_DEFAULT) ----

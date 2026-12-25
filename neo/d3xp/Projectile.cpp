@@ -128,6 +128,7 @@ void idProjectile::Spawn()
 	SetPhysics( &physicsObj );
 	mNoExplodeDisappear = spawnArgs.GetBool( "no_explode_disappear", mNoExplodeDisappear );
 	mTouchTriggers = spawnArgs.GetBool( "touch_triggers", mTouchTriggers );
+	renderEntity.entityFlags |= RE_FLAG_PROJECTILE;
 }
 
 /*
@@ -165,6 +166,11 @@ void idProjectile::Save( idSaveGame* savefile ) const
 
 	savefile->WriteStaticObject( physicsObj );
 	savefile->WriteStaticObject( thruster );
+}
+
+static float Projectile_GetLightScale( const idDict& spawnArgs )
+{
+	return Max( 0.0f, g_projectileLightScale.GetFloat() ) * Max( 0.0f, spawnArgs.GetFloat( "light_intensity_scale", "1.0" ) );
 }
 
 /*
@@ -295,6 +301,12 @@ void idProjectile::Restore( idRestoreGame* savefile )
 		gameLocal.smokeParticles->EmitSmoke( smokeFly, gameLocal.time, gameLocal.random.RandomFloat(), GetPhysics()->GetOrigin(), GetPhysics()->GetAxis(), GetTimeGroup() /*_D3XP*/ );
 	}
 
+	renderEntity.entityFlags |= RE_FLAG_PROJECTILE;
+	if( modelDefHandle != -1 )
+	{
+		gameRenderWorld->UpdateEntityDef( modelDefHandle, &renderEntity );
+	}
+
 	const bool hasLightRadius = ( renderLight.lightRadius[0] > 0.0f || renderLight.lightRadius[1] > 0.0f || renderLight.lightRadius[2] > 0.0f );
 	shadowBudgetGranted = false;
 	if( !g_dynamicEmitterLights.GetBool() && renderLight.shader == NULL )
@@ -311,12 +323,34 @@ void idProjectile::Restore( idRestoreGame* savefile )
 	{
 		if( hasLightRadius )
 		{
+			if( lightEndTime == 0 && lightColor.LengthSqr() == 0.0f )
+			{
+				lightColor.Set( renderLight.shaderParms[SHADERPARM_RED], renderLight.shaderParms[SHADERPARM_GREEN], renderLight.shaderParms[SHADERPARM_BLUE] );
+			}
 			if( renderLight.emitter.enabled )
 			{
 				renderLight.noShadows = false;
 			}
 			Game_ConfigureDynamicOmniEmitter( renderLight );
 			Projectile_EnforceMinEmitterRadius( renderLight );
+
+			const float lightScale = Projectile_GetLightScale( spawnArgs );
+			idVec3 effColor = lightColor;
+			if( lightEndTime > 0 )
+			{
+				if( gameLocal.time < lightEndTime && lightEndTime > lightStartTime )
+				{
+					const float frac = idMath::ClampFloat( 0.0f, 1.0f, ( float )( gameLocal.time - lightStartTime ) / ( float )( lightEndTime - lightStartTime ) );
+					effColor.Lerp( lightColor, vec3_zero, frac );
+				}
+				else
+				{
+					effColor.Zero();
+				}
+			}
+			renderLight.shaderParms[SHADERPARM_RED] = effColor.x * lightScale;
+			renderLight.shaderParms[SHADERPARM_GREEN] = effColor.y * lightScale;
+			renderLight.shaderParms[SHADERPARM_BLUE] = effColor.z * lightScale;
 		}
 		if( lightDefHandle >= 0 )
 		{
@@ -371,6 +405,8 @@ void idProjectile::Create( idEntity* owner, const idVec3& start, const idVec3& d
 
 	FreeLightDef();
 	memset( &renderLight, 0, sizeof( renderLight ) );
+	lightColor.Zero();
+	const float lightScale = Projectile_GetLightScale( spawnArgs );
 	shaderName = spawnArgs.GetString( "mtr_light_shader" );
 	bool usedFallbackFlightLight = false;
 	const projectileFallbackLight_t* fbFlight = NULL;
@@ -386,9 +422,10 @@ void idProjectile::Create( idEntity* owner, const idVec3& start, const idVec3& d
 		renderLight.forceShadows = true;
 #endif
 		spawnArgs.GetVector( "light_color", "1 1 1", light_color );
-		renderLight.shaderParms[0] = light_color[0];
-		renderLight.shaderParms[1] = light_color[1];
-		renderLight.shaderParms[2] = light_color[2];
+		lightColor = light_color;
+		renderLight.shaderParms[0] = lightColor.x * lightScale;
+		renderLight.shaderParms[1] = lightColor.y * lightScale;
+		renderLight.shaderParms[2] = lightColor.z * lightScale;
 		renderLight.shaderParms[3] = 1.0f;
 		Game_ConfigureDynamicOmniEmitter( renderLight );
 		Projectile_EnforceMinEmitterRadius( renderLight );
@@ -403,14 +440,16 @@ void idProjectile::Create( idEntity* owner, const idVec3& start, const idVec3& d
 #ifdef ID_PC
 			flightRadius *= 1.5f;
 #endif
-			Projectile_ConfigureFallbackOmniLight( renderLight, flightRadius, light_color );
+			lightColor = light_color;
+			Projectile_ConfigureFallbackOmniLight( renderLight, flightRadius, lightColor * lightScale );
 		}
 		else
 		{
 			fbFlight = Projectile_FindFallbackLight( GetEntityDefName() );
 			if( fbFlight != NULL && fbFlight->flightRadius > 0.0f )
 			{
-				Projectile_ConfigureFallbackOmniLight( renderLight, fbFlight->flightRadius, fbFlight->flightColor );
+				lightColor = fbFlight->flightColor;
+				Projectile_ConfigureFallbackOmniLight( renderLight, fbFlight->flightRadius, lightColor * lightScale );
 				usedFallbackFlightLight = true;
 			}
 		}
@@ -433,6 +472,7 @@ void idProjectile::Create( idEntity* owner, const idVec3& start, const idVec3& d
 		renderEntity.shaderParms[ SHADERPARM_TIMEOFFSET ] = -MS2SEC( gameLocal.time );
 	}
 
+	renderEntity.entityFlags |= RE_FLAG_PROJECTILE;
 	UpdateVisuals();
 
 	state = CREATED;
@@ -757,20 +797,32 @@ void idProjectile::AddParticlesAndLight()
 	{
 		renderLight.origin = GetPhysics()->GetOrigin() + GetPhysics()->GetAxis() * lightOffset;
 		renderLight.axis = GetPhysics()->GetAxis();
-		if( ( lightDefHandle != -1 ) )
+
+		if( lightEndTime == 0 && lightColor.LengthSqr() == 0.0f )
 		{
-			if( lightEndTime > 0 && gameLocal.time <= lightEndTime )
+			lightColor.Set( renderLight.shaderParms[SHADERPARM_RED], renderLight.shaderParms[SHADERPARM_GREEN], renderLight.shaderParms[SHADERPARM_BLUE] );
+		}
+
+		const float lightScale = Projectile_GetLightScale( spawnArgs );
+		idVec3 effColor = lightColor;
+		if( lightEndTime > 0 )
+		{
+			if( gameLocal.time < lightEndTime && lightEndTime > lightStartTime )
 			{
-				idVec3 color( 0, 0, 0 );
-				if( gameLocal.time < lightEndTime )
-				{
-					float frac = ( float )( gameLocal.time - lightStartTime ) / ( float )( lightEndTime - lightStartTime );
-					color.Lerp( lightColor, color, frac );
-				}
-				renderLight.shaderParms[SHADERPARM_RED] = color.x;
-				renderLight.shaderParms[SHADERPARM_GREEN] = color.y;
-				renderLight.shaderParms[SHADERPARM_BLUE] = color.z;
+				const float frac = idMath::ClampFloat( 0.0f, 1.0f, ( float )( gameLocal.time - lightStartTime ) / ( float )( lightEndTime - lightStartTime ) );
+				effColor.Lerp( lightColor, vec3_zero, frac );
 			}
+			else
+			{
+				effColor.Zero();
+			}
+		}
+		renderLight.shaderParms[SHADERPARM_RED] = effColor.x * lightScale;
+		renderLight.shaderParms[SHADERPARM_GREEN] = effColor.y * lightScale;
+		renderLight.shaderParms[SHADERPARM_BLUE] = effColor.z * lightScale;
+
+		if( lightDefHandle != -1 )
+		{
 			gameRenderWorld->UpdateLightDef( lightDefHandle, &renderLight );
 		}
 		else
@@ -1383,6 +1435,7 @@ void idProjectile::Explode( const trace_t& collision, idEntity* ignore )
 	}
 
 	// explosion light
+	const float lightScale = Projectile_GetLightScale( spawnArgs );
 	light_shader = spawnArgs.GetString( "mtr_explode_light_shader" );
 
 	if( gameLocal.mpGame.IsGametypeFlagBased() && gameLocal.serverInfo.GetBool( "si_midnight" ) )
@@ -1411,9 +1464,9 @@ void idProjectile::Explode( const trace_t& collision, idEntity* ignore )
 		}
 
 		spawnArgs.GetVector( "explode_light_color", "1 1 1", lightColor );
-		renderLight.shaderParms[SHADERPARM_RED] = lightColor.x;
-		renderLight.shaderParms[SHADERPARM_GREEN] = lightColor.y;
-		renderLight.shaderParms[SHADERPARM_BLUE] = lightColor.z;
+		renderLight.shaderParms[SHADERPARM_RED] = lightColor.x * lightScale;
+		renderLight.shaderParms[SHADERPARM_GREEN] = lightColor.y * lightScale;
+		renderLight.shaderParms[SHADERPARM_BLUE] = lightColor.z * lightScale;
 		renderLight.shaderParms[SHADERPARM_ALPHA] = 1.0f;
 		renderLight.shaderParms[SHADERPARM_TIMEOFFSET] = -MS2SEC( gameLocal.time );
 		renderLight.noShadows = false;
@@ -1441,7 +1494,7 @@ void idProjectile::Explode( const trace_t& collision, idEntity* ignore )
 		{
 			lightColor = fb->explodeColor;
 			renderLight.shaderParms[SHADERPARM_TIMEOFFSET] = -MS2SEC( gameLocal.time );
-			Projectile_ConfigureFallbackOmniLight( renderLight, fb->explodeRadius, lightColor );
+			Projectile_ConfigureFallbackOmniLight( renderLight, fb->explodeRadius, lightColor * lightScale );
 			lightOffset.Zero();
 			light_fadetime = fb->explodeFadeSec;
 			lightStartTime = gameLocal.time;
@@ -1905,6 +1958,7 @@ void idProjectile::ReadFromSnapshot( const idBitMsg& msg )
 			{
 				StopSound( SND_CHANNEL_BODY2, false );
 				gameEdit->ParseSpawnArgsToRenderEntity( &spawnArgs, &renderEntity );
+				renderEntity.entityFlags |= RE_FLAG_PROJECTILE;
 				state = SPAWNED;
 				break;
 			}
@@ -2610,6 +2664,7 @@ void idBFGProjectile::Spawn()
 					secondModel.shaderParms[ SHADERPARM_ALPHA ] = 1.0f;
 		secondModel.noSelfShadow = true;
 		secondModel.noShadow = true;
+		secondModel.entityFlags |= RE_FLAG_PROJECTILE;
 	}
 	nextDamageTime = 0;
 	damageFreq = NULL;
@@ -2655,6 +2710,7 @@ void idBFGProjectile::Restore( idRestoreGame* savefile )
 		savefile->ReadRenderEntity( beamTargets[i].renderEntity );
 		savefile->ReadRenderHandle( beamTargets[i].modelDefHandle, "idBFGProjectile::beamTargets.modelDefHandle" );	//puncho - saves (P1-m10b)
 
+		beamTargets[i].renderEntity.entityFlags |= RE_FLAG_PROJECTILE;
 		if( beamTargets[i].modelDefHandle >= 0 )
 		{
 			beamTargets[i].modelDefHandle = gameRenderWorld->AddEntityDef( &beamTargets[i].renderEntity );
@@ -2666,6 +2722,7 @@ void idBFGProjectile::Restore( idRestoreGame* savefile )
 	savefile->ReadInt( nextDamageTime );
 	savefile->ReadString( damageFreq );
 
+	secondModel.entityFlags |= RE_FLAG_PROJECTILE;
 	if( secondModelDefHandle >= 0 )
 	{
 		secondModelDefHandle = gameRenderWorld->AddEntityDef( &secondModel );
@@ -2835,6 +2892,7 @@ void idBFGProjectile::Launch( const idVec3& start, const idVec3& dir, const idVe
 					secondModel.shaderParms[ SHADERPARM_ALPHA ] = 1.0f;
 		secondModel.noSelfShadow = true;
 		secondModel.noShadow = true;
+		secondModel.entityFlags |= RE_FLAG_PROJECTILE;
 		secondModel.origin = GetPhysics()->GetOrigin();
 		secondModel.axis = GetPhysics()->GetAxis();
 		secondModelDefHandle = gameRenderWorld->AddEntityDef( &secondModel );
@@ -2887,6 +2945,7 @@ void idBFGProjectile::Launch( const idVec3& start, const idVec3& dir, const idVe
 		bt.renderEntity.joints = NULL;
 		bt.renderEntity.bounds.Clear();
 		bt.renderEntity.customSkin = declManager->FindSkin( skin );
+		bt.renderEntity.entityFlags |= RE_FLAG_PROJECTILE;
 		bt.target = ent;
 		bt.modelDefHandle = gameRenderWorld->AddEntityDef( &bt.renderEntity );
 		beamTargets.Append( bt );
@@ -2927,6 +2986,7 @@ void idBFGProjectile::Launch( const idVec3& start, const idVec3& dir, const idVe
 			bt.renderEntity.joints = NULL;
 			bt.renderEntity.bounds.Clear();
 			bt.renderEntity.customSkin = declManager->FindSkin( skin );
+			bt.renderEntity.entityFlags |= RE_FLAG_PROJECTILE;
 			bt.target = maledict;
 			bt.modelDefHandle = gameRenderWorld->AddEntityDef( &bt.renderEntity );
 			beamTargets.Append( bt );

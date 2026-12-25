@@ -729,6 +729,9 @@ void FxVolumePass::Render( nvrhi::ICommandList* commandList,
 		cb.volAxis1.Set( draw.axis[1].x, draw.axis[1].y, draw.axis[1].z, draw.radius.y );
 		cb.volAxis2.Set( draw.axis[2].x, draw.axis[2].y, draw.axis[2].z, draw.radius.z );
 		cb.entityColor = draw.entityColor;
+		cb.entityColor.x *= draw.emissiveScale;
+		cb.entityColor.y *= draw.emissiveScale;
+		cb.entityColor.z *= draw.emissiveScale;
 
 		cb.spriteGrid.Set( ( float )draw.spec.cols, ( float )draw.spec.rows, ( float )draw.spec.frameCount, draw.spec.fps );
 		cb.spriteAnim.Set( draw.spec.phase, ( float )draw.spec.playMode, draw.scrubValue, draw.spec.crossFade ? 1.0f : 0.0f );
@@ -744,6 +747,30 @@ void FxVolumePass::Render( nvrhi::ICommandList* commandList,
 		cb.topScrollDistort.Set( draw.spec.top.scroll.x, draw.spec.top.scroll.y, draw.spec.top.distortStrength, draw.spec.top.distortFreq );
 		cb.topTonal.Set( draw.spec.top.exposure, draw.spec.top.contrast, draw.spec.top.saturation, draw.spec.top.hue );
 		cb.topCurve.Set( draw.spec.top.curve.x, draw.spec.top.curve.y, draw.spec.top.curve.z, 0.0f );
+
+		if( draw.emissiveScale != 1.0f )
+		{
+			const bool zeroEmissive = !( draw.emissiveScale > 1e-6f );
+			const float stopDelta = zeroEmissive ? -12.0f : ( logf( draw.emissiveScale ) * 1.4426950408889634f );
+			if( draw.spec.bottom.type == FX_LAYER_GRADE && draw.spec.bottom.feed == FX_FEED_EMISSIVE )
+			{
+				cb.bottomTonal.x = idMath::ClampFloat( -12.0f, 12.0f, cb.bottomTonal.x + stopDelta );
+				if( zeroEmissive )
+				{
+					cb.bottomCurve.x = Min( 0.0f, cb.bottomCurve.x );
+					cb.bottomCurve.z = 0.0f;
+				}
+			}
+			if( draw.spec.top.type == FX_LAYER_GRADE && draw.spec.top.feed == FX_FEED_EMISSIVE )
+			{
+				cb.topTonal.x = idMath::ClampFloat( -12.0f, 12.0f, cb.topTonal.x + stopDelta );
+				if( zeroEmissive )
+				{
+					cb.topCurve.x = Min( 0.0f, cb.topCurve.x );
+					cb.topCurve.z = 0.0f;
+				}
+			}
+		}
 
 		cb.avboitParms = avboitActive ? backEnd.avboitDistortionParms : vec4_zero;
 		cb.glowParms.Set( volumeEmitsGlow ? 0.0f : -1.0f, 0.0f, 0.0f, 0.0f );

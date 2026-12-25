@@ -53,7 +53,7 @@ idCVar le_rotSens( "le_rotSens", "0.25", CVAR_TOOL | CVAR_FLOAT, "light editor: 
 idCVar le_rotWheelSens( "le_rotWheelSens", "5.0", CVAR_TOOL | CVAR_FLOAT, "light editor: degrees per wheel click in the R modal" );
 idCVar le_hueSens( "le_hueSens", "0.0015", CVAR_TOOL | CVAR_FLOAT, "light editor: hue turns per mouse count in the T modal (one wrap ~ 670 counts)" );
 idCVar le_intSens( "le_intSens", "0.004", CVAR_TOOL | CVAR_FLOAT, "light editor: log-intensity per mouse count in the T modal" );
-idCVar le_maxIntensity( "le_maxIntensity", "8.0", CVAR_TOOL | CVAR_FLOAT, "light editor: upper clamp of max( r, g, b ) in the T modal", 0.01f, 1000.0f );
+idCVar le_maxIntensity( "le_maxIntensity", "64.0", CVAR_TOOL | CVAR_FLOAT | CVAR_ARCHIVE, "light editor: upper clamp of max( r, g, b ) in the panel, T modal, and 3D gizmo", 0.01f, 1000.0f );
 
 namespace ImGuiTools
 {

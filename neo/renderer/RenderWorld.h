@@ -217,7 +217,8 @@ enum renderEntityFlags_t
 	RE_FLAG_STRUCTURAL_OCCLUDER		= BIT( 1 ),	// H7: admit intact non-world structural occluder to MOC isStructuralOpaque
 	RE_FLAG_GPU_CLOTH				= BIT( 2 ),	// H7: GPU-simulated cloth panel (excluded from static shadow cache and MOC)
 	RE_FLAG_DEBRIS_PIECE			= BIT( 3 ),	// H7: transient debris shard (excluded from static shadow cache, MOC, and WP-PPR0)
-	RE_FLAG_PBR_STATUS				= BIT( 4 )	// WP-RR1 (T1.8 / RR-D6): entity carries ephemeral runtime PBR status overrides (0 B renderEntity_t growth, not saved)
+	RE_FLAG_PBR_STATUS				= BIT( 4 ),	// WP-RR1 (T1.8 / RR-D6): entity carries ephemeral runtime PBR status overrides (0 B renderEntity_t growth, not saved)
+	RE_FLAG_PROJECTILE				= BIT( 5 )	// projectile visual entity: mesh, particle, beam, or explosion model (0 B growth, not saved)
 };
 
 // WP-RR1 ( T1.8 / RR-D6 ): ephemeral per-entity runtime PBR status overrides ( packed R8G8B8A8_UNORM into rpJointOffset.z )

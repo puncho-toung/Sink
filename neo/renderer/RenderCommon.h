@@ -97,7 +97,8 @@ enum
 	SURF_FLAG_REFRACT_MIRROR	= BIT( 1 ),	// WP-J25 ( Wave 4C ): planar refract surface shares active hero mirror plane
 	SURF_FLAG_PARTICLE_QUAD		= BIT( 2 ),	// Wave 4D ( AVBOIT ): particle quads ( Model_prt / SmokeParticles / R_ParticleDeform )
 	SURF_FLAG_HAS_SPLATS		= BIT( 3 ),	// WP-RR11 (OA-06): surface world AABB intersects active world-splat tiles
-	SURF_FLAG_SKIP_EMISSIVE_BAKE = BIT( 4 )	// WP-EMISSIVE (P0-2): skip direct emissive stage in bakeLightGrids capture when covered by emissive proxy light
+	SURF_FLAG_SKIP_EMISSIVE_BAKE = BIT( 4 ),	// WP-EMISSIVE (P0-2): skip direct emissive stage in bakeLightGrids capture when covered by emissive proxy light
+	SURF_FLAG_PROJECTILE		= BIT( 5 )	// propagated from RE_FLAG_PROJECTILE for projectile visual emissive scaling
 };
 
 struct drawSurf_t
@@ -2368,6 +2369,8 @@ extern idCVar r_shadowModelLodBias;
 // ---- WP-E1 ( Wave 2C ) ----
 extern idCVar r_emissiveScale;
 extern idCVar r_bakeEmissiveScale;
+extern idCVar r_particleEmissiveScale;
+extern idCVar r_projectileEmissiveScale;
 // ---- END WP-E1 ----
 // ---- MS ( S1 ) ----
 extern idCVar r_diffuseModel;
@@ -3540,10 +3543,11 @@ struct spriteSheetDrawParms_t
 };
 
 bool	R_ViewIsIrradianceBake( const viewDef_t* viewDef );
-float	R_ComputeEmissiveStageScale( const idMaterial* shader, const float* regs, const viewEntity_t* space, const viewDef_t* viewDef );
+float	R_SurfaceEmissiveBoost( const drawSurf_t* surf, const idMaterial* shader, bool isBake );
+float	R_ComputeEmissiveStageScale( const idMaterial* shader, const float* regs, const viewEntity_t* space, const viewDef_t* viewDef, const drawSurf_t* surf = NULL );
 bool	R_ResolveSpriteSheetDraw( const drawSurf_t* surf, const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, const idImage* boundImage, spriteSheetDrawParms_t& out );
 float	R_SrgbToLinearFloat( float c );
-bool	R_StageEligibleForLinearColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, uint64 stageGLState );
+bool	R_StageEligibleForLinearColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, uint64 stageGLState, const drawSurf_t* surf = NULL );
 ID_INLINE bool R_IsUntaggedEmittingStage( const idMaterial* shader, const shaderStage_t* pStage )
 {
 	return shader != NULL && pStage != NULL
@@ -3553,7 +3557,30 @@ ID_INLINE bool R_IsUntaggedEmittingStage( const idMaterial* shader, const shader
 			 || pStage->glowMark == GLOW_MARK_UNLIT_ADD
 			 || pStage->glowMark == GLOW_MARK_KEY );
 }
-bool	R_EvalLinearStageColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, bool isBake, idVec4& outLinearColor );
+ID_INLINE bool R_IsProjectileAdditiveEmittingStage( const drawSurf_t* surf, const idMaterial* shader, const shaderStage_t* pStage, uint64 stageGLState )
+{
+	if( surf == NULL || ( surf->surfFlags & SURF_FLAG_PROJECTILE ) == 0 || shader == NULL || pStage == NULL )
+	{
+		return false;
+	}
+	if( shader->GetGlowKey() == GLOW_KEY_NOGLOW || pStage->glowKey == GLOW_KEY_NOGLOW )
+	{
+		return false;
+	}
+	if( pStage->lighting != SL_AMBIENT || pStage->texture.texgen != TG_EXPLICIT || pStage->texture.cinematic != NULL )
+	{
+		return false;
+	}
+	const uint64 src = stageGLState & GLS_SRCBLEND_BITS;
+	const uint64 dst = stageGLState & GLS_DSTBLEND_BITS;
+	const uint64 op = stageGLState & GLS_BLENDOP_BITS;
+	if( ( src != GLS_SRCBLEND_ONE && src != GLS_SRCBLEND_SRC_ALPHA ) || dst != GLS_DSTBLEND_ONE || op != GLS_BLENDOP_ADD )
+	{
+		return false;
+	}
+	return !R_GlowStageNever( pStage, stageGLState );
+}
+bool	R_EvalLinearStageColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, bool isBake, idVec4& outLinearColor, const drawSurf_t* surf = NULL );
 
 // ---- WP-SFX5: Timed direct pipeline creation wrappers for hitch telemetry ----
 ID_INLINE nvrhi::GraphicsPipelineHandle R_CreateGraphicsPipelineTimed( nvrhi::IDevice* device, const nvrhi::GraphicsPipelineDesc& desc, nvrhi::IFramebuffer* fb )
