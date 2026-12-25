@@ -1345,6 +1345,11 @@ void Cmd_Spawn_f( const idCmdArgs& args )
 
 	dict.Set( "origin", org.ToString() );
 
+	if( idStr::Icmp( value, "light" ) == 0 )
+	{
+		dict.Set( "_color", "6 6 6" );
+	}
+
 	for( i = 2; i < args.Argc() - 1; i += 2 )
 	{
 
@@ -1688,6 +1693,7 @@ void Cmd_TestLight_f( const idCmdArgs& args )
 	}
 
 	dict.Set( "classname", "light" );
+	dict.Set( "_color", "6 6 6" );
 	for( i = 2; i < args.Argc() - 1; i += 2 )
 	{
 
@@ -1744,6 +1750,7 @@ void Cmd_TestPointLight_f( const idCmdArgs& args )
 	}
 
 	dict.Set( "classname", "light" );
+	dict.Set( "_color", "6 6 6" );
 	for( i = 2; i < args.Argc() - 1; i += 2 )
 	{
 

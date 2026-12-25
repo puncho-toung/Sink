@@ -1456,6 +1456,7 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 
 			// every class but worldspawn can be named and can target others
 			const bool linkClass = ( idStr::Icmp( decl->GetName(), "worldspawn" ) != 0 );
+			const bool isLightClass = ( idStr::Icmp( mergedDict.GetString( "spawnclass" ), "idLight" ) == 0 );
 
 			for( int i = 0; i < dictToWrite.GetNumKeyVals(); i++ )
 			{
@@ -1575,6 +1576,10 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 				{
 					FGD_WriteDefault( file, valueType, value.c_str() );	//puncho - P2b.2.4 (review): the schema block's rule too
 				}
+				else if( isLightClass && cleanKey.Icmp( "_color" ) == 0 )
+				{
+					file->Printf( " : \"6 6 6\"" );
+				}
 
 				file->Printf( "%s", ( evarType == EVAR_BOOL ) ? FGD_BOOL_CHOICES : "\n" );
 				emitted.Set( cleanKey, "" );
@@ -1640,7 +1645,7 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 
 			// the keys the engine reads for a light, each unless a line above printed it, so a key the class declares
 			// keeps that declaration
-			if( idStr::Icmp( mergedDict.GetString( "spawnclass" ), "idLight" ) == 0 )
+			if( isLightClass )
 			{
 				for( int i = 0; i < FGD_NUM_LIGHT_KEYS; i++ )
 				{

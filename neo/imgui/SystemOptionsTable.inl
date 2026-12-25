@@ -430,9 +430,9 @@ static void BuildTable()
 	Choice( "Bloom From", "r_bloomSource", choicesBloomSource ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Emitters and Fog: only what gives light glows ( lamps, screens, fire, flashes, and fog a light lights ), by the same threshold and strength. Everything Bright: anything above the threshold glows, lit walls and highlights included." );
 	Slider( "Strength", "r_bloomGlow", 0.0f, 1.0f, 0.01f, "%.2f" ).Summary( "Strength" ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
-	.Desc( "How bright the glow is; 0 draws none. 0.35, the owner's setting, is the default." );
+	.Desc( "How bright the glow is; 0 draws none. 0.11, the owner's setting, is the default." );
 	Slider( "Tail", "r_bloomGlowTail", 0.25f, 1.0f, 0.01f, "%.2f" ).Summary( "Tail" ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
-	.Desc( "How far the glow reaches: low is a tight glow, 1 a wide halo. The owner's setting is 0.34. Under Fourier Bloom: the shaped glow's share of the bloom ( a third at 0.34 ); Spike Length or Glow Radius sets its reach." );
+	.Desc( "How far the glow reaches: low is a tight glow, 1 a wide halo. The owner's setting is 0.35. Under Fourier Bloom: the shaped glow's share of the bloom ( a third at 0.35 ); Spike Length or Glow Radius sets its reach." );
 	Toggle( "Fourier Bloom", "r_bloomFFT" ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "The glow's tail is one convolution with a shaped kernel by a fast Fourier transform: diffraction spikes or an inverse-square glow. Off is the chain of half-size blurs." );
 	Choice( "Quality", "r_bloomFFTQuality", choicesBloomQuality ).Parent( "r_bloomFFT", V( 1 ), NEEDS_FFT ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
@@ -440,7 +440,7 @@ static void BuildTable()
 	Choice( "Shape", "r_bloomFFTShape", choicesBloomShape ).Parent( "r_bloomFFT", V( 1 ), NEEDS_FFT ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Diffraction Spikes: the starburst a camera's aperture makes round a bright light. Inverse Square Glow: a soft round glow that falls off with distance." );
 	Slider( "Hot Boost", "r_bloomHotBoost", 0.0f, 8.0f, 0.1f, "%.1f stops" ).Parent( "r_bloomSource", V( 1 ), NEEDS_EMITTERS ).Parent( "r_bloomFFT", V( 1 ), NEEDS_FFT ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
-	.Desc( "Makes an emitter's hottest pixels this many stops brighter for the shaped glow alone, so its spikes or glow reach further; the light itself and its tight core do not change, and the HDR Whitepoint still holds. The same near and far. 0 is off; 3 by default. A light can have its own in the light editor's Bloom tab." );
+	.Desc( "Makes an emitter's hottest pixels this many stops brighter for the shaped glow alone, so its spikes or glow reach further; the light itself and its tight core do not change, and the HDR Whitepoint still holds. The same near and far. 0 is off; 1.8 by default. A light can have its own in the light editor's Bloom tab." );
 	Slider( "Hot Level", "r_bloomHotLevel", 1.0f, 64.0f, 0.1f, "%.1f" ).Flags( OPTF_LOG | OPTF_ADVANCED ).Parent( "r_bloomSource", V( 1 ), NEEDS_EMITTERS ).Parent( "r_bloomFFT", V( 1 ), NEEDS_FFT ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How bright a pixel must be, in exposed units, to take the whole Hot Boost; from the threshold up to here the boost rises smoothly ( retail lamps are 2 to 3 )." );
 	Slider( "Padding", "r_bloomFFTPadding", 0.0f, 0.5f, 0.01f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_bloomFFT", V( 1 ), NEEDS_FFT ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )

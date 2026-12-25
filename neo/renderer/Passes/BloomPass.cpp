@@ -42,7 +42,7 @@ If you have questions concerning this license or the applicable additional terms
 idCVar r_bloom( "r_bloom", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "bloom: what is brighter than r_bloomThreshold glows: a chain of half-size levels of the HDR frame, added by the tonemapper ( main view only )" );
 static idCVar r_bloomLevels( "r_bloomLevels", "6", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "bloom: levels at 1080 lines; one more for each doubling of the view's height", 1, 9 );
 static idCVar r_bloomFireflyKnee( "r_bloomFireflyKnee", "256", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: a lone very bright pixel adds at most about a third of this ( in exposed units ) to a texel of the bloom's first level; 0 = off", 0.0f, 1024.0f );
-static idCVar r_bloomCeiling( "r_bloomCeiling", "256", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: the frame's values are held to this before they enter the bloom ( the brightest emitter is 64 ); 7000 = no ceiling but the bound that keeps the chain finite", 1.0f, 7000.0f );
+static idCVar r_bloomCeiling( "r_bloomCeiling", "77", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: the frame's values are held to this before they enter the bloom ( the brightest emitter is 64 ); 7000 = no ceiling but the bound that keeps the chain finite", 1.0f, 7000.0f );
 // The glow ( WP-G3; the owner, 2026-11-25: "is there a way to get nice bloom/glow without blurring? I like how crisp
 // the base game is" ): only what a pixel has ABOVE a brightness threshold enters the chain, and the chain is ADDED
 // to the frame, whose own weight stays 1: a pixel no glow reaches is the pixel of r_bloom 0, and no edge loses
@@ -51,8 +51,8 @@ static idCVar r_bloomCeiling( "r_bloomCeiling", "256", CVAR_RENDERER | CVAR_FLOA
 // r_bloomStrength and r_bloomTail ( a config that still sets them makes three cvars nothing reads ). r_bloomGlow and
 // r_bloomGlowTail keep their names, so that a saved config keeps the player's look; they have external linkage for
 // the System Options screen's two bars ( MenuScreen_Shell_SystemOptions.cpp )
-idCVar r_bloomGlow( "r_bloomGlow", "0.35", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: the glow's brightness ( 0 = none; the System Options bar Bloom Strength runs from 0 to 1 )", 0.0f, 4.0f );
-idCVar r_bloomGlowTail( "r_bloomGlowTail", "0.34", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: each level's weight against the one above; 1 = a wide inverse-square halo, 0.5 = a tight inverse-cube one ( the System Options bar Bloom Tail sets it )", 0.25f, 1.0f );
+idCVar r_bloomGlow( "r_bloomGlow", "0.11", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: the glow's brightness ( 0 = none; the System Options bar Bloom Strength runs from 0 to 1 )", 0.0f, 4.0f );
+idCVar r_bloomGlowTail( "r_bloomGlowTail", "0.35", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: each level's weight against the one above; 1 = a wide inverse-square halo, 0.5 = a tight inverse-cube one ( the System Options bar Bloom Tail sets it )", 0.25f, 1.0f );
 static idCVar r_bloomThreshold( "r_bloomThreshold", "1.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: a pixel glows by what its largest channel has above this, in exposed units ( a lit wall is about 1, a lamp 2 to 8 )", 0.01f, 1024.0f );
 static idCVar r_bloomThresholdKnee( "r_bloomThresholdKnee", "0.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: the soft knee round the threshold, as a share of it ( 0 = a hard edge )", 0.0f, 1.0f );
 // WP-G3, the distance tail ( the owner, 2026-11-25: "Everything having the same sized tail no matter how far away it is
@@ -86,9 +86,9 @@ static idCVar r_bloomDebug( "r_bloomDebug", "0", CVAR_RENDERER | CVAR_INTEGER | 
 // look sheet ( an archived default never changes on a machine that wrote its config )
 idCVar r_bloomFFT( "r_bloomFFT", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "bloom: 1 = the glow's tail is a convolution by a fast Fourier transform with the shape r_bloomFFTShape chooses; 0 = the chain of half-size levels" );
 idCVar r_bloomFFTQuality( "r_bloomFFTQuality", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "bloom convolution: the field, 0 = 256 x 128 cells ( fastest, softest ), 1 = 512 x 256, 2 = 1024 x 512 ( sharpest, for screenshots )", 0, 2 );
-idCVar r_bloomFFTShape( "r_bloomFFTShape", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "bloom convolution: the kernel, 0 = diffraction spikes, 1 = an inverse-square glow", 0, 1 );
+idCVar r_bloomFFTShape( "r_bloomFFTShape", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "bloom convolution: the kernel, 0 = diffraction spikes, 1 = an inverse-square glow", 0, 1 );
 idCVar r_bloomFFTPadding( "r_bloomFFTPadding", "0.25", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom convolution: the black margin round the picture, which is the kernel's reach; more reaches further with coarser cells, 0 leaves the shaped glow its centre alone", 0.0f, 0.5f );
-idCVar r_bloomExposureBias( "r_bloomExposureBias", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: the brightness of what passes the gate, in stops, before the ceiling and the threshold ( the picture itself does not change ): above 0 the faint parts of emitters glow too, below only the brightest", -5.0f, 5.0f );
+idCVar r_bloomExposureBias( "r_bloomExposureBias", "1.6", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: the brightness of what passes the gate, in stops, before the ceiling and the threshold ( the picture itself does not change ): above 0 the faint parts of emitters glow too, below only the brightest", -5.0f, 5.0f );
 idCVar r_bloomSpikes( "r_bloomSpikes", "3", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "bloom diffraction spikes: the arms through a lamp ( n arms are 2n rays )", 1, 7 );
 idCVar r_bloomSpikeRotation( "r_bloomSpikeRotation", "0.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom diffraction spikes: the star's turn, 0 and 1 the same", 0.0f, 1.0f );
 idCVar r_bloomSpikeRadius( "r_bloomSpikeRadius", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom diffraction spikes: how far the arms reach ( 0 short and tight, 1 the whole reach )", 0.0f, 1.0f );
@@ -100,8 +100,8 @@ idCVar r_bloomSpikeShift( "r_bloomSpikeShift", "0.1", CVAR_RENDERER | CVAR_FLOAT
 // not the owner's list: the arms' fall along their length, which section 07 leaves to the owner's look sheet ( the
 // draft's 1 / ( 1 + d / 0.004 view heights ) holds most of an arm's light within a cell or two of the lamp )
 idCVar r_bloomSpikeFalloff( "r_bloomSpikeFalloff", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom diffraction spikes, a developer's knob for the look sheet: the arms fade as 1 / ( 1 + d / c ); 0 is the plan's c, 0.004 view heights; above 0, c is this share of the arms' length ( larger carries the light further out )", 0.0f, 1.0f );
-idCVar r_bloomGlowRadius( "r_bloomGlowRadius", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom inverse-square glow: how far the glow reaches, a share of the reach", 0.0f, 1.0f );
-idCVar r_bloomGlare( "r_bloomGlare", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom inverse-square glow: a tight bright core added to the glow", 0.0f, 1.0f );
+idCVar r_bloomGlowRadius( "r_bloomGlowRadius", "0.78", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom inverse-square glow: how far the glow reaches, a share of the reach", 0.0f, 1.0f );
+idCVar r_bloomGlare( "r_bloomGlare", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom inverse-square glow: a tight bright core added to the glow", 0.0f, 1.0f );
 // WP-J27, the hot-pixel boost ( the owner, 2026-11-27: "Do the hot pixel boost" ): an emitter's pixels brighter than the
 // threshold enter the convolution brighter, up to 2^boost at the hot level and beyond, so a lamp's spikes or glow carry
 // where the lamp's own few levels above the threshold would not ( what the reference shader's Whitepoint does to its
@@ -110,7 +110,7 @@ idCVar r_bloomGlare( "r_bloomGlare", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW,
 // light's bloom_hot_boost is its own. The same at every distance ( the owner had the size rule removed, 2026-11-27: it
 // made a lamp's glow strong far away and gone up close ); 3 stops, since near strips now take it too. Not archived until
 // the owner has seen the look
-idCVar r_bloomHotBoost( "r_bloomHotBoost", "3", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom convolution: how many stops brighter an emitter's hottest pixels enter the convolution ( 0 = off; the core and the picture do not change, the ceiling still holds )", 0.0f, 8.0f );
+idCVar r_bloomHotBoost( "r_bloomHotBoost", "1.8", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom convolution: how many stops brighter an emitter's hottest pixels enter the convolution ( 0 = off; the core and the picture do not change, the ceiling still holds )", 0.0f, 8.0f );
 idCVar r_bloomHotLevel( "r_bloomHotLevel", "2", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom convolution: the exposed brightness at which a pixel takes the whole hot boost; from the threshold up to it the boost rises smoothly ( retail lamps are 2 to 3 )", 1.0f, 256.0f );
 
 // WP-J21, the bloom's gate ( the owner, 2026-11-27: "lock bloom behind a material key/emissive materials and fog so it
@@ -396,8 +396,8 @@ static void BloomKernelValuesFromCvars( BloomKernelValues& v )
 	v.ringing = BloomCvarFloat( r_bloomSpikeRinging, 0.0f, 1.0f, 0.75f );
 	v.shift = BloomCvarFloat( r_bloomSpikeShift, 0.0f, 1.0f, 0.1f );
 	v.falloffShare = BloomCvarFloat( r_bloomSpikeFalloff, 0.0f, 1.0f, 0.0f );
-	v.glowRadius = BloomCvarFloat( r_bloomGlowRadius, 0.0f, 1.0f, 1.0f );
-	v.glare = BloomCvarFloat( r_bloomGlare, 0.0f, 1.0f, 0.0f );
+	v.glowRadius = BloomCvarFloat( r_bloomGlowRadius, 0.0f, 1.0f, 0.78f );
+	v.glare = BloomCvarFloat( r_bloomGlare, 0.0f, 1.0f, 1.0f );
 }
 
 // a style's value held to its range; a NaN ( every comparison false ) takes the fallback
@@ -2630,9 +2630,9 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	}
 	// ( a NaN: nothing added, the default tail and ceiling; the knee's own test in the shader, k > 0, sends a
 	// NaN to "off" )
-	const float tail = BloomCvarFloat( r_bloomGlowTail, 0.25f, 1.0f, 0.34f );
+	const float tail = BloomCvarFloat( r_bloomGlowTail, 0.25f, 1.0f, 0.35f );
 	const float knee = r_bloomFireflyKnee.GetFloat();
-	const float ceiling = BloomCvarFloat( r_bloomCeiling, 1.0f, BLOOM_CEILING_MAX, 256.0f );
+	const float ceiling = BloomCvarFloat( r_bloomCeiling, 1.0f, BLOOM_CEILING_MAX, 77.0f );
 	// w0: the level 0 weight that makes the whole tail weigh s: ( 1 - tail ) / ( 1 - tail^N ), and 1 / N where the
 	// tail is 1 ( the geometric sum's limit )
 	const float w0 = ( tail >= 0.9999f ) ? 1.0f / n : ( 1.0f - tail ) / ( 1.0f - powf( tail, n ) );
@@ -2650,13 +2650,13 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	// the ceiling are each divided by g and the mix's weight is multiplied by g, which is exactly the biased input ( each
 	// is homogeneous in the gain ), with no shader change; at bias 0 g is exactly 1 and every constant is today's. The
 	// ceiling sent is held to the chain's finite bound
-	const float biasGain = ::exp2f( BloomCvarFloat( r_bloomExposureBias, -5.0f, 5.0f, 0.0f ) );
+	const float biasGain = ::exp2f( BloomCvarFloat( r_bloomExposureBias, -5.0f, 5.0f, 1.6f ) );
 	const float firstThreshold = threshold / biasGain;
 	const float firstThresholdKnee = thresholdKnee / biasGain;
 	const float firstKnee = knee / biasGain;
 	const float firstCeiling = Min( ceiling / biasGain, BLOOM_CEILING_MAX );
 	// WP-J27, the hot-pixel boost: the view's stops and the hot level ( exposed units, as the threshold )
-	const float hotBoostView = BloomCvarFloat( r_bloomHotBoost, 0.0f, 8.0f, 3.0f );
+	const float hotBoostView = BloomCvarFloat( r_bloomHotBoost, 0.0f, 8.0f, 1.8f );
 	const float hotLevelSet = BloomCvarFloat( r_bloomHotLevel, 1.0f, 256.0f, 2.0f );
 
 	// WP-J21, the gate. r_bloomSource 1: only the light the emitting stages drew into the glow mask passes ( bloom_gate,
