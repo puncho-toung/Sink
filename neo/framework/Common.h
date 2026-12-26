@@ -563,6 +563,8 @@ public:
 	virtual void				DmapPacifierInfo( VERIFY_FORMAT_STRING const char* fmt, ... ) = 0;
 	virtual void				DmapPacifierCompileProgressTotal( int total ) = 0;
 	virtual void				DmapPacifierCompileProgressIncrement( int step ) = 0;
+
+	virtual bool				IsRenderBridge() const { return false; }
 };
 
 extern idCommon* 		common;

@@ -68,6 +68,7 @@ struct DeviceCreationParameters
 	bool enableRayTracingExtensions = false; // for vulkan
 	bool enableComputeQueue = false;
 	bool enableCopyQueue = false;
+	bool headless = false; // Sink Render Bridge: no HWND / VkSurfaceKHR / VkSwapchainKHR
 
 #if defined( _WIN32 )
 	HINSTANCE	hInstance;
@@ -279,9 +280,13 @@ public:
 	{
 		return true;
 	}
+	virtual bool IsHeadless() const
+	{
+		return m_DeviceParams.headless;
+	}
 	virtual bool HasAcquiredSwapChainImage() const
 	{
-		return true;
+		return !m_DeviceParams.headless;
 	}
 	virtual void ReportLiveObjects() {}
 	virtual void SaveDriverPipelineCache() {}

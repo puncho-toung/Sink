@@ -306,7 +306,7 @@ void idRenderBackend::SetupDualLayerParms( const drawInteraction_t* din, bool is
 	{
 		dlFlags |= 1u;
 	}
-	if( diffB->GetOpts().format == FMT_BC7_SRGB )
+	if( R_IsHardwareSrgbFormat( diffB->GetOpts().format ) )
 	{
 		dlFlags |= 64u;
 	}
@@ -381,7 +381,7 @@ void idRenderBackend::SetupFlowMapParms( const drawInteraction_t* din, bool useS
 	if( hasSludge )
 	{
 		flowFlags |= 1u;
-		if( sludgeImg->GetOpts().format == FMT_BC7_SRGB )
+		if( R_IsHardwareSrgbFormat( sludgeImg->GetOpts().format ) )
 		{
 			flowFlags |= 64u;
 		}
@@ -1535,7 +1535,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// skips YCoCg decode ( BC7_SRGB hardware-linearized or non-YCoCg CFM_DEFAULT intrinsics such as _white/_black ).
 	// Checked after Bind(), which lazy-loads the image and fills GetOpts().format / colorFormat
 	const bool baseColorIsLinear = baseColorBound && din->diffuseImage != NULL
-		&& ( din->diffuseImage->GetOpts().format == FMT_BC7_SRGB
+		&& ( R_IsHardwareSrgbFormat( din->diffuseImage->GetOpts().format )
 			 || din->diffuseImage->GetOpts().colorFormat != CFM_YCOCG_DXT5 );
 	// ---- WP-BC7-SLOTS ( Stage 2 ): bits 10..11 diffuseSlot, 12..13 specSlot, 14 blanket scalar metal, cleared and
 	// rewritten on every draw ( an untagged draw clears them ), so the lanes rpDiffuseSlotParms / rpSpecGParms are only

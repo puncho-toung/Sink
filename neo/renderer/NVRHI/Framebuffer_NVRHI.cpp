@@ -511,6 +511,32 @@ void Framebuffer::Shutdown()
 	globalFramebuffers.taaMotionVectorsFBO = nullptr;
 	globalFramebuffers.taaMotionVectorsDepthFBO = nullptr;
 	framebuffers.DeleteContents( true );
+	globalFramebuffers.swapFramebuffers.Clear();
+	globalFramebuffers.ldrFBO = NULL;
+	globalFramebuffers.hdrFBO = NULL;
+	globalFramebuffers.hdrDepthFBO = NULL;
+	globalFramebuffers.hdrGlowFBO = NULL;
+	globalFramebuffers.postProcFBO = NULL;
+	globalFramebuffers.taaResolvedFBO = NULL;
+	globalFramebuffers.envprobeFBO = NULL;
+	globalFramebuffers.gtaoMaskFBO = NULL;
+	globalFramebuffers.geometryBufferFBO = NULL;
+	globalFramebuffers.guiRenderTargetFBO = NULL;
+	globalFramebuffers.accumFBO = NULL;
+	globalFramebuffers.shadowAtlasFBO = NULL;
+	for( int i = 0; i < MAX_HIERARCHICAL_ZBUFFERS; i++ )
+	{
+		globalFramebuffers.csDepthFBO[i] = NULL;
+	}
+	for( int mip = 0; mip < MAX_SHADOWMAP_RESOLUTIONS; mip++ )
+	{
+		for( int arr = 0; arr < 6; arr++ )
+		{
+			globalFramebuffers.shadowFBO[mip][arr] = NULL;
+		}
+	}
+	backEnd.currentFrameBuffer = NULL;
+	backEnd.lastFrameBuffer = NULL;
 	ldrDepthTexture = nullptr;		// TRACK J ( WP-J32 )
 	// ---- TRACK J ( WP-J17 ): MSAA's targets; the count decided again when they are made next ----
 	R_MsaaRelease();
@@ -750,8 +776,17 @@ bool Framebuffer::IsBound()
 
 void Framebuffer::Unbind()
 {
+	if( deviceManager != nullptr && deviceManager->IsHeadless() )
+	{
+		if( globalFramebuffers.ldrFBO != NULL )
+		{
+			globalFramebuffers.ldrFBO->Bind();
+			return;
+		}
+	}
 	const uint32_t currentBackBuffer = ( deviceManager != nullptr ) ? deviceManager->GetCurrentBackBufferIndex() : 0u;
-	if( globalFramebuffers.swapFramebuffers.Num() == 0 || currentBackBuffer >= ( uint32_t )globalFramebuffers.swapFramebuffers.Num()
+	if( ( deviceManager != nullptr && !deviceManager->HasAcquiredSwapChainImage() )
+		|| globalFramebuffers.swapFramebuffers.Num() == 0 || currentBackBuffer >= ( uint32_t )globalFramebuffers.swapFramebuffers.Num()
 		|| globalFramebuffers.swapFramebuffers[currentBackBuffer] == NULL )
 	{
 		if( backEnd.currentFrameBuffer != NULL )
@@ -768,7 +803,8 @@ void Framebuffer::Unbind()
 bool Framebuffer::IsDefaultFramebufferActive()
 {
 	const uint32_t currentBackBuffer = ( deviceManager != nullptr ) ? deviceManager->GetCurrentBackBufferIndex() : 0u;
-	if( globalFramebuffers.swapFramebuffers.Num() == 0 || currentBackBuffer >= ( uint32_t )globalFramebuffers.swapFramebuffers.Num()
+	if( ( deviceManager != nullptr && !deviceManager->HasAcquiredSwapChainImage() )
+		|| globalFramebuffers.swapFramebuffers.Num() == 0 || currentBackBuffer >= ( uint32_t )globalFramebuffers.swapFramebuffers.Num()
 		|| globalFramebuffers.swapFramebuffers[currentBackBuffer] == NULL )
 	{
 		return false;

@@ -262,6 +262,7 @@ public:
 	void				PurgeModel() override;
 	void				LoadModel() override;
 	void				CreateBuffers( nvrhi::ICommandList* commandList ) override;
+	void				FreeVertexCache() override;
 	int					Memory() const override;
 	idRenderModel* 		InstantiateDynamicModel( const struct renderEntity_s* ent, const viewDef_t* view, idRenderModel* cachedModel ) override;
 	int					NumJoints() const override;

@@ -639,6 +639,23 @@ void idCommonLocal::Error( const char* fmt, ... )
 	}
 	//puncho end
 
+	// In headless --render-bridge mode, soundSystem/session/menus are intentionally uninitialized.
+	// Never touch clipboard, never call Stop(), and never escalate into ERP_FATAL; instead
+	// cancel any in-flight static load and throw idException for BridgeServer::Run to catch.
+	if( isRenderBridge )
+	{
+		va_start( argptr, fmt );
+		idStr::vsnPrintf( errorMessage, sizeof( errorMessage ), fmt, argptr );
+		va_end( argptr );
+		errorMessage[sizeof( errorMessage ) - 1] = '\0';
+
+		vertexCache.CancelStaticLoad();
+		fprintf( stderr, "[SinkRenderBridge] Error: %s\n", errorMessage );
+		fflush( stderr );
+		com_errorEntered = ERP_NONE;
+		throw idException( errorMessage );
+	}
+
 	errorParm_t code = ERP_DROP;
 
 	// always turn this off after an error

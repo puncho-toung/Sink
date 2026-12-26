@@ -245,6 +245,52 @@ void idRenderProgManager::LoadShader( shader_t& shader )
 
 /*
 ================================================================================================
+ReadBridgeShaderFile
+In headless --render-bridge mode, shaders are binary-coupled to the engine executable rather
+than the target game folder's potentially older base/renderprogs2.
+================================================================================================
+*/
+static int ReadBridgeShaderFile( const char* fullPath, void** outData )
+{
+	if( fullPath == NULL || fullPath[0] == '\0' || outData == NULL )
+	{
+		return -1;
+	}
+	FILE* fp = fopen( fullPath, "rb" );
+	if( fp == NULL )
+	{
+		return -1;
+	}
+	if( fseek( fp, 0, SEEK_END ) != 0 )
+	{
+		fclose( fp );
+		return -1;
+	}
+	long len = ftell( fp );
+	if( len <= 0 || fseek( fp, 0, SEEK_SET ) != 0 )
+	{
+		fclose( fp );
+		return -1;
+	}
+	void* buf = Mem_Alloc( ( size_t )len, TAG_TEMP );
+	if( buf == NULL )
+	{
+		fclose( fp );
+		return -1;
+	}
+	if( fread( buf, 1, ( size_t )len, fp ) != ( size_t )len )
+	{
+		Mem_Free( buf );
+		fclose( fp );
+		return -1;
+	}
+	fclose( fp );
+	*outData = buf;
+	return ( int )len;
+}
+
+/*
+================================================================================================
 idRenderProgManager::GetBytecode
 ================================================================================================
 */
@@ -270,7 +316,45 @@ ShaderBlob idRenderProgManager::GetBytecode( const char* fileName, int cacheSlot
 
 	ShaderBlob blob;
 
-	blob.size = fileSystem->ReadFile( fileName, &blob.data );
+	if( common != NULL && common->IsRenderBridge() )
+	{
+		// 1. Prefer shaders deployed alongside the running engine executable (<exeDir>/base/<fileName>)
+		const char* exePath = Sys_EXEPath();
+		if( exePath != NULL && exePath[0] != '\0' )
+		{
+			idStr exeDir( exePath );
+			exeDir.StripFilename();
+			if( !exeDir.IsEmpty() )
+			{
+				idStr candidate = exeDir;
+				candidate.AppendPath( "base" );
+				candidate.AppendPath( fileName );
+				int sz = ReadBridgeShaderFile( candidate.c_str(), &blob.data );
+				if( sz > 0 && blob.data != NULL )
+				{
+					blob.size = ( size_t )sz;
+				}
+			}
+		}
+#if !defined(ID_RETAIL) && defined(SINK_SOURCE_BASE_DIR)
+		// 2. Dev build fallback: shaders from the engine source tree's base/ folder
+		if( !blob.data )
+		{
+			idStr srcCandidate( SINK_SOURCE_BASE_DIR );
+			srcCandidate.AppendPath( fileName );
+			int sz = ReadBridgeShaderFile( srcCandidate.c_str(), &blob.data );
+			if( sz > 0 && blob.data != NULL )
+			{
+				blob.size = ( size_t )sz;
+			}
+		}
+#endif
+	}
+
+	if( !blob.data )
+	{
+		blob.size = fileSystem->ReadFile( fileName, &blob.data );
+	}
 
 	if( !blob.data )
 	{

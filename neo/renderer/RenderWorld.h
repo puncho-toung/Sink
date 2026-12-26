@@ -809,6 +809,11 @@ public:
 	virtual void			SerializeWorldSplatsRLE( idList<byte>& outBytes ) const { outBytes.Clear(); }
 	virtual bool			DeserializeWorldSplatsRLE( const byte* data, int len ) { return false; }
 	// ---- END WP-RR11 ----
+
+	// Sink Render Bridge: synthetic single-area world for uncompiled external editor scenes
+	virtual bool			InitForExternalBridge( const char* sceneName, const idBounds& initialBounds ) { return false; }
+	virtual void			SetExternalBridgeWorldBounds( const idBounds& bounds ) {}
+	virtual void			SetExternalBridgeMapName( const char* sceneName ) {}
 };
 
 #endif /* !__RENDERWORLD_H__ */

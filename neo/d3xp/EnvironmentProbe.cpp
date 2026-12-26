@@ -76,29 +76,11 @@ this is the canonical renderLight parm parsing,
 which should be used by dmap and the editor
 ================
 */
+#include "../renderer/SpawnArgParsers.h"
+
 void idGameEdit::ParseSpawnArgsToRenderEnvprobe( const idDict* args, renderEnvironmentProbe_t* renderEnvprobe )
 {
-	idVec3	color;
-
-	memset( renderEnvprobe, 0, sizeof( *renderEnvprobe ) );
-
-	args->GetVector( "origin", "", renderEnvprobe->origin );
-
-	// check for other attributes
-	args->GetVector( "_color", "1 1 1", color );
-	renderEnvprobe->shaderParms[ SHADERPARM_RED ]	= color[0];
-	renderEnvprobe->shaderParms[ SHADERPARM_GREEN ]	= color[1];
-	renderEnvprobe->shaderParms[ SHADERPARM_BLUE ]	= color[2];
-	args->GetFloat( "shaderParm3", "1", renderEnvprobe->shaderParms[ SHADERPARM_TIMESCALE ] );
-	if( !args->GetFloat( "shaderParm4", "0", renderEnvprobe->shaderParms[ SHADERPARM_TIMEOFFSET ] ) )
-	{
-		// offset the start time of the shader to sync it to the game time
-		renderEnvprobe->shaderParms[ SHADERPARM_TIMEOFFSET ] = -MS2SEC( gameLocal.time );
-	}
-
-	args->GetFloat( "shaderParm5", "0", renderEnvprobe->shaderParms[5] );
-	args->GetFloat( "shaderParm6", "0", renderEnvprobe->shaderParms[6] );
-	args->GetFloat( "shaderParm7", "0", renderEnvprobe->shaderParms[ SHADERPARM_MODE ] );
+	R_ParseSpawnArgsToRenderEnvprobe( args, renderEnvprobe, gameLocal.time );
 }
 
 /*

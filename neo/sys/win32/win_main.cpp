@@ -260,6 +260,13 @@ void Sys_FlushCacheMemory( void* base, int bytes )
 {
 }
 
+static bool s_winRenderBridgeMode = false;
+
+static bool Win_CommandLineHasRenderBridge( const char* cmdline )
+{
+	return cmdline != NULL && strstr( cmdline, "--render-bridge" ) != NULL;
+}
+
 /*
 =============
 Sys_Error
@@ -276,6 +283,15 @@ void Sys_Error( const char* error, ... )
 	va_start( argptr, error );
 	vsprintf( text, error, argptr );
 	va_end( argptr );
+
+	if( s_winRenderBridgeMode )
+	{
+		fprintf( stderr, "[SinkRenderBridge FATAL] %s\n", text );
+		fflush( stderr );
+		timeEndPeriod( 1 );
+		GLimp_Shutdown();
+		_exit( 1 );
+	}
 
 	Conbuf_AppendText( text );
 	Conbuf_AppendText( "\n" );
@@ -2289,9 +2305,13 @@ int WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 
 	win32.hInstance = hInstance;
 	idStr::Copynz( sys_cmdline, lpCmdLine, sizeof( sys_cmdline ) );
+	s_winRenderBridgeMode = Win_CommandLineHasRenderBridge( lpCmdLine );
 
 	// done before Com/Sys_Init since we need this for error output
-	Sys_CreateConsole();
+	if( !s_winRenderBridgeMode )
+	{
+		Sys_CreateConsole();
+	}
 
 	// no abort/retry/fail errors
 	SetErrorMode( SEM_FAILCRITICALERRORS );
@@ -2321,6 +2341,13 @@ int WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 #if TEST_FPU_EXCEPTIONS != 0
 	common->Printf( Sys_FPU_GetState() );
 #endif
+
+	if( common->IsRenderBridge() )
+	{
+		common->Shutdown();
+		timeEndPeriod( 1 );
+		return 0;
+	}
 
 	if( win32.win_notaskkeys.GetInteger() )
 	{

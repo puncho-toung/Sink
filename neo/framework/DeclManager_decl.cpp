@@ -840,6 +840,7 @@ idDeclLocal::idDeclLocal
 */
 idDeclLocal::idDeclLocal()
 {
+	self = NULL;
 	name = "unnamed";
 	textSource = NULL;
 	textLength = 0;

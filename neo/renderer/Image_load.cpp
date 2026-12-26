@@ -260,6 +260,7 @@ int BitsForFormat( textureFormat_t format )
 		case FMT_NONE:
 			return 0;
 		case FMT_RGBA8:
+		case FMT_SRGBA8:
 			return 32;
 		case FMT_XRGB8:
 			return 32;
@@ -2524,6 +2525,100 @@ void idImage::Reload( bool force, nvrhi::ICommandList* commandList )
 	PurgeImage();
 
 	DeferredLoadImage();
+}
+
+/*
+===============
+idImage::UploadLiveOverrideRGBA8
+Sink Render Bridge: format-aware uncompressed live override across sRGB diffuse,
+wy-swizzled normals (CFM_NORMAL_DXT5), green-alpha coverage (CFM_GREEN_ALPHA),
+and linear PBR/emissive maps without writing .bimage caches to disk.
+===============
+*/
+void idImage::UploadLiveOverrideRGBA8( const byte* rgba8, int width, int height, nvrhi::ICommandList* commandList )
+{
+#if !defined( DMAP ) && defined( USE_NVRHI )
+	if( rgba8 == NULL || width <= 0 || height <= 0 || commandList == NULL )
+	{
+		return;
+	}
+
+	const size_t numPixels = ( size_t )width * ( size_t )height;
+	idTempArray<byte> converted( numPixels * 4u );
+	const byte* uploadSrc = rgba8;
+
+	textureFormat_t targetFormat = FMT_RGBA8;
+	textureColor_t targetColorFormat = CFM_DEFAULT;
+
+	if( usage == TD_DIFFUSE || usage == TD_DIFFUSE_SLOT || usage == TD_FONT || usage == TD_DEFAULT )
+	{
+		targetFormat = FMT_SRGBA8;
+		targetColorFormat = CFM_DEFAULT;
+	}
+	else if( usage == TD_BUMP )
+	{
+		// Sink normal shaders sample bump.wy (Alpha = X, Green = Y; CFM_NORMAL_DXT5)
+		targetFormat = FMT_RGBA8;
+		targetColorFormat = CFM_NORMAL_DXT5;
+		for( size_t i = 0; i < numPixels; ++i )
+		{
+			const byte* src = rgba8 + i * 4u;
+			byte* dst = converted.Ptr() + i * 4u;
+			dst[0] = 0;
+			dst[1] = src[1];
+			dst[2] = 123;
+			dst[3] = src[0];
+		}
+		uploadSrc = converted.Ptr();
+	}
+	else if( usage == TD_COVERAGE )
+	{
+		// CFM_GREEN_ALPHA swizzles alpha into green
+		targetFormat = FMT_RGBA8;
+		targetColorFormat = CFM_GREEN_ALPHA;
+		for( size_t i = 0; i < numPixels; ++i )
+		{
+			const byte* src = rgba8 + i * 4u;
+			byte* dst = converted.Ptr() + i * 4u;
+			dst[0] = 255;
+			dst[1] = src[3];
+			dst[2] = 255;
+			dst[3] = 255;
+		}
+		uploadSrc = converted.Ptr();
+	}
+
+	PurgeImage();
+	opts.textureType = DTT_2D;
+	opts.format = targetFormat;
+	opts.colorFormat = targetColorFormat;
+	opts.width = width;
+	opts.height = height;
+	opts.numLevels = 1;
+	opts.samples = 1;
+	opts.isDynamic = false;
+	opts.isRenderTarget = false;
+	opts.isUAV = false;
+	opts.gammaMips = false;
+	opts.mipFilter = false;
+	defaulted = false;
+
+	AllocImage();
+	if( texture != nullptr )
+	{
+		commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );
+		commandList->writeTexture( texture, 0, 0, uploadSrc, GetRowPitch( opts.format, opts.width ) );
+		commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
+		commandList->commitBarriers();
+		backEnd.ResetGraphicsStateCache();
+		isLoaded.store( true, std::memory_order_release );
+	}
+#else
+	( void )rgba8;
+	( void )width;
+	( void )height;
+	( void )commandList;
+#endif
 }
 
 

@@ -827,7 +827,7 @@ void SsrRtFillInter(
 	idst.images[3] = isrc.isSsr ? SSR_RT_INTER_SSR : 0u;
 	idst.images[3] |= isrc.interFlags;	// WP-BC7-SLOTS: SSR_RT_INTER_SCALAR_METALLIC + 8-bit metal in bits 8..15
 	// liveDiffImage is the table's entry ( RegisterImage loaded it or took the fallback ), so GetOpts().format / colorFormat is valid
-	if( liveDiffImage != NULL && ( liveDiffImage->GetOpts().format == FMT_BC7_SRGB || liveDiffImage->GetOpts().colorFormat != CFM_YCOCG_DXT5 ) )
+	if( liveDiffImage != NULL && ( R_IsHardwareSrgbFormat( liveDiffImage->GetOpts().format ) || liveDiffImage->GetOpts().colorFormat != CFM_YCOCG_DXT5 ) )
 	{
 		idst.images[3] |= SSR_RT_INTER_DIFFUSE_BC7;
 	}
@@ -871,7 +871,7 @@ void SsrRtFillDualLayer(
 		dlFlags |= 1u;
 	}
 	// diffBImg is the table's entry ( RegisterImage loaded it or took the fallback ): BC7_SRGB vs YCoCg-DXT5 vs plain RGBA sRGB
-	if( diffBImg != NULL && diffBImg->GetOpts().format == FMT_BC7_SRGB )
+	if( diffBImg != NULL && R_IsHardwareSrgbFormat( diffBImg->GetOpts().format ) )
 	{
 		dlFlags |= 64u;
 	}

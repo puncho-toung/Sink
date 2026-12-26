@@ -123,7 +123,13 @@ enum textureFormat_t
 	FMT_DEPTH_STENCIL,  // 32 bpp, RT only
 	FMT_RGBA16S,		// 64 bpp, RT only
 	FMT_BC7_SRGB,		// 8 bpp
+	FMT_SRGBA8,			// 32 bpp hardware-sRGB RGBA8 (Sink Render Bridge live diffuse overrides)
 };
+
+ID_INLINE bool R_IsHardwareSrgbFormat( textureFormat_t format )
+{
+	return format == FMT_BC7_SRGB || format == FMT_SRGBA8;
+}
 
 int BitsForFormat( textureFormat_t format );
 int GetRowPitch( const textureFormat_t& format, int width );
@@ -341,6 +347,7 @@ public:
 	void		CopyDepthbuffer( int x, int y, int width, int height );
 
 	void		UploadScratch( const byte* pic, int width, int height, nvrhi::ICommandList* commandList );
+	void		UploadLiveOverrideRGBA8( const byte* rgba8, int width, int height, nvrhi::ICommandList* commandList );
 
 	// estimates size of the GL image based on dimensions and storage type
 	int			StorageSize() const;

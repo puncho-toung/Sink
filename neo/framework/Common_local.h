@@ -281,6 +281,11 @@ public:
 
 	virtual bool				JapaneseCensorship() const;
 
+	virtual bool				IsRenderBridge() const override
+	{
+		return isRenderBridge;
+	}
+
 	virtual void				QueueShowShell()
 	{
 		showShellRequested = true;
@@ -642,6 +647,8 @@ private:
 	errorParm_t					com_errorEntered;
 	bool						com_shuttingDown;
 	bool						com_isJapaneseSKU;
+	bool						isRenderBridge = false;
+	idStr						renderBridgePipe;
 
 	idFile* 					logFile;
 

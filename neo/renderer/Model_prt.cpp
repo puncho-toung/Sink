@@ -88,7 +88,7 @@ idRenderModel* idRenderModelPrt::InstantiateDynamicModel( const struct renderEnt
 		return NULL;
 	}
 
-	if( r_skipParticles.GetBool() )
+	if( r_skipParticles.GetBool() || particleSystem == NULL )
 	{
 		delete cachedModel;
 		return NULL;
@@ -291,6 +291,12 @@ idRenderModelPrt::Bounds
 */
 idBounds idRenderModelPrt::Bounds( const struct renderEntity_s* ent ) const
 {
+	if( particleSystem == NULL )
+	{
+		idBounds b;
+		b.Zero();
+		return b;
+	}
 	return particleSystem->bounds;
 }
 
@@ -301,7 +307,7 @@ idRenderModelPrt::DepthHack
 */
 float idRenderModelPrt::DepthHack() const
 {
-	return particleSystem->depthHack;
+	return ( particleSystem != NULL ) ? particleSystem->depthHack : 0.0f;
 }
 
 /*

@@ -2513,6 +2513,18 @@ int idRenderWorldLocal::BoundsInAreas( const idBounds& bounds, int* areas, int m
 
 	assert( areas );
 	assert( bounds[0][0] <= bounds[1][0] && bounds[0][1] <= bounds[1][1] && bounds[0][2] <= bounds[1][2] );
+
+	// Sink Render Bridge fast-path: synthetic single-area world bypasses < 1e4f BSP assert
+	if( numPortalAreas == 1 && numAreaNodes == 0 && areaNodes != NULL )
+	{
+		if( maxAreas > 0 )
+		{
+			areas[0] = 0;
+			return 1;
+		}
+		return 0;
+	}
+
 	assert( bounds[1][0] - bounds[0][0] < 1e4f && bounds[1][1] - bounds[0][1] < 1e4f && bounds[1][2] - bounds[0][2] < 1e4f );
 
 	if( !areaNodes )

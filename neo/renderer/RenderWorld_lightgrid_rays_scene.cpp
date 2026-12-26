@@ -593,7 +593,7 @@ static void R_RayBakeInteractions( const idMaterial* shader, const float* regs, 
 			out.images[3] |= RB_INTER_DIFFUSE_BLACK;		// part D: the ambient pass skips it ( its specular is 0 in a grid capture )
 		}
 		const idImageOpts& diffOpts = rb.images[out.images[1]]->GetOpts();
-		if( diffOpts.format == FMT_BC7_SRGB || diffOpts.colorFormat != CFM_YCOCG_DXT5 )
+		if( R_IsHardwareSrgbFormat( diffOpts.format ) || diffOpts.colorFormat != CFM_YCOCG_DXT5 )
 		{
 			out.images[3] |= RB_INTER_DIFFUSE_BC7;		// linear / non-YCoCg diffuse: skip YCoCg decode
 		}

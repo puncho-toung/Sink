@@ -192,6 +192,10 @@ public:
 
 	bool CanResizeSwapChain() const override
 	{
+		if( m_DeviceParams.headless )
+		{
+			return m_VulkanDevice != nullptr;
+		}
 		if( !m_VulkanPhysicalDevice || !m_WindowSurface )
 		{
 			return false;
@@ -203,7 +207,7 @@ public:
 
 	bool HasAcquiredSwapChainImage() const override
 	{
-		return m_AcquiredThisFrame;
+		return !m_DeviceParams.headless && m_AcquiredThisFrame;
 	}
 
 protected:
@@ -212,6 +216,10 @@ protected:
 
 	void ResizeSwapChain() override
 	{
+		if( m_DeviceParams.headless )
+		{
+			return;
+		}
 		if( !CanResizeSwapChain() )
 		{
 			m_SwapChainSuboptimalOrOutOfDate = true;
@@ -242,6 +250,10 @@ protected:
 	}
 	uint32_t GetCurrentBackBufferIndex() override
 	{
+		if( m_DeviceParams.headless || m_SwapChainImages.empty() )
+		{
+			return 0;
+		}
 		return m_SwapChainIndex;
 	}
 	uint32_t GetBackBufferCount() override
@@ -847,17 +859,20 @@ static std::vector<T> setToVector( const std::unordered_set<T>& set )
 
 bool DeviceManager_VK::createInstance()
 {
-#if defined( VULKAN_USE_PLATFORM_SDL )
-	// SRS - Populate enabledExtensions with required SDL instance extensions
-	auto sdl_instanceExtensions = get_required_extensions();
-	for( auto instanceExtension : sdl_instanceExtensions )
+	if( !m_DeviceParams.headless )
 	{
-		enabledExtensions.instance.insert( instanceExtension );
-	}
+#if defined( VULKAN_USE_PLATFORM_SDL )
+		// SRS - Populate enabledExtensions with required SDL instance extensions
+		auto sdl_instanceExtensions = get_required_extensions();
+		for( auto instanceExtension : sdl_instanceExtensions )
+		{
+			enabledExtensions.instance.insert( instanceExtension );
+		}
 #elif defined( VK_USE_PLATFORM_WIN32_KHR )
-	enabledExtensions.instance.insert( VK_KHR_SURFACE_EXTENSION_NAME );
-	enabledExtensions.instance.insert( VK_KHR_WIN32_SURFACE_EXTENSION_NAME );
+		enabledExtensions.instance.insert( VK_KHR_SURFACE_EXTENSION_NAME );
+		enabledExtensions.instance.insert( VK_KHR_WIN32_SURFACE_EXTENSION_NAME );
 #endif
+	}
 
 	// add instance extensions requested by the user
 	for( const std::string& name : m_DeviceParams.requiredVulkanInstanceExtensions )
@@ -1116,67 +1131,63 @@ bool DeviceManager_VK::pickPhysicalDevice()
 			deviceIsGood = false;
 		}
 
-		// check that this device supports our intended swap chain creation parameters
-		auto surfaceCaps = dev.getSurfaceCapabilitiesKHR( m_WindowSurface );
-		auto surfaceFmts = dev.getSurfaceFormatsKHR( m_WindowSurface );
-		auto surfacePModes = dev.getSurfacePresentModesKHR( m_WindowSurface );
-
-		// SRS/Ricardo Garcia rg3 - clamp swapChainBufferCount to the min/max capabilities of the surface
-		m_DeviceParams.swapChainBufferCount = Max( surfaceCaps.minImageCount, m_DeviceParams.swapChainBufferCount );
-		m_DeviceParams.swapChainBufferCount = surfaceCaps.maxImageCount > 0 ? Min( m_DeviceParams.swapChainBufferCount, surfaceCaps.maxImageCount ) : m_DeviceParams.swapChainBufferCount;
-
-		/* SRS - Don't check extent here since window manager surfaceCaps may restrict extent to something smaller than requested
-			   - Instead, check and clamp extent to window manager surfaceCaps during swap chain creation inside createSwapChain()
-		if( surfaceCaps.minImageExtent.width > requestedExtent.width ||
-				surfaceCaps.minImageExtent.height > requestedExtent.height ||
-				surfaceCaps.maxImageExtent.width < requestedExtent.width ||
-				surfaceCaps.maxImageExtent.height < requestedExtent.height )
+		if( !m_DeviceParams.headless )
 		{
-			errorStream << std::endl << "  - cannot support the requested swap chain size:";
-			errorStream << " requested " << requestedExtent.width << "x" << requestedExtent.height << ", ";
-			errorStream << " available " << surfaceCaps.minImageExtent.width << "x" << surfaceCaps.minImageExtent.height;
-			errorStream << " - " << surfaceCaps.maxImageExtent.width << "x" << surfaceCaps.maxImageExtent.height;
-			deviceIsGood = false;
-		}
-		*/
+			// check that this device supports our intended swap chain creation parameters
+			auto surfaceCaps = dev.getSurfaceCapabilitiesKHR( m_WindowSurface );
+			auto surfaceFmts = dev.getSurfaceFormatsKHR( m_WindowSurface );
+			auto surfacePModes = dev.getSurfacePresentModesKHR( m_WindowSurface );
 
-		bool surfaceFormatPresent = false;
-		for( const vk::SurfaceFormatKHR& surfaceFmt : surfaceFmts )
-		{
-			if( surfaceFmt.format == requestedFormat )
+			// SRS/Ricardo Garcia rg3 - clamp swapChainBufferCount to the min/max capabilities of the surface
+			m_DeviceParams.swapChainBufferCount = Max( surfaceCaps.minImageCount, m_DeviceParams.swapChainBufferCount );
+			m_DeviceParams.swapChainBufferCount = surfaceCaps.maxImageCount > 0 ? Min( m_DeviceParams.swapChainBufferCount, surfaceCaps.maxImageCount ) : m_DeviceParams.swapChainBufferCount;
+
+			bool surfaceFormatPresent = false;
+			for( const vk::SurfaceFormatKHR& surfaceFmt : surfaceFmts )
 			{
-				surfaceFormatPresent = true;
-				break;
+				if( surfaceFmt.format == requestedFormat )
+				{
+					surfaceFormatPresent = true;
+					break;
+				}
+			}
+
+			if( !surfaceFormatPresent )
+			{
+				// can't create a swap chain using the format requested
+				errorStream << std::endl << "  - does not support the requested swap chain format";
+				deviceIsGood = false;
+			}
+
+			if( find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eFifo ) == surfacePModes.end() )
+			{
+				// this should never happen since eFifo is mandatory according to the Vulkan spec
+				errorStream << std::endl << "  - does not support the required surface present modes";
+				deviceIsGood = false;
+			}
+
+			if( !findQueueFamilies( dev, m_WindowSurface ) )
+			{
+				// device doesn't have all the queue families we need
+				errorStream << std::endl << "  - does not support the necessary queue types";
+				deviceIsGood = false;
+			}
+
+			// check that we can present from the graphics queue
+			uint32_t canPresent = dev.getSurfaceSupportKHR( m_GraphicsQueueFamily, m_WindowSurface );
+			if( !canPresent )
+			{
+				errorStream << std::endl << "  - cannot present";
+				deviceIsGood = false;
 			}
 		}
-
-		if( !surfaceFormatPresent )
+		else
 		{
-			// can't create a swap chain using the format requested
-			errorStream << std::endl << "  - does not support the requested swap chain format";
-			deviceIsGood = false;
-		}
-
-		if( find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eFifo ) == surfacePModes.end() )
-		{
-			// this should never happen since eFifo is mandatory according to the Vulkan spec
-			errorStream << std::endl << "  - does not support the required surface present modes";
-			deviceIsGood = false;
-		}
-
-		if( !findQueueFamilies( dev, m_WindowSurface ) )
-		{
-			// device doesn't have all the queue families we need
-			errorStream << std::endl << "  - does not support the necessary queue types";
-			deviceIsGood = false;
-		}
-
-		// check that we can present from the graphics queue
-		uint32_t canPresent = dev.getSurfaceSupportKHR( m_GraphicsQueueFamily, m_WindowSurface );
-		if( !canPresent )
-		{
-			errorStream << std::endl << "  - cannot present";
-			deviceIsGood = false;
+			if( !findQueueFamilies( dev, nullptr ) )
+			{
+				errorStream << std::endl << "  - does not support the necessary queue types";
+				deviceIsGood = false;
+			}
 		}
 
 		if( !deviceIsGood )
@@ -1262,7 +1273,7 @@ bool DeviceManager_VK::findQueueFamilies( vk::PhysicalDevice physicalDevice, vk:
 			}
 		}
 
-		if( m_PresentQueueFamily == -1 )
+		if( !m_DeviceParams.headless && surface && m_PresentQueueFamily == -1 )
 		{
 			vk::Bool32 presentSupported;
 			// SRS - Use portable implmentation for detecting presentation support vs. Windows-specific Vulkan call
@@ -1277,8 +1288,13 @@ bool DeviceManager_VK::findQueueFamilies( vk::PhysicalDevice physicalDevice, vk:
 		}
 	}
 
+	if( m_DeviceParams.headless || !surface )
+	{
+		m_PresentQueueFamily = m_GraphicsQueueFamily;
+	}
+
 	if( m_GraphicsQueueFamily == -1 ||
-			m_PresentQueueFamily == -1 ||
+			( !m_DeviceParams.headless && m_PresentQueueFamily == -1 ) ||
 			( m_ComputeQueueFamily == -1 && m_DeviceParams.enableComputeQueue ) ||
 			( m_TransferQueueFamily == -1 && m_DeviceParams.enableCopyQueue ) )
 	{
@@ -1570,7 +1586,14 @@ bool DeviceManager_VK::createDevice()
 	{
 		m_VulkanDevice.getQueue( m_TransferQueueFamily, 0, &m_TransferQueue );
 	}
-	m_VulkanDevice.getQueue( m_PresentQueueFamily, 0, &m_PresentQueue );
+	if( !m_DeviceParams.headless )
+	{
+		m_VulkanDevice.getQueue( m_PresentQueueFamily, 0, &m_PresentQueue );
+	}
+	else
+	{
+		m_PresentQueue = m_GraphicsQueue;
+	}
 
 	VULKAN_HPP_DEFAULT_DISPATCHER.init( m_VulkanDevice );
 
@@ -1639,11 +1662,14 @@ bool DeviceManager_VK::createDevice()
 						( int )r32uiAtomic );
 	}
 
-	// SRS/rg3 - Determine which Vulkan surface present modes are supported by device and surface
-	auto surfacePModes = m_VulkanPhysicalDevice.getSurfacePresentModesKHR( m_WindowSurface );
-	enablePModeMailbox = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eMailbox ) != surfacePModes.end();
-	enablePModeImmediate = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eImmediate ) != surfacePModes.end();
-	enablePModeFifoRelaxed = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eFifoRelaxed ) != surfacePModes.end();
+	if( !m_DeviceParams.headless && m_WindowSurface )
+	{
+		// SRS/rg3 - Determine which Vulkan surface present modes are supported by device and surface
+		auto surfacePModes = m_VulkanPhysicalDevice.getSurfacePresentModesKHR( m_WindowSurface );
+		enablePModeMailbox = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eMailbox ) != surfacePModes.end();
+		enablePModeImmediate = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eImmediate ) != surfacePModes.end();
+		enablePModeFifoRelaxed = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eFifoRelaxed ) != surfacePModes.end();
+	}
 
 	// stash the device renderer string and api version
 	auto prop = m_VulkanPhysicalDevice.getProperties();
@@ -1923,6 +1949,11 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 		m_DeviceParams.swapChainFormat = nvrhi::Format::BGRA8_UNORM;
 	}
 
+	if( m_DeviceParams.headless )
+	{
+		enabledExtensions.device.erase( VK_KHR_SWAPCHAIN_EXTENSION_NAME );
+	}
+
 	// add device extensions requested by the user
 	for( const std::string& name : m_DeviceParams.requiredVulkanDeviceExtensions )
 	{
@@ -1933,9 +1964,12 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 		optionalExtensions.device.insert( name );
 	}
 
-	CHECK( createWindowSurface() );
+	if( !m_DeviceParams.headless )
+	{
+		CHECK( createWindowSurface() );
+	}
 	CHECK( pickPhysicalDevice() );
-	CHECK( findQueueFamilies( m_VulkanPhysicalDevice, m_WindowSurface ) );
+	CHECK( findQueueFamilies( m_VulkanPhysicalDevice, m_DeviceParams.headless ? nullptr : m_WindowSurface ) );
 
 #if defined(__APPLE__) && defined( USE_MoltenVK )
 	// SRS - Get function pointer for retrieving MoltenVK advanced performance statistics in DeviceManager_VK::BeginFrame()
@@ -2139,7 +2173,15 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 		m_DeviceParams.deviceLocalMemoryMB = bestDevHeap >> 20;
 	}
 
-	CHECK( createSwapChain() );
+	if( !m_DeviceParams.headless )
+	{
+		CHECK( createSwapChain() );
+	}
+	else
+	{
+		m_SwapChainIndex = 0;
+		m_AcquiredThisFrame = false;
+	}
 
 	m_FrameWaitQuery = m_NvrhiDevice->createEventQuery();
 	m_NvrhiDevice->setEventQuery( m_FrameWaitQuery, nvrhi::CommandQueue::Graphics );
@@ -2232,6 +2274,12 @@ void DeviceManager_VK::BeginFrame()
 	commonLocal.SetRendererGpuMemoryMB( gpuMemoryAllocated / 1024 / 1024 );
 
 	m_AcquiredThisFrame = false;
+
+	if( m_DeviceParams.headless )
+	{
+		m_SwapChainIndex = 0;
+		return;
+	}
 
 	if( !m_SwapChain || m_SwapChainImages.empty() || m_AcquireSemaphores.empty() )
 	{
@@ -2373,11 +2421,11 @@ void DeviceManager_VK::Present()
 	m_NvrhiDevice->resetEventQuery( m_FrameWaitQuery );
 	m_NvrhiDevice->setEventQuery( m_FrameWaitQuery, nvrhi::CommandQueue::Graphics );
 
-	if constexpr( NUM_FRAME_DATA < 3 )
+	if( NUM_FRAME_DATA < 3 || m_DeviceParams.headless )
 	{
 		OPTICK_CATEGORY( "Vulkan_Sync2", Optick::Category::Wait );
 
-		// SRS - For double buffering, sync on current frame's command queue completion
+		// SRS - For double buffering or synchronous headless bridge rendering, sync on current frame's command queue completion
 		m_NvrhiDevice->waitEventQuery( m_FrameWaitQuery );
 	}
 

@@ -1325,6 +1325,19 @@ void idRenderModelMD5::CreateBuffers( nvrhi::ICommandList* commandList )
 	}
 }
 
+void idRenderModelMD5::FreeVertexCache()
+{
+	idRenderModelStatic::FreeVertexCache();
+	for( int i = 0; i < meshes.Num(); i++ )
+	{
+		if( meshes[i].deformInfo != NULL )
+		{
+			meshes[i].deformInfo->staticAmbientCache = 0;
+			meshes[i].deformInfo->staticIndexCache = 0;
+		}
+	}
+}
+
 /*
 ==============
 idRenderModelMD5::Print

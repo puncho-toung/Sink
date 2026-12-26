@@ -1068,10 +1068,37 @@ public:
 	{
 		return commonPasses;
 	}
+	struct BridgeFrameCaptureState
+	{
+		bool						active = false;
+		bool						wantDepth = false;
+		bool						capturedThisFrame = false;
+		uint32_t					width = 0;
+		uint32_t					height = 0;
+		float						effectiveZNear = 1.0f;
+		float						jitterPx[2] = { 0.0f, 0.0f };
+		uint32_t					numLights = 0;
+		uint32_t					numDraws = 0;
+		nvrhi::IStagingTexture*		colorStaging = nullptr;
+		nvrhi::IStagingTexture*		depthStaging = nullptr;
+	};
+
+	void				SetBridgeFrameCapture( BridgeFrameCaptureState* state )
+	{
+		bridgeCapture = state;
+	}
+	nvrhi::ICommandList* GetCommandList() const
+	{
+		return commandList;
+	}
+
 	void				SetFastPathSpecMod( const idVec4& specMod )
 	{
 		fastPathSpecMod = specMod;
 	}
+
+private:
+	BridgeFrameCaptureState*		bridgeCapture = nullptr;
 };
 
 ID_INLINE bool R_IsWorldBrushSpace( const viewDef_t* vd, const viewEntity_t* space )

@@ -925,6 +925,10 @@ The renderer calls this when the user adjusts r_gamma or r_brightness
 */
 void GLimp_SetGamma( unsigned short red[256], unsigned short green[256], unsigned short blue[256] )
 {
+	if( deviceManager != nullptr && deviceManager->IsHeadless() )
+	{
+		return;
+	}
 	unsigned short table[3][256];
 	int i;
 
@@ -1558,6 +1562,26 @@ static bool GetCenteredWindowDimensions( int& x, int& y, int& w, int& h )
 
 bool DeviceManager::CreateWindowDeviceAndSwapChain( const glimpParms_t& parms, const char* windowTitle )
 {
+	if( common != nullptr && common->IsRenderBridge() )
+	{
+		m_DeviceParams.headless = true;
+		windowInstance = win32.hInstance;
+		windowHandle = nullptr;
+		win32.hWnd = NULL;
+		win32.hDC = NULL;
+		m_windowVisible = true;
+		m_DeviceParams.backBufferWidth = ( uint32_t )Max( 16, parms.width );
+		m_DeviceParams.backBufferHeight = ( uint32_t )Max( 16, parms.height );
+		m_DeviceParams.backBufferSampleCount = parms.multiSamples;
+		m_RequestedVSync = 0;
+		m_DeviceParams.vsyncEnabled = 0;
+		m_DeviceParams.enableRayTracingExtensions = r_rayTracing.GetBool() || r_bakeRayTracing.GetBool();
+		m_DeviceParams.refreshRate = 60u;
+		m_DeviceParams.refreshRateNumerator = 60u;
+		m_DeviceParams.refreshRateDenominator = 1u;
+		return CreateDeviceAndSwapChain();
+	}
+
 	int x, y, w, h;
 	if( !GLW_GetWindowDimensions( parms, x, y, w, h ) )
 	{
@@ -1672,7 +1696,7 @@ void DeviceManager::UpdateWindowSize( const glimpParms_t& parms )
 
 	if( int( m_DeviceParams.backBufferWidth ) != parms.width ||
 			int( m_DeviceParams.backBufferHeight ) != parms.height ||
-			( ( m_DeviceParams.vsyncEnabled != m_RequestedVSync || NeedsSwapChainRecreate() ) && GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN ) )
+			( !m_DeviceParams.headless && ( m_DeviceParams.vsyncEnabled != m_RequestedVSync || NeedsSwapChainRecreate() ) && GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN ) )
 	{
 		if( parms.width <= 0 || parms.height <= 0 || !CanResizeSwapChain() )
 		{
@@ -1680,6 +1704,10 @@ void DeviceManager::UpdateWindowSize( const glimpParms_t& parms )
 		}
 
 		// window is not minimized, and the size has changed
+		if( m_DeviceParams.headless && GetDevice() != nullptr )
+		{
+			GetDevice()->waitForIdle();
+		}
 
 		BackBufferResizing();
 
@@ -1694,6 +1722,11 @@ void DeviceManager::UpdateWindowSize( const glimpParms_t& parms )
 		deviceManager->GetWindowDimensions( glConfig.nativeScreenWidth, glConfig.nativeScreenHeight );
 
 		BackBufferResized();
+
+		if( m_DeviceParams.headless && GetDevice() != nullptr )
+		{
+			GetDevice()->waitForIdle();
+		}
 	}
 	else
 	{
@@ -1858,6 +1891,25 @@ parameters and try again.
 */
 bool GLimp_Init( glimpParms_t parms )
 {
+	if( common != nullptr && common->IsRenderBridge() )
+	{
+		if( !deviceManager->CreateWindowDeviceAndSwapChain( parms, GAME_NAME ) )
+		{
+			GLimp_Shutdown();
+			return false;
+		}
+		glConfig.isFullscreen = 0;
+		deviceManager->GetWindowDimensions( glConfig.nativeScreenWidth, glConfig.nativeScreenHeight );
+		glConfig.displayFrequency = 60;
+		glConfig.displayRefreshNumerator = 60u;
+		glConfig.displayRefreshDenominator = 1u;
+		glConfig.displayIsVRR = false;
+		glConfig.multisamples = parms.multiSamples;
+		glConfig.pixelAspect = 1.0f;
+		glConfig.physicalScreenWidthInCentimeters = 100.0f;
+		return true;
+	}
+
 	HDC		hDC;
 
 	// check our desktop attributes
@@ -1975,6 +2027,19 @@ Sets up the screen based on passed parms..
 */
 bool GLimp_SetScreenParms( glimpParms_t parms )
 {
+	if( deviceManager != nullptr && deviceManager->IsHeadless() )
+	{
+		const int maxDim = Min( 8192, ( glConfig.maxTextureSize2D > 0 ) ? glConfig.maxTextureSize2D : 8192 );
+		glimpParms_t clamped = parms;
+		clamped.width = idMath::ClampInt( 16, maxDim, parms.width );
+		clamped.height = idMath::ClampInt( 16, maxDim, parms.height );
+		deviceManager->UpdateWindowSize( clamped );
+		glConfig.isFullscreen = 0;
+		glConfig.pixelAspect = 1.0f;
+		glConfig.multisamples = clamped.multiSamples;
+		return true;
+	}
+
 	// Optionally ChangeDisplaySettings to get a different fullscreen resolution.
 	if( !GLW_ChangeDislaySettingsIfNeeded( parms ) )
 	{
@@ -2078,11 +2143,17 @@ subsystem.
 */
 void GLimp_Shutdown()
 {
+	const bool wasHeadless = ( deviceManager != nullptr && deviceManager->IsHeadless() );
 	StopVrrProbeThread( true );
 
 	if( deviceManager )
 	{
 		deviceManager->Shutdown();
+	}
+
+	if( wasHeadless )
+	{
+		return;
 	}
 
 	// reset display settings

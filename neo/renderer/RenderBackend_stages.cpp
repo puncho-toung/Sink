@@ -570,7 +570,7 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage, const 
 		if( stageFlags != 0u && !ssActive )
 		{
 			const idImage* img0 = GetImageAt( 0 );
-			if( img0 != NULL && img0->GetOpts().format == FMT_BC7_SRGB )
+			if( img0 != NULL && R_IsHardwareSrgbFormat( img0->GetOpts().format ) )
 			{
 				stageFlags |= STAGE_FLAG_TEX_LINEAR;
 			}
@@ -865,7 +865,7 @@ bool R_ResolveSpriteSheetDraw( const drawSurf_t* surf, const idMaterial* shader,
 	{
 		texW = Max( 1, img->GetUploadWidth() );
 		texH = Max( 1, img->GetUploadHeight() );
-		isLinearTex = ( img->GetOpts().format == FMT_BC7_SRGB );
+		isLinearTex = R_IsHardwareSrgbFormat( img->GetOpts().format );
 	}
 	out.insetBaseU = 0.5f / ( float )texW;
 	out.insetBaseV = 0.5f / ( float )texH;

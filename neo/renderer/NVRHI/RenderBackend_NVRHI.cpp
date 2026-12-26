@@ -215,7 +215,10 @@ void idRenderBackend::Init()
 	R_SetNewMode( true );
 
 	// input and sound systems need to be tied to the new window
-	Sys_InitInput();
+	if( deviceManager == nullptr || !deviceManager->IsHeadless() )
+	{
+		Sys_InitInput();
+	}
 
 	// clear NVRHI context
 	context.currentImageParm = 0;
@@ -1255,7 +1258,7 @@ bool idRenderBackend::GL_StartFrame()
 
 	deviceManager->BeginFrame();
 
-	if( deviceManager != nullptr && !deviceManager->HasAcquiredSwapChainImage() && !tr.takingEnvprobe )
+	if( deviceManager != nullptr && !deviceManager->HasAcquiredSwapChainImage() && !tr.takingEnvprobe && !deviceManager->IsHeadless() )
 	{
 		if( nvrhi::IDevice* dev = deviceManager->GetDevice() )
 		{
@@ -1903,22 +1906,29 @@ idRenderBackend::GL_Clear
 */
 void idRenderBackend::GL_Clear( bool color, bool depth, bool stencil, byte stencilValue, float r, float g, float b, float a, bool clearHDR, bool clearVR, const int stereoEye )
 {
-	nvrhi::IFramebuffer* framebuffer = Framebuffer::GetActiveFramebuffer()->GetApiObject();
+	Framebuffer* activeFB = Framebuffer::GetActiveFramebuffer();
+	nvrhi::IFramebuffer* framebuffer = ( activeFB != NULL ) ? activeFB->GetApiObject() : NULL;
 
 	nvrhi::Color colorValue( r, g, b, a );
 
-	if( color )
+	if( color && framebuffer != NULL )
 	{
 		nvrhi::utils::ClearColorAttachment( commandList, framebuffer, 0, colorValue );
 	}
 
 	if( clearHDR )
 	{
-		nvrhi::utils::ClearColorAttachment( commandList, globalFramebuffers.hdrFBO->GetApiObject(), 0, colorValue );
-		nvrhi::utils::ClearColorAttachment( commandList, globalFramebuffers.ldrFBO->GetApiObject(), 0, colorValue );
+		if( globalFramebuffers.hdrFBO != NULL && globalFramebuffers.hdrFBO->GetApiObject() != NULL )
+		{
+			nvrhi::utils::ClearColorAttachment( commandList, globalFramebuffers.hdrFBO->GetApiObject(), 0, colorValue );
+		}
+		if( globalFramebuffers.ldrFBO != NULL && globalFramebuffers.ldrFBO->GetApiObject() != NULL )
+		{
+			nvrhi::utils::ClearColorAttachment( commandList, globalFramebuffers.ldrFBO->GetApiObject(), 0, colorValue );
+		}
 	}
 
-	if( depth || stencil )
+	if( ( depth || stencil ) && framebuffer != NULL )
 	{
 		// make sure both depth and stencil are handled
 
@@ -1928,7 +1938,7 @@ void idRenderBackend::GL_Clear( bool color, bool depth, bool stencil, byte stenc
 #if ID_REVERSED_Z
 			// clear to the far plane of the attachment's own convention ( the shadow maps are
 			// cleared elsewhere, to 1.0 )
-			const float clearDepth = R_IsReversedDepth( Framebuffer::GetActiveFramebuffer() ) ? DEPTH_CONVENTION_CLEAR : 1.0f;
+			const float clearDepth = R_IsReversedDepth( activeFB ) ? DEPTH_CONVENTION_CLEAR : 1.0f;
 			assert( attDepth.texture->getDesc().format != nvrhi::Format::D24S8 );
 			assert( clearDepth == ( ( attDepth.texture->getDesc().format == nvrhi::Format::D32S8 ) ? 0.0f : 1.0f ) );
 			commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, depth, clearDepth, stencil, stencilValue );

@@ -1041,7 +1041,7 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 			sludgeImg = globalImages->blackImage;
 		}
 
-		const bool sludgeLinearBC7 = useSludgeMap && ( sludgeImg->GetOpts().format == FMT_BC7_SRGB );
+		const bool sludgeLinearBC7 = useSludgeMap && R_IsHardwareSrgbFormat( sludgeImg->GetOpts().format );
 		const bool sludgeYCoCg = useSludgeMap && !sludgeLinearBC7 && ( sludgeImg->GetOpts().colorFormat == CFM_YCOCG_DXT5 );
 
 		const bool hasFrost = ( refractFrostTex != NULL );

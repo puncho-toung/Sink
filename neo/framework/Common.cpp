@@ -53,6 +53,9 @@ extern DeviceManager* deviceManager;
 
 
 #include "../sys/sys_savegame.h"
+#if !defined( DMAP )
+	#include "../d3xp/anim/Anim.h"
+#endif
 
 
 
@@ -284,6 +287,15 @@ void idCommonLocal::ParseCommandLine( int argc, const char* const* argv )
 	// API says no program path
 	for( i = 0; i < argc; i++ )
 	{
+		if( idStr::Icmp( argv[ i ], "--render-bridge" ) == 0 )
+		{
+			isRenderBridge = true;
+			if( i + 1 < argc )
+			{
+				renderBridgePipe = argv[ ++i ];
+			}
+			continue;
+		}
 		if( idStr::Icmp( argv[ i ], "+connect_lobby" ) == 0 )
 		{
 			if( i + 1 >= argc )
@@ -453,6 +465,10 @@ Writes key bindings and archived cvars to config file if modified
 */
 void idCommonLocal::WriteConfiguration()
 {
+	if( isRenderBridge )
+	{
+		return;
+	}
 	// if we are quiting without fully initializing, make sure
 	// we don't write out anything
 	if( !com_fullyInitialized )
@@ -1264,7 +1280,7 @@ void idCommonLocal::Init( int argc, const char* const* argv, const char* cmdline
 
 		consoleUsed = com_allowConsole.GetBool();
 
-		if( Sys_AlreadyRunning() )
+		if( !isRenderBridge && Sys_AlreadyRunning() )
 		{
 			Sys_Quit();
 		}
@@ -1299,6 +1315,58 @@ void idCommonLocal::Init( int argc, const char* const* argv, const char* cmdline
 
 		// init the parallel job manager
 		parallelJobManager->Init();
+
+		if( isRenderBridge )
+		{
+			// Sink Render Bridge: skip D3BFGConfig.cfg / autoexec.cfg / sound / game DLL / session / menus
+			cvarSystem->SetCVarString( "r_graphicsAPI", "vulkan" );
+			cvarSystem->SetCVarInteger( "r_fullscreen", 0 );
+			cvarSystem->SetCVarInteger( "r_screenFraction", 100 );
+			cvarSystem->SetCVarFloat( "r_znear", 1.0f );
+			cvarSystem->SetCVarInteger( "r_shadowCacheStaticFrames", 3 );
+			cvarSystem->SetCVarInteger( "com_productionMode", 0 );
+			cvarSystem->SetCVarInteger( "r_useValidationLayers", 0 );
+			cvarSystem->SetCVarInteger( "r_antiAliasing", 4 );
+
+			StartupVariable( NULL );
+			// Re-enforce headless invariants after StartupVariable so extra_args cannot spawn a window or break 1:1 depth/color sizing
+			cvarSystem->SetCVarInteger( "r_fullscreen", 0 );
+			cvarSystem->SetCVarInteger( "r_screenFraction", 100 );
+			if( cvarSystem->GetCVarInteger( "r_antiAliasing" ) == 1 )
+			{
+				cvarSystem->SetCVarInteger( "r_antiAliasing", 4 );
+			}
+			InitSIMD();
+			cvarSystem->ClearModifiedFlags( CVAR_ARCHIVE );
+
+			renderSystem->InitBackend();
+			renderSystem->Init();
+			CaptureJobFpState();
+
+			whiteMaterial = declManager->FindMaterial( "_white" );
+			globalImages->LoadDeferredImages();
+
+			declManager->Init2();
+#if !defined( DMAP )
+			// Register game-layer decl types and folders needed by the headless bridge to resolve
+			// entityDefs, modelDefs, FX, particles, and articulated figures without game->Init().
+			declManager->RegisterDeclType( "model",  DECL_MODELDEF,    idDeclAllocator<idDeclModelDef> );
+			declManager->RegisterDeclType( "export", DECL_MODELEXPORT, idDeclAllocator<idDecl> );
+			declManager->RegisterDeclFolder( "def",       ".def", DECL_ENTITYDEF );
+			declManager->RegisterDeclFolder( "fx",        ".fx",  DECL_FX );
+			declManager->RegisterDeclFolder( "particles", ".prt", DECL_PARTICLE );
+			declManager->RegisterDeclFolder( "af",        ".af",  DECL_AF );
+			declManager->FinishDeclRegistration();
+#endif
+			uiManager->Init();
+			InitCommands();
+
+			com_fullyInitialized = true;
+
+			extern void SRB_RunBridgeServer( const char* pipeName );
+			SRB_RunBridgeServer( renderBridgePipe.c_str() );
+			return;
+		}
 
 		// exec the startup scripts
 		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "exec default.cfg\n" );
@@ -1557,6 +1625,50 @@ void idCommonLocal::Shutdown()
 	extern void ShutdownFramePacer();
 	ShutdownRenderWatchdog();
 	ShutdownFramePacer();
+
+	if( isRenderBridge )
+	{
+		ImGuiHook::Destroy();
+		if( renderWorld != NULL )
+		{
+			renderSystem->FreeRenderWorld( renderWorld );
+			renderWorld = NULL;
+		}
+		if( uiManager != NULL )
+		{
+			uiManager->Shutdown();
+		}
+		if( eventLoop != NULL )
+		{
+			eventLoop->Shutdown();
+		}
+		if( declManager != NULL )
+		{
+			declManager->Shutdown();
+		}
+		if( renderSystem != NULL )
+		{
+			renderSystem->Shutdown();
+		}
+		if( parallelJobManager != NULL )
+		{
+			parallelJobManager->Shutdown();
+		}
+		if( fileSystem != NULL )
+		{
+			fileSystem->Shutdown( false );
+		}
+		if( cvarSystem != NULL )
+		{
+			cvarSystem->Shutdown();
+		}
+		if( cmdSystem != NULL )
+		{
+			cmdSystem->Shutdown();
+		}
+		idLib::ShutDown();
+		return;
+	}
 
 	// Flush open System Options changes, D3BFGConfig.cfg, and any pending profile.bin save before terminating saves
 	if( com_fullyInitialized && idLib::IsMainThread() )

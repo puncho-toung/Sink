@@ -3001,6 +3001,74 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		}
 	}
 
+	if( bridgeCapture != nullptr && bridgeCapture->active && viewDef->isMainView && bridgeCapture->colorStaging != nullptr )
+	{
+		if( bridgeCapture->wantDepth && bridgeCapture->depthStaging != nullptr
+				&& globalImages->hierarchicalZbufferImage != NULL && globalImages->currentDepthImage != NULL
+				&& globalFramebuffers.csDepthFBO[0] != NULL )
+		{
+			if( !hiZValidThisView )
+			{
+				commonPasses.BlitTexture( commandList, globalFramebuffers.csDepthFBO[0]->GetApiObject(), globalImages->currentDepthImage->GetTextureHandle(), &bindingCache );
+				ResetGraphicsStateCache();
+			}
+			nvrhi::ITexture* depthTex = globalImages->hierarchicalZbufferImage->GetTextureHandle();
+			if( depthTex != nullptr )
+			{
+				const uint32_t copyW = Min( bridgeCapture->width, depthTex->getDesc().width );
+				const uint32_t copyH = Min( bridgeCapture->height, depthTex->getDesc().height );
+				if( copyW > 0 && copyH > 0 )
+				{
+					nvrhi::TextureSlice srcSlice;
+					srcSlice.mipLevel = 0;
+					srcSlice.width = copyW;
+					srcSlice.height = copyH;
+					nvrhi::TextureSlice dstSlice;
+					dstSlice.mipLevel = 0;
+					dstSlice.width = copyW;
+					dstSlice.height = copyH;
+					commandList->copyTexture( bridgeCapture->depthStaging, dstSlice, depthTex, srcSlice );
+				}
+			}
+		}
+		if( globalImages->ldrImage != NULL )
+		{
+			nvrhi::ITexture* ldrTex = globalImages->ldrImage->GetTextureHandle();
+			if( ldrTex != nullptr )
+			{
+				const uint32_t copyW = Min( bridgeCapture->width, ldrTex->getDesc().width );
+				const uint32_t copyH = Min( bridgeCapture->height, ldrTex->getDesc().height );
+				if( copyW > 0 && copyH > 0 )
+				{
+					nvrhi::TextureSlice srcSlice;
+					srcSlice.mipLevel = 0;
+					srcSlice.width = copyW;
+					srcSlice.height = copyH;
+					nvrhi::TextureSlice dstSlice;
+					dstSlice.mipLevel = 0;
+					dstSlice.width = copyW;
+					dstSlice.height = copyH;
+					commandList->copyTexture( bridgeCapture->colorStaging, dstSlice, ldrTex, srcSlice );
+				}
+			}
+		}
+		bridgeCapture->effectiveZNear = idMath::Fabs( viewDef->projectionMatrix[3 * 4 + 2] );
+		if( bridgeCapture->effectiveZNear <= 0.0f )
+		{
+			bridgeCapture->effectiveZNear = r_znear.GetFloat();
+		}
+		bridgeCapture->jitterPx[0] = 0.0f;
+		bridgeCapture->jitterPx[1] = 0.0f;
+		bridgeCapture->numDraws = ( uint32_t )viewDef->numDrawSurfs;
+		uint32_t lightCount = 0;
+		for( const viewLight_t* vl = viewDef->viewLights; vl != NULL; vl = vl->next )
+		{
+			lightCount++;
+		}
+		bridgeCapture->numLights = lightCount;
+		bridgeCapture->capturedThisFrame = true;
+	}
+
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
 	refractSceneTex = NULL;
@@ -3068,6 +3136,69 @@ void idRenderBackend::DrawView( const void* data, const int stereoEye )
 		else if( viewDef->isRefractMirror && globalFramebuffers.hdrFBO != NULL )
 		{
 			nvrhi::utils::ClearColorAttachment( commandList, globalFramebuffers.hdrFBO->GetApiObject(), 0, nvrhi::Color( 0.f ) );
+		}
+		else if( bridgeCapture != nullptr && bridgeCapture->active && ( viewDef->renderView.rdflags & RDF_MAINVIEW ) != 0 )
+		{
+			if( globalFramebuffers.ldrFBO != NULL )
+			{
+				nvrhi::utils::ClearColorAttachment( commandList, globalFramebuffers.ldrFBO->GetApiObject(), 0, nvrhi::Color( 0.0f, 0.0f, 0.0f, 1.0f ) );
+			}
+			if( bridgeCapture->wantDepth && globalImages->hierarchicalZbufferImage != NULL )
+			{
+				commandList->clearTextureFloat( globalImages->hierarchicalZbufferImage->GetTextureHandle(), nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ), nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
+			}
+			if( bridgeCapture->colorStaging != nullptr && globalImages->ldrImage != NULL )
+			{
+				nvrhi::ITexture* ldrTex = globalImages->ldrImage->GetTextureHandle();
+				if( ldrTex != nullptr )
+				{
+					const uint32_t copyW = Min( bridgeCapture->width, ldrTex->getDesc().width );
+					const uint32_t copyH = Min( bridgeCapture->height, ldrTex->getDesc().height );
+					if( copyW > 0 && copyH > 0 )
+					{
+						nvrhi::TextureSlice srcSlice;
+						srcSlice.mipLevel = 0;
+						srcSlice.width = copyW;
+						srcSlice.height = copyH;
+						nvrhi::TextureSlice dstSlice;
+						dstSlice.mipLevel = 0;
+						dstSlice.width = copyW;
+						dstSlice.height = copyH;
+						commandList->copyTexture( bridgeCapture->colorStaging, dstSlice, ldrTex, srcSlice );
+					}
+				}
+			}
+			if( bridgeCapture->wantDepth && bridgeCapture->depthStaging != nullptr && globalImages->hierarchicalZbufferImage != NULL )
+			{
+				nvrhi::ITexture* depthTex = globalImages->hierarchicalZbufferImage->GetTextureHandle();
+				if( depthTex != nullptr )
+				{
+					const uint32_t copyW = Min( bridgeCapture->width, depthTex->getDesc().width );
+					const uint32_t copyH = Min( bridgeCapture->height, depthTex->getDesc().height );
+					if( copyW > 0 && copyH > 0 )
+					{
+						nvrhi::TextureSlice srcSlice;
+						srcSlice.mipLevel = 0;
+						srcSlice.width = copyW;
+						srcSlice.height = copyH;
+						nvrhi::TextureSlice dstSlice;
+						dstSlice.mipLevel = 0;
+						dstSlice.width = copyW;
+						dstSlice.height = copyH;
+						commandList->copyTexture( bridgeCapture->depthStaging, dstSlice, depthTex, srcSlice );
+					}
+				}
+			}
+			bridgeCapture->effectiveZNear = idMath::Fabs( viewDef->projectionMatrix[3 * 4 + 2] );
+			if( bridgeCapture->effectiveZNear <= 0.0f )
+			{
+				bridgeCapture->effectiveZNear = r_znear.GetFloat();
+			}
+			bridgeCapture->jitterPx[0] = 0.0f;
+			bridgeCapture->jitterPx[1] = 0.0f;
+			bridgeCapture->numDraws = 0;
+			bridgeCapture->numLights = 0;
+			bridgeCapture->capturedThisFrame = true;
 		}
 
 		return;

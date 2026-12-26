@@ -654,8 +654,20 @@ void R_SetNewMode( const bool fullInit )
 			if( GLimp_SetScreenParms( parms ) )
 #endif
 			{
-				Framebuffer::ResizeFramebuffers();
-				ImGuiHook::NotifyDisplaySizeChanged( renderSystem->GetWidth(), renderSystem->GetHeight() );
+				// Always reset base render crop immediately so the first frame after resize
+				// cannot compute negative scissor/viewport offsets when height grows.
+				tr.currentRenderCrop = 0;
+				tr.renderCrops[0].x1 = 0;
+				tr.renderCrops[0].y1 = 0;
+				tr.renderCrops[0].x2 = Max( 0, renderSystem->GetWidth() - 1 );
+				tr.renderCrops[0].y2 = Max( 0, renderSystem->GetHeight() - 1 );
+
+				const bool isHeadless = ( deviceManager != nullptr && deviceManager->IsHeadless() );
+				if( !isHeadless )
+				{
+					Framebuffer::ResizeFramebuffers();
+					ImGuiHook::NotifyDisplaySizeChanged( renderSystem->GetWidth(), renderSystem->GetHeight() );
+				}
 				break;
 			}
 		}
@@ -672,6 +684,11 @@ void R_SetNewMode( const bool fullInit )
 		}
 
 safeMode:
+		// Never attempt display enumeration or fullscreen safe-mode fallback in headless / render-bridge mode
+		if( ( common != nullptr && common->IsRenderBridge() ) || ( deviceManager != nullptr && deviceManager->IsHeadless() ) )
+		{
+			break;
+		}
 		// if we failed, set everything back to "safe mode"
 		// and try again
 

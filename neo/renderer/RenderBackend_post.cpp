@@ -2631,7 +2631,7 @@ void idRenderBackend::CRTPostProcess()
 
 #if CRT_QUARTER_RES
 #if defined(USE_DOOMCLASSIC)
-	bool quarterRes = r_useCRTPostFX.GetInteger() == 3 && ( !game->Shell_IsActive() && !game->IsPDAOpen() || ( !console->Active() && ( common->GetCurrentGame() == DOOM_CLASSIC || common->GetCurrentGame() == DOOM2_CLASSIC ) ) );
+	bool quarterRes = r_useCRTPostFX.GetInteger() == 3 && ( ( game != NULL && !game->Shell_IsActive() && !game->IsPDAOpen() ) || ( !console->Active() && ( common->GetCurrentGame() == DOOM_CLASSIC || common->GetCurrentGame() == DOOM2_CLASSIC ) ) );
 #else
 	bool quarterRes = false; //r_useCRTPostFX.GetInteger() == 3 && ( !game->Shell_IsActive() && !game->IsPDAOpen() && !console->Active() );
 #endif

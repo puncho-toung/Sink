@@ -1068,6 +1068,10 @@ void idRenderWorldLocal::LoadSHProbesFile()
 	shProbeEntries.Clear();
 
 	idStr fileName = mapName;
+	if( idStr::Icmpn( fileName.c_str(), "_bridge/", 8 ) == 0 )
+	{
+		fileName = fileName.c_str() + 8;
+	}
 	fileName.StripFileExtension();
 	fileName.SetFileExtension("shprobes");
 
@@ -1126,6 +1130,10 @@ void R_DeriveEnvprobeData( RenderEnvprobeLocal* probe )
 {
 	idScopedLoadSpan probeSpan( SPAN_PROBE_DEFS );
 	idStr basename = probe->world->mapName;
+	if( idStr::Icmpn( basename.c_str(), "_bridge/", 8 ) == 0 )
+	{
+		basename = basename.c_str() + 8;
+	}
 	basename.StripFileExtension();
 
 	idStr fullname;
@@ -1151,11 +1159,13 @@ void R_DeriveEnvprobeData( RenderEnvprobeLocal* probe )
 
 	probe->world->LoadSHProbesFile();
 
+	int resolvedArea = areaNum;
+	bool foundShProbe = false;
 	for (int i = 0; i < probe->world->shProbeEntries.Num(); i++)
 	{
 		const shProbeEntry_t& e = probe->world->shProbeEntries[i];
 
-		if (e.areaNum == areaNum &&
+		if ((probe->world->isExternalBridge || e.areaNum == areaNum) &&
 			int(e.origin.x) == int(point.x) &&
 			int(e.origin.y) == int(point.y) &&
 			int(e.origin.z) == int(point.z))
@@ -1164,22 +1174,49 @@ void R_DeriveEnvprobeData( RenderEnvprobeLocal* probe )
 			{
 				probe->shIrradiance[j] = e.sh[j];
 			}
+			if (probe->world->isExternalBridge)
+			{
+				resolvedArea = e.areaNum;
+			}
+			foundShProbe = true;
 			break;
 		}
 	}
 
+	if (probe->world->isExternalBridge && !foundShProbe && !basename.IsEmpty())
+	{
+		idStr suffix;
+		suffix.Format("_envprobe_%i_%i_%i_amb", int(point.x), int(point.y), int(point.z));
+		suffix.ReplaceChar('-', '_');
+		idFileList* files = fileSystem->ListFiles(va("env/%s", basename.c_str()), "");
+		if (files != NULL)
+		{
+			for (int fi = 0; fi < files->GetNumFiles(); fi++)
+			{
+				idStr fname = files->GetFile(fi);
+				fname.StripFileExtension();
+				if (fname.Icmpn("area", 4) == 0 && fname.Find(suffix.c_str(), false) >= 4)
+				{
+					resolvedArea = atoi(fname.c_str() + 4);
+					break;
+				}
+			}
+			fileSystem->FreeFileList(files);
+		}
+	}
+
 	// load preconvolved cubemaps as mipmap chain packed octahedrons
-	fullname.Format( "env/%s/area%i_envprobe_%i_%i_%i_amb", basename.c_str(), areaNum, int( point.x ), int( point.y ), int( point.z ) );
+	fullname.Format( "env/%s/area%i_envprobe_%i_%i_%i_amb", basename.c_str(), resolvedArea, int( point.x ), int( point.y ), int( point.z ) );
 	fullname.ReplaceChar( '-', '_' );
 
 	probe->irradianceImage = globalImages->ImageFromFile( fullname, TF_LINEAR, TR_CLAMP, TD_HDR_LIGHTPROBE, CF_2D_PACKED_MIPCHAIN );
 
-	fullname.Format( "env/%s/area%i_envprobe_%i_%i_%i_spec", basename.c_str(), areaNum, int( point.x ), int( point.y ), int( point.z ) );
+	fullname.Format( "env/%s/area%i_envprobe_%i_%i_%i_spec", basename.c_str(), resolvedArea, int( point.x ), int( point.y ), int( point.z ) );
 	fullname.ReplaceChar( '-', '_' );
 
 	probe->radianceImage = globalImages->ImageFromFile(fullname, TF_DEFAULT, TR_CLAMP, TD_HDR_LIGHTPROBE, CF_NATIVE_HDR);
 
-	fullname.Format("env/%s/area%i_envprobe_%i_%i_%i_depth", basename.c_str(), areaNum, int(point.x), int(point.y), int(point.z));
+	fullname.Format("env/%s/area%i_envprobe_%i_%i_%i_depth", basename.c_str(), resolvedArea, int(point.x), int(point.y), int(point.z));
 	fullname.ReplaceChar('-', '_');
 
 	probe->depthImage = globalImages->ImageFromFile(fullname, TF_LINEAR, TR_CLAMP, TD_HDRI, CF_NATIVE_HDR);
@@ -1409,7 +1446,7 @@ void R_ReCreateWorldReferences()
 			}
 			// the world model entities are put specifically in a single
 			// area, instead of just pushing their bounds into the tree
-			if( i < rw->numPortalAreas )
+			if( !rw->isExternalBridge && i < rw->numPortalAreas )
 			{
 				// WP-AD2 (E1): ensure cullHot is live & synced before direct AddEntityRefToArea
 				rw->EnsureCullHotCapacity( def->index + 1 );

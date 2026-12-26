@@ -458,6 +458,7 @@ public:
 
 	idStr					mapName;				// ie: maps/tim_dm2.proc, written to demoFile
 	ID_TIME_T				mapTimeStamp;			// for fast reloads of the same level
+	bool					isExternalBridge = false; // Sink Render Bridge synthetic world
 
 	areaNode_t* 			areaNodes;
 	int						numAreaNodes;
@@ -742,6 +743,11 @@ public:
 	virtual void				SerializeWorldSplatsRLE( idList<byte>& outBytes ) const override;
 	virtual bool				DeserializeWorldSplatsRLE( const byte* data, int len ) override;
 	// ---- END WP-RR11 ----
+
+	// Sink Render Bridge: synthetic single-area world
+	virtual bool				InitForExternalBridge( const char* sceneName, const idBounds& initialBounds ) override;
+	virtual void				SetExternalBridgeWorldBounds( const idBounds& bounds ) override;
+	virtual void				SetExternalBridgeMapName( const char* sceneName ) override;
 
 	// ---- WP-EMISSIVE-LIGHTS ( SFX-D13 ): authoritative world-owned Tier-1 emissive proxy tables ----
 	idList<emissiveProxyLight_t, TAG_RENDER>		emissiveProxyLights;

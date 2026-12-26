@@ -1833,7 +1833,7 @@ void AvboitPass::CollectViewDraws( const viewDef_t* viewDef,
 			if( useLinearStageColor )
 			{
 				miscFlags |= STAGE_FLAG_LINEAR_COLOR;
-				if( image->GetOpts().format == FMT_BC7_SRGB )
+				if( R_IsHardwareSrgbFormat( image->GetOpts().format ) )
 				{
 					miscFlags |= STAGE_FLAG_TEX_LINEAR;
 				}

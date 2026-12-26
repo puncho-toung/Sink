@@ -614,6 +614,10 @@ void idImage::AllocImage()
 			format = nvrhi::Format::BC7_UNORM_SRGB;
 			break;
 
+		case FMT_SRGBA8:
+			format = nvrhi::Format::SRGBA8_UNORM;
+			break;
+
 		case FMT_DEPTH:
 			format = nvrhi::Format::D32;
 			break;

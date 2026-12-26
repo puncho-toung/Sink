@@ -179,7 +179,7 @@ static nvrhi::ITexture* FxResolveSlotTexture( idImage* img,
 	outIsYCoCg = ( cf == CFM_YCOCG_DXT5 );
 	outIsNormalSwizzle = ( cf == CFM_NORMAL_DXT5 || cf == CFM_NORMAL_DXT5_NV );
 	// WP-SFX4: UNORM / FMT_RGBA8 / TD_DEFAULT textures need explicit sRGB->linear decode in HLSL
-	outNeedsSrgbDecode = ( img->GetOpts().format != FMT_BC7_SRGB && !outIsYCoCg && !outIsNormalSwizzle );
+	outNeedsSrgbDecode = ( !R_IsHardwareSrgbFormat( img->GetOpts().format ) && !outIsYCoCg && !outIsNormalSwizzle );
 	return tex;
 }
 
