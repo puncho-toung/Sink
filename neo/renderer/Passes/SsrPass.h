@@ -189,6 +189,7 @@ public:
 	bool					PrepareForRt( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, const froxelFogParms_t* fogParms, bool forceRt = false, bool hasPprRt = false, bool isCheckerboard = false );
 	void					SetResolveForceRt( nvrhi::ICommandList* commandList, bool forceRt, bool hasPprRt = false, bool isCheckerboard = false );
 	void					ClearFogCache();
+	void					ResetForLevelLoad();
 	bool					Resolve( nvrhi::ICommandList* commandList );		// after TraceAndResolve, timed apart
 	nvrhi::ITexture*		TraceTexture() const { return m_Trace.Get(); }
 	nvrhi::IBuffer*			TraceConstantsBuffer() const { return m_TraceConstants.Get(); }
@@ -239,6 +240,7 @@ public:
 	bool					WakeTest( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, int frameIndex );
 	void					DecideSleep( bool idleSkip );		// at the start of a view that traces
 	bool					ResolvedIsZero() const;
+	bool					ResolvedHasSsrPixels() const;
 	bool					Sleeping() const
 	{
 		return m_Sleeping;
@@ -353,6 +355,7 @@ private:
 	int								m_WakeZeroReads;		// review K-b ( Carbon 2 ): counts of 0 read in a row; it sleeps after SSR_SLEEP_AFTER_ZERO_READS
 	bool							m_Sleeping;
 	bool							m_ResolvedZero;			// _ssrResolved holds 0 since its last clear
+	bool							m_ResolvedHasSsrPixels;	// WP-RR2: true after SsrPass::Resolve() wrote non-PPR pixels into _ssrResolved
 	// ---- TRACK K end ----
 
 	// the images, at the render size they were made for

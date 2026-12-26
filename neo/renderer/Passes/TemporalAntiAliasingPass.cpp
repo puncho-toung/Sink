@@ -35,13 +35,13 @@ extern DeviceManager* deviceManager;
 #include <nvrhi/utils.h>
 
 #include <assert.h>
+#include <cmath>
 #include <random>
 
 TemporalAntiAliasingPass::TemporalAntiAliasingPass()
 	: m_CommonPasses( NULL )
 	, m_FrameIndex( 0 )
 	, m_StencilMask( 0 )
-	, m_R2Jitter( 0.0f, 0.0f )
 	, m_HistoryTextureSize( 1.0f, 1.0f )		// TRACK J ( WP-J32 ): set by Init
 	, pcEnabled( false )
 {
@@ -172,7 +172,7 @@ void TemporalAntiAliasingPass::Init(
 		pipelineDesc.CS = m_TemporalAntiAliasingCS;
 		pipelineDesc.bindingLayouts = { m_ResolveBindingLayout };
 
-		m_ResolvePso = device->createComputePipeline( pipelineDesc );
+		m_ResolvePso = R_CreateComputePipelineTimed( device, pipelineDesc );
 
 		// ---- TAA REPAIR: the same pipeline with the sharpening's permutation ( one sample a pixel; the unused MSAA
 		// forms have none ). Its layout and its constants are the resolve's ----
@@ -180,7 +180,7 @@ void TemporalAntiAliasingPass::Init(
 		if( m_TemporalAntiAliasingSharpenCS )
 		{
 			pipelineDesc.CS = m_TemporalAntiAliasingSharpenCS;
-			m_ResolveSharpenPso = device->createComputePipeline( pipelineDesc );
+			m_ResolveSharpenPso = R_CreateComputePipelineTimed( device, pipelineDesc );
 		}
 		// ---- END TAA REPAIR ----
 
@@ -211,11 +211,11 @@ void TemporalAntiAliasingPass::Init(
 				nvrhi::ComputePipelineDesc ssrPipelineDesc;
 				ssrPipelineDesc.bindingLayouts = { m_ResolveSsrBindingLayout };
 				ssrPipelineDesc.CS = taaSsrInfo.cs;
-				m_ResolveSsrPso = device->createComputePipeline( ssrPipelineDesc );
+				m_ResolveSsrPso = R_CreateComputePipelineTimed( device, ssrPipelineDesc );
 				if( taaSharpenSsrInfo.cs && taaSharpenSsrInfo.usesPushConstants == pcEnabled )
 				{
 					ssrPipelineDesc.CS = taaSharpenSsrInfo.cs;
-					m_ResolveSharpenSsrPso = device->createComputePipeline( ssrPipelineDesc );
+					m_ResolveSharpenSsrPso = R_CreateComputePipelineTimed( device, ssrPipelineDesc );
 				}
 			}
 		}
@@ -227,6 +227,12 @@ void TemporalAntiAliasingPass::ClearSsrCache()
 	m_ResolveSsrBindingSet[0] = nullptr;
 	m_ResolveSsrBindingSet[1] = nullptr;
 	m_ResolveSsrColor = nullptr;
+}
+
+void TemporalAntiAliasingPass::ResetForLevelLoad()
+{
+	ClearSsrCache();
+	m_FrameIndex = 0;
 }
 
 bool TemporalAntiAliasingPass::TemporalResolve(
@@ -315,7 +321,7 @@ bool TemporalAntiAliasingPass::TemporalResolve(
 		}
 		if( m_ResolveSsrBindingSet[m_PingPong] )
 		{
-			nvrhi::IComputePipeline* pso = ( taaConstants.sharpen > 0.0f && m_ResolveSharpenPso ) ? m_ResolveSharpenSsrPso.Get() : m_ResolveSsrPso.Get();
+			nvrhi::IComputePipeline* pso = ( taaConstants.sharpen > 0.0f && m_ResolveSharpenSsrPso ) ? m_ResolveSharpenSsrPso.Get() : m_ResolveSsrPso.Get();
 			if( pso != nullptr )
 			{
 				state.pipeline = pso;
@@ -336,27 +342,19 @@ bool TemporalAntiAliasingPass::TemporalResolve(
 	idVec2i gridSize = ( viewportSize + 15 ) / 16;
 
 	commandList->dispatch( gridSize.x, gridSize.y, 1 );
+
+	// WP-RR4 (F-15b): advance history ping-pong only when a resolve actually executes
+	m_FrameIndex++;
+	std::swap( m_ResolveBindingSet, m_ResolveBindingSetPrevious );
+	m_PingPong ^= 1;
+
 	return fusedSsr;
 }
 
 void TemporalAntiAliasingPass::AdvanceFrame()
 {
-	m_FrameIndex++;
-
-	std::swap( m_ResolveBindingSet, m_ResolveBindingSetPrevious );
-	m_PingPong ^= 1;
-
-	if( TemporalAntiAliasingJitter( r_taaJitter.GetInteger() ) == TemporalAntiAliasingJitter::R2 )
-	{
-		// Advance R2 jitter sequence
-		// http://extremelearning.com.au/unreasonable-effectiveness-of-quasirandom-sequences/
-
-		static const float g = 1.32471795724474602596f;
-		static const float a1 = 1.0f / g;
-		static const float a2 = 1.0f / ( g * g );
-		m_R2Jitter[0] = fmodf( m_R2Jitter[0] + a1, 1.0f );
-		m_R2Jitter[1] = fmodf( m_R2Jitter[1] + a2, 1.0f );
-	}
+	// WP-RR4 (R-17d, F-15b): ping-pong history swap now occurs inside TemporalResolve,
+	// and R2 jitter is computed statelessly from frameIndex in GetCurrentPixelOffset.
 }
 
 static float VanDerCorput( size_t base, size_t index )
@@ -395,7 +393,15 @@ idVec2 TemporalAntiAliasingPass::GetCurrentPixelOffset( int frameIndex )
 		}
 		case( int )TemporalAntiAliasingJitter::R2:
 		{
-			return m_R2Jitter - idVec2( 0.5f, 0.5f );
+			// WP-RR4 (R-17d): stateless R2 quasirandom sequence directly from frameIndex
+			// http://extremelearning.com.au/unreasonable-effectiveness-of-quasirandom-sequences/
+			constexpr double g = 1.32471795724474602596;
+			constexpr double a1 = 1.0 / g;
+			constexpr double a2 = 1.0 / ( g * g );
+			const double n = double( static_cast<uint32_t>( frameIndex ) );
+			const double x = n * a1;
+			const double y = n * a2;
+			return idVec2( float( ( x - std::floor( x ) ) - 0.5 ), float( ( y - std::floor( y ) ) - 0.5 ) );
 		}
 		case( int )TemporalAntiAliasingJitter::WhiteNoise:
 		{

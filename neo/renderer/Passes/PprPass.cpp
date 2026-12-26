@@ -97,7 +97,7 @@ PprPass::PprPass( nvrhi::IDevice* device )
 			nvrhi::ComputePipelineDesc pso;
 			pso.bindingLayouts = { m_CopyLayout };
 			pso.CS = m_CopyShader;
-			m_CopyPipeline = m_Device->createComputePipeline( pso );
+			m_CopyPipeline = R_CreateComputePipelineTimed( m_Device, pso );
 		}
 	}
 
@@ -119,7 +119,7 @@ PprPass::PprPass( nvrhi::IDevice* device )
 				nvrhi::ComputePipelineDesc pso;
 				pso.bindingLayouts = { m_ProjectLayout };
 				pso.CS = m_ProjectShaders[pass];
-				m_ProjectPipelines[pass] = m_Device->createComputePipeline( pso );
+				m_ProjectPipelines[pass] = R_CreateComputePipelineTimed( m_Device, pso );
 			}
 		}
 	}
@@ -154,7 +154,7 @@ PprPass::PprPass( nvrhi::IDevice* device )
 				nvrhi::ComputePipelineDesc pso;
 				pso.bindingLayouts = { m_ReflectLayout };
 				pso.CS = m_ReflectShaders[pass];
-				m_ReflectPipelines[pass] = m_Device->createComputePipeline( pso );
+				m_ReflectPipelines[pass] = R_CreateComputePipelineTimed( m_Device, pso );
 			}
 		}
 	}
@@ -256,19 +256,15 @@ void PprPass::ReleaseOpaqueHistoryImages()
 
 void PprPass::ReleaseDebugImage()
 {
-	const bool hadDebug = ( m_Debug != nullptr );
+	nvrhi::ITexture* oldDebug = m_Debug.Get();
 	m_Debug = nullptr;
 	m_DebugSet = nullptr;
 	memset( m_DebugInputs, 0, sizeof( m_DebugInputs ) );
 	m_DebugInterInput = NULL;
 	m_DebugIdleFrames = 0;
-	if( hadDebug )
+	if( oldDebug != nullptr )
 	{
-		backEnd.bindingCache.Clear();
-		for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
-		{
-			backEnd.currentBindingSets[i] = nullptr;
-		}
+		backEnd.bindingCache.EraseReferencing( oldDebug );
 		backEnd.ResetGraphicsStateCache();
 	}
 	if( !m_Intermediate && !m_PrevColor )
@@ -307,7 +303,9 @@ void PprPass::UpdateOpaqueHysteresis( bool opaqueWanted )
 
 void PprPass::ReleaseTranslucentImages()
 {
-	const bool hadTransBindings = ( m_TransAtlas != nullptr || m_TransDataBuffer != nullptr );
+	nvrhi::IBuffer* oldTransAtlas = m_TransAtlas.Get();
+	nvrhi::IBuffer* oldTransData = m_TransDataBuffer.Get();
+	const bool hadTransBindings = ( oldTransAtlas != nullptr || oldTransData != nullptr );
 	m_TransProjectSet = nullptr;
 	m_TransProjectHiZInput = NULL;
 	m_TransAtlas = nullptr;
@@ -320,10 +318,13 @@ void PprPass::ReleaseTranslucentImages()
 	if( hadTransBindings )
 	{
 		backEnd.pprTranslucentReady = false;
-		backEnd.bindingCache.Clear();
-		for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
+		if( oldTransAtlas != nullptr )
 		{
-			backEnd.currentBindingSets[i] = nullptr;
+			backEnd.bindingCache.EraseReferencing( oldTransAtlas );
+		}
+		if( oldTransData != nullptr )
+		{
+			backEnd.bindingCache.EraseReferencing( oldTransData );
 		}
 		backEnd.ResetGraphicsStateCache();
 	}
@@ -333,6 +334,28 @@ void PprPass::ReleaseImages()
 {
 	ReleaseOpaqueImages();
 	ReleaseTranslucentImages();
+}
+
+void PprPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): purge external binding sets, raw input pointers, and previous-frame color history while keeping all PSOs
+	InvalidatePrevColor();
+	m_CopySet = nullptr;
+	m_CopySrcInput = NULL;
+	m_CopyHiZInput = NULL;
+	m_ProjectSet = nullptr;
+	m_ProjectHiZInput = NULL;
+	m_TransProjectSet = nullptr;
+	m_TransProjectHiZInput = NULL;
+	for( int i = 0; i < REFLECT_SLOTS; i++ )
+	{
+		m_ReflectSets[i] = nullptr;
+		memset( m_ReflectInputs[i], 0, sizeof( m_ReflectInputs[i] ) );
+	}
+	m_ReflectNextSlot = 0;
+	m_DebugSet = nullptr;
+	memset( m_DebugInputs, 0, sizeof( m_DebugInputs ) );
+	m_DebugInterInput = NULL;
 }
 
 void PprPass::ClearFogCache()
@@ -849,7 +872,7 @@ nvrhi::ITexture* PprPass::DrawDebug( nvrhi::ICommandList* commandList, int mode,
 	}
 	if( !m_Debug || ( int )m_Debug->getDesc().width != ( int )hiZDesc.width || ( int )m_Debug->getDesc().height != ( int )hiZDesc.height )
 	{
-		const bool hadOldDebug = ( m_Debug != nullptr );
+		nvrhi::ITexture* oldDebug = m_Debug.Get();
 		nvrhi::TextureDesc dbgDesc;
 		dbgDesc.dimension = nvrhi::TextureDimension::Texture2D;
 		dbgDesc.width = hiZDesc.width;
@@ -869,13 +892,9 @@ nvrhi::ITexture* PprPass::DrawDebug( nvrhi::ICommandList* commandList, int mode,
 			m_RenderSize[0] = hiZDesc.width;
 			m_RenderSize[1] = hiZDesc.height;
 		}
-		if( hadOldDebug )
+		if( oldDebug != nullptr )
 		{
-			backEnd.bindingCache.Clear();
-			for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
-			{
-				backEnd.currentBindingSets[i] = nullptr;
-			}
+			backEnd.bindingCache.EraseReferencing( oldDebug );
 			backEnd.ResetGraphicsStateCache();
 		}
 	}

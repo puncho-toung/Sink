@@ -30,6 +30,12 @@
 #include <string>
 #include <queue>
 #include <unordered_set>
+#include <utility>
+#include <vector>
+#include <cstdio>
+#if !defined( _WIN32 )
+	#include <dirent.h>
+#endif
 
 #include "renderer/RenderCommon.h"
 #include "framework/Common_local.h"
@@ -66,6 +72,12 @@
 
 idCVar r_vkPreferFastSync( "r_vkPreferFastSync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "Prefer Fast Sync/no-tearing in place of VSync off/tearing" );
 idCVar r_vkUsePushConstants( "r_vkUsePushConstants", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Use push constants for Vulkan renderer" );
+idCVar r_vkEmulateVendor( "r_vkEmulateVendor", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_INIT, "WP-RR7: 0 = native, 1 = emulate AMD Vulkan constraints (VENDOR_AMD, no D24S8, 256B CB align)", 0, 1 );
+
+extern idCVar com_noSleep;
+extern idCVar com_fixedTic;
+extern bool R_IsTakingEnvprobe();
+extern bool R_IsBaking();
 
 // Define the Vulkan dynamic dispatcher - this needs to occur in exactly one cpp file in the program.
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
@@ -171,12 +183,48 @@ public:
 		return m_GraphicsQueueFamily;
 	}
 
+	uint32_t GetVulkanDeviceApiVersion() const override
+	{
+		return m_DeviceApiVersion;
+	}
+
+	void SaveDriverPipelineCache() override;
+
+	bool CanResizeSwapChain() const override
+	{
+		if( m_DeviceParams.headless )
+		{
+			return m_VulkanDevice != nullptr;
+		}
+		if( !m_VulkanPhysicalDevice || !m_WindowSurface )
+		{
+			return false;
+		}
+		vk::SurfaceCapabilitiesKHR caps = {};
+		return m_VulkanPhysicalDevice.getSurfaceCapabilitiesKHR( m_WindowSurface, &caps ) == vk::Result::eSuccess
+			   && caps.maxImageExtent.width > 0 && caps.maxImageExtent.height > 0;
+	}
+
+	bool HasAcquiredSwapChainImage() const override
+	{
+		return !m_DeviceParams.headless && m_AcquiredThisFrame;
+	}
+
 protected:
 	bool CreateDeviceAndSwapChain() override;
 	void DestroyDeviceAndSwapChain() override;
 
 	void ResizeSwapChain() override
 	{
+		if( m_DeviceParams.headless )
+		{
+			return;
+		}
+		if( !CanResizeSwapChain() )
+		{
+			m_SwapChainSuboptimalOrOutOfDate = true;
+			return;
+		}
 		if( m_VulkanDevice )
 		{
 			destroySwapChain();
@@ -186,7 +234,11 @@ protected:
 
 	nvrhi::ITexture* GetCurrentBackBuffer() override
 	{
-		return m_SwapChainImages[m_SwapChainIndex].rhiHandle;
+		if( m_SwapChainIndex < m_SwapChainImages.size() )
+		{
+			return m_SwapChainImages[m_SwapChainIndex].rhiHandle;
+		}
+		return nullptr;
 	}
 	nvrhi::ITexture* GetBackBuffer( uint32_t index ) override
 	{
@@ -198,6 +250,10 @@ protected:
 	}
 	uint32_t GetCurrentBackBufferIndex() override
 	{
+		if( m_DeviceParams.headless || m_SwapChainImages.empty() )
+		{
+			return 0;
+		}
 		return m_SwapChainIndex;
 	}
 	uint32_t GetBackBufferCount() override
@@ -325,6 +381,9 @@ private:
 #if defined( VK_KHR_format_feature_flags2 )
 			VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME,
 #endif
+#if defined( VK_KHR_image_format_list )
+			VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
+#endif
 			VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
 			VK_EXT_MEMORY_BUDGET_EXTENSION_NAME
 		},
@@ -374,9 +433,13 @@ private:
 	nvrhi::vulkan::DeviceHandle m_NvrhiDevice;
 	nvrhi::DeviceHandle m_ValidationLayer;
 
-	//nvrhi::CommandListHandle m_BarrierCommandList;		// SRS - no longer needed
-	std::queue<vk::Semaphore> m_PresentSemaphoreQueue;
-	vk::Semaphore m_PresentSemaphore;
+	// P1-VK-SWAPCHAIN: Separate acquire semaphore ring and per-swapchain-image render-finished semaphores
+	// eliminate VUID-vkQueueSubmit-pSignalSemaphores-00067 and rebuild cleanly on ResizeSwapChain().
+	std::vector<vk::Semaphore> m_AcquireSemaphores;
+	std::vector<vk::Semaphore> m_RenderFinishedSemaphores;
+	size_t m_AcquireSemaphoreIndex = 0;
+	bool m_SwapChainSuboptimalOrOutOfDate = false;
+	bool m_AcquiredThisFrame = false;
 
 	nvrhi::EventQueryHandle m_FrameWaitQuery;
 
@@ -384,12 +447,63 @@ private:
 	bool enablePModeMailbox = false;		// r_swapInterval = 0 (defaults to eImmediate if not available)
 	bool enablePModeImmediate = false;		// r_swapInterval = 0 (defaults to eFifo if not available)
 	bool enablePModeFifoRelaxed = false;	// r_swapInterval = 1 (defaults to eFifo if not available)
+	vk::PresentModeKHR m_ActivePresentMode = vk::PresentModeKHR::eFifo;
+
+	vk::PresentModeKHR ChoosePresentMode( int vsyncMode ) const
+	{
+		switch( vsyncMode )
+		{
+			case 0:
+			{
+				bool preferMailbox = enablePModeMailbox && r_vkPreferFastSync.GetBool();
+				const int vrrMode = r_vrrPacing.GetInteger();
+				if( vrrMode > 0 )
+				{
+					// WP-RR8 (T1.4): eImmediate for uncapped, probe-baking & VRR-paced modes; honor r_vkPreferFastSync for fixed-refresh paced modes
+					const bool isVrr = ( vrrMode == 2 ) || ( vrrMode == 1 && glConfig.displayIsVRR );
+					const bool isUncapped = com_noSleep.GetBool() || ( com_fixedTic.GetInteger() > 0 ) || R_IsTakingEnvprobe() || R_IsBaking();
+					if( isVrr || isUncapped )
+					{
+						preferMailbox = false;
+					}
+				}
+				return preferMailbox ? vk::PresentModeKHR::eMailbox :
+					   ( enablePModeImmediate ? vk::PresentModeKHR::eImmediate :
+						 ( enablePModeMailbox ? vk::PresentModeKHR::eMailbox : vk::PresentModeKHR::eFifo ) );
+			}
+			case 1:
+				return enablePModeFifoRelaxed ? vk::PresentModeKHR::eFifoRelaxed : vk::PresentModeKHR::eFifo;
+			case 2:
+			default:
+				return vk::PresentModeKHR::eFifo;	// eFifo always supported according to Vulkan spec
+		}
+	}
+
+	bool NeedsSwapChainRecreate() const override
+	{
+		if( !m_SwapChain )
+		{
+			return m_SwapChainSuboptimalOrOutOfDate;
+		}
+		return m_SwapChainSuboptimalOrOutOfDate || ( ChoosePresentMode( m_RequestedVSync ) != m_ActivePresentMode );
+	}
 
 	// SRS - flag indicating support for presentation timing via VK_GOOGLE_display_timing extension
 	bool displayTimingEnabled = false;
 
 	// SRS - slot for Vulkan device API version at runtime (initialize to Vulkan build version)
 	uint32_t m_DeviceApiVersion = VK_HEADER_VERSION_COMPLETE;
+
+	// WP-RR7 (T1.3): Persistent native VkPipelineCache captured via scoped dispatcher trampoline (zero NVRHI submodule edits)
+	VkPipelineCache m_NvrhiPipelineCache = VK_NULL_HANDLE;
+	idStr           m_PipelineCachePath;
+	uint32_t        m_PipelineCacheVendorID = 0;
+	uint32_t        m_PipelineCacheDeviceID = 0;
+	uint32_t        m_PipelineCacheDriverVersion = 0;
+	uint32_t        m_PipelineCacheApiVersion = 0;
+	uint8_t         m_PipelineCacheUUID[VK_UUID_SIZE] = {};
+	size_t          m_LastSavedPipelineCacheSize = 0;
+	uint32_t        m_LastSavedPipelineCacheCrc = 0;
 
 	// SRS - function pointer for initing Vulkan DynamicLoader, VMA, Optick, and MoltenVK functions
 	PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = nullptr;
@@ -472,6 +586,265 @@ static std::vector<const char*> stringSetToVector( const std::unordered_set<std:
 	return ret;
 }
 
+namespace
+{
+	static constexpr uint32_t VK_DRIVER_CACHE_MAGIC = 0x43504B56u; // "VKPC"
+	static constexpr uint32_t VK_DRIVER_CACHE_VERSION = 1u;
+
+	struct vkDriverCacheHeader_t
+	{
+		uint32_t magic;
+		uint32_t version;
+		uint32_t vendorID;
+		uint32_t deviceID;
+		uint32_t driverVersion;
+		uint32_t apiVersion;
+		uint32_t buildTag;
+		uint32_t dataSize;
+		uint32_t dataCrc;
+		uint8_t  pipelineCacheUUID[VK_UUID_SIZE];
+	};
+
+	static uint32_t ComputeVkCacheCrc32( const uint8_t* bytes, size_t len )
+	{
+		static const struct Crc32Table
+		{
+			uint32_t entries[256];
+			Crc32Table()
+			{
+				for( uint32_t i = 0; i < 256u; i++ )
+				{
+					uint32_t c = i;
+					for( int b = 0; b < 8; b++ )
+					{
+						c = ( c >> 1u ) ^ ( 0xEDB88320u & ( 0u - ( c & 1u ) ) );
+					}
+					entries[i] = c;
+				}
+			}
+		} s_crcTable;
+
+		uint32_t crc = 0xFFFFFFFFu;
+		for( size_t i = 0; i < len; i++ )
+		{
+			crc = s_crcTable.entries[( crc ^ bytes[i] ) & 0xFFu] ^ ( crc >> 8u );
+		}
+		return ~crc;
+	}
+
+	static uint32_t ComputeVkCacheBuildTag()
+	{
+		uint32_t tag = 0x52523701u;
+#if ID_REVERSED_Z
+		tag ^= 0x10000001u;
+#endif
+		tag ^= static_cast<uint32_t>( sizeof( void* ) << 16u );
+		return tag;
+	}
+
+	struct ScopedVkPipelineCacheHook
+	{
+		static PFN_vkCreatePipelineCache s_origFn;
+		static const void*               s_initialData;
+		static size_t                    s_initialSize;
+		static VkDevice                  s_targetDevice;
+		static VkPipelineCache           s_capturedCache;
+		static bool                      s_usedInitialData;
+
+		PFN_vkCreatePipelineCache savedFn = nullptr;
+
+		static VKAPI_ATTR VkResult VKAPI_CALL HookFn( VkDevice dev, const VkPipelineCacheCreateInfo* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkPipelineCache* pPipelineCache )
+		{
+			if( dev == s_targetDevice && pCreateInfo != nullptr && pCreateInfo->initialDataSize == 0 && s_initialData != nullptr && s_initialSize > 0 )
+			{
+				VkPipelineCacheCreateInfo patched = *pCreateInfo;
+				patched.initialDataSize = s_initialSize;
+				patched.pInitialData = s_initialData;
+				const VkResult res = s_origFn( dev, &patched, pAllocator, pPipelineCache );
+				if( res == VK_SUCCESS && pPipelineCache != nullptr && *pPipelineCache != VK_NULL_HANDLE )
+				{
+					s_capturedCache = *pPipelineCache;
+					s_usedInitialData = true;
+					return res;
+				}
+			}
+			const VkResult res = s_origFn( dev, pCreateInfo, pAllocator, pPipelineCache );
+			if( res == VK_SUCCESS && dev == s_targetDevice && pPipelineCache != nullptr && s_capturedCache == VK_NULL_HANDLE )
+			{
+				s_capturedCache = *pPipelineCache;
+			}
+			return res;
+		}
+
+		ScopedVkPipelineCacheHook( VkDevice dev, const void* data, size_t size )
+		{
+			savedFn = VULKAN_HPP_DEFAULT_DISPATCHER.vkCreatePipelineCache;
+			s_origFn = savedFn;
+			s_initialData = data;
+			s_initialSize = size;
+			s_targetDevice = dev;
+			s_capturedCache = VK_NULL_HANDLE;
+			s_usedInitialData = false;
+			if( savedFn != nullptr )
+			{
+				VULKAN_HPP_DEFAULT_DISPATCHER.vkCreatePipelineCache = &HookFn;
+			}
+		}
+
+		~ScopedVkPipelineCacheHook()
+		{
+			if( savedFn != nullptr )
+			{
+				VULKAN_HPP_DEFAULT_DISPATCHER.vkCreatePipelineCache = savedFn;
+			}
+			s_origFn = nullptr;
+			s_initialData = nullptr;
+			s_initialSize = 0;
+			s_targetDevice = VK_NULL_HANDLE;
+		}
+	};
+
+	PFN_vkCreatePipelineCache ScopedVkPipelineCacheHook::s_origFn = nullptr;
+	const void*               ScopedVkPipelineCacheHook::s_initialData = nullptr;
+	size_t                    ScopedVkPipelineCacheHook::s_initialSize = 0;
+	VkDevice                  ScopedVkPipelineCacheHook::s_targetDevice = VK_NULL_HANDLE;
+	VkPipelineCache           ScopedVkPipelineCacheHook::s_capturedCache = VK_NULL_HANDLE;
+	bool                      ScopedVkPipelineCacheHook::s_usedInitialData = false;
+
+#if defined( _WIN32 )
+	static std::wstring NarrowToWidePath( const char* path )
+	{
+		if( path == nullptr || path[0] == '\0' )
+		{
+			return std::wstring();
+		}
+		int len = MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, nullptr, 0 );
+		UINT cp = CP_UTF8;
+		if( len <= 0 )
+		{
+			cp = CP_ACP;
+			len = MultiByteToWideChar( cp, 0, path, -1, nullptr, 0 );
+		}
+		if( len <= 0 )
+		{
+			return std::wstring();
+		}
+		std::wstring out( static_cast<size_t>( len ), L'\0' );
+		MultiByteToWideChar( cp, 0, path, -1, &out[0], len );
+		if( !out.empty() && out.back() == L'\0' )
+		{
+			out.pop_back();
+		}
+		return out;
+	}
+#endif
+
+	static FILE* OpenVkCacheFile( const char* path, const char* mode )
+	{
+		if( path == nullptr || path[0] == '\0' || mode == nullptr )
+		{
+			return nullptr;
+		}
+#if defined( _WIN32 )
+		const std::wstring wPath = NarrowToWidePath( path );
+		const std::wstring wMode = NarrowToWidePath( mode );
+		if( wPath.empty() || wMode.empty() )
+		{
+			return nullptr;
+		}
+		return _wfopen( wPath.c_str(), wMode.c_str() );
+#else
+		return fopen( path, mode );
+#endif
+	}
+
+	static void RemoveVkCacheFile( const char* path )
+	{
+		if( path == nullptr || path[0] == '\0' )
+		{
+			return;
+		}
+#if defined( _WIN32 )
+		const std::wstring wPath = NarrowToWidePath( path );
+		if( !wPath.empty() )
+		{
+			_wremove( wPath.c_str() );
+		}
+#else
+		remove( path );
+#endif
+	}
+
+	static void PruneStaleVkDriverCaches( const idStr& activePath, uint32_t vendorID, uint32_t deviceID )
+	{
+		if( activePath.IsEmpty() )
+		{
+			return;
+		}
+		const char* raw = activePath.c_str();
+		const char* lastSlash = strrchr( raw, '/' );
+		const char* lastBack = strrchr( raw, '\\' );
+		const char* sep = ( lastSlash > lastBack ) ? lastSlash : lastBack;
+		if( sep == nullptr )
+		{
+			return;
+		}
+		idStr dirPath;
+		dirPath.CopyRange( raw, 0, static_cast<int>( sep - raw ) );
+		const idStr activeName( sep + 1 );
+		const idStr prefix = va( "vk_driver_cache_%04x_%04x_", vendorID, deviceID );
+		const int prefixLen = prefix.Length();
+
+#if defined( _WIN32 )
+		const idStr pattern = dirPath + "\\" + prefix + "*.bin";
+		const std::wstring wPattern = NarrowToWidePath( pattern.c_str() );
+		const std::wstring wActive = NarrowToWidePath( activeName.c_str() );
+		if( wPattern.empty() )
+		{
+			return;
+		}
+		WIN32_FIND_DATAW fd = {};
+		HANDLE hFind = FindFirstFileW( wPattern.c_str(), &fd );
+		if( hFind != INVALID_HANDLE_VALUE )
+		{
+			const std::wstring wDir = NarrowToWidePath( dirPath.c_str() );
+			do
+			{
+				if( ( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) != 0 )
+				{
+					continue;
+				}
+				if( _wcsicmp( fd.cFileName, wActive.c_str() ) != 0 )
+				{
+					const std::wstring wFull = wDir + L"\\" + fd.cFileName;
+					DeleteFileW( wFull.c_str() );
+				}
+			}
+			while( FindNextFileW( hFind, &fd ) );
+			FindClose( hFind );
+		}
+#else
+		DIR* dir = opendir( dirPath.c_str() );
+		if( dir != nullptr )
+		{
+			while( struct dirent* ent = readdir( dir ) )
+			{
+				const idStr name( ent->d_name );
+				if( idStr::Icmpn( name.c_str(), prefix.c_str(), prefixLen ) == 0
+						&& name.Length() > prefixLen + 4
+						&& idStr::Icmp( name.c_str() + name.Length() - 4, ".bin" ) == 0
+						&& name.Icmp( activeName.c_str() ) != 0 )
+				{
+					const idStr full = dirPath + "/" + name;
+					remove( full.c_str() );
+				}
+			}
+			closedir( dir );
+		}
+#endif
+	}
+}
+
 template <typename T>
 static std::vector<T> setToVector( const std::unordered_set<T>& set )
 {
@@ -486,17 +859,20 @@ static std::vector<T> setToVector( const std::unordered_set<T>& set )
 
 bool DeviceManager_VK::createInstance()
 {
-#if defined( VULKAN_USE_PLATFORM_SDL )
-	// SRS - Populate enabledExtensions with required SDL instance extensions
-	auto sdl_instanceExtensions = get_required_extensions();
-	for( auto instanceExtension : sdl_instanceExtensions )
+	if( !m_DeviceParams.headless )
 	{
-		enabledExtensions.instance.insert( instanceExtension );
-	}
+#if defined( VULKAN_USE_PLATFORM_SDL )
+		// SRS - Populate enabledExtensions with required SDL instance extensions
+		auto sdl_instanceExtensions = get_required_extensions();
+		for( auto instanceExtension : sdl_instanceExtensions )
+		{
+			enabledExtensions.instance.insert( instanceExtension );
+		}
 #elif defined( VK_USE_PLATFORM_WIN32_KHR )
-	enabledExtensions.instance.insert( VK_KHR_SURFACE_EXTENSION_NAME );
-	enabledExtensions.instance.insert( VK_KHR_WIN32_SURFACE_EXTENSION_NAME );
+		enabledExtensions.instance.insert( VK_KHR_SURFACE_EXTENSION_NAME );
+		enabledExtensions.instance.insert( VK_KHR_WIN32_SURFACE_EXTENSION_NAME );
 #endif
+	}
 
 	// add instance extensions requested by the user
 	for( const std::string& name : m_DeviceParams.requiredVulkanInstanceExtensions )
@@ -755,67 +1131,63 @@ bool DeviceManager_VK::pickPhysicalDevice()
 			deviceIsGood = false;
 		}
 
-		// check that this device supports our intended swap chain creation parameters
-		auto surfaceCaps = dev.getSurfaceCapabilitiesKHR( m_WindowSurface );
-		auto surfaceFmts = dev.getSurfaceFormatsKHR( m_WindowSurface );
-		auto surfacePModes = dev.getSurfacePresentModesKHR( m_WindowSurface );
-
-		// SRS/Ricardo Garcia rg3 - clamp swapChainBufferCount to the min/max capabilities of the surface
-		m_DeviceParams.swapChainBufferCount = Max( surfaceCaps.minImageCount, m_DeviceParams.swapChainBufferCount );
-		m_DeviceParams.swapChainBufferCount = surfaceCaps.maxImageCount > 0 ? Min( m_DeviceParams.swapChainBufferCount, surfaceCaps.maxImageCount ) : m_DeviceParams.swapChainBufferCount;
-
-		/* SRS - Don't check extent here since window manager surfaceCaps may restrict extent to something smaller than requested
-			   - Instead, check and clamp extent to window manager surfaceCaps during swap chain creation inside createSwapChain()
-		if( surfaceCaps.minImageExtent.width > requestedExtent.width ||
-				surfaceCaps.minImageExtent.height > requestedExtent.height ||
-				surfaceCaps.maxImageExtent.width < requestedExtent.width ||
-				surfaceCaps.maxImageExtent.height < requestedExtent.height )
+		if( !m_DeviceParams.headless )
 		{
-			errorStream << std::endl << "  - cannot support the requested swap chain size:";
-			errorStream << " requested " << requestedExtent.width << "x" << requestedExtent.height << ", ";
-			errorStream << " available " << surfaceCaps.minImageExtent.width << "x" << surfaceCaps.minImageExtent.height;
-			errorStream << " - " << surfaceCaps.maxImageExtent.width << "x" << surfaceCaps.maxImageExtent.height;
-			deviceIsGood = false;
-		}
-		*/
+			// check that this device supports our intended swap chain creation parameters
+			auto surfaceCaps = dev.getSurfaceCapabilitiesKHR( m_WindowSurface );
+			auto surfaceFmts = dev.getSurfaceFormatsKHR( m_WindowSurface );
+			auto surfacePModes = dev.getSurfacePresentModesKHR( m_WindowSurface );
 
-		bool surfaceFormatPresent = false;
-		for( const vk::SurfaceFormatKHR& surfaceFmt : surfaceFmts )
-		{
-			if( surfaceFmt.format == requestedFormat )
+			// SRS/Ricardo Garcia rg3 - clamp swapChainBufferCount to the min/max capabilities of the surface
+			m_DeviceParams.swapChainBufferCount = Max( surfaceCaps.minImageCount, m_DeviceParams.swapChainBufferCount );
+			m_DeviceParams.swapChainBufferCount = surfaceCaps.maxImageCount > 0 ? Min( m_DeviceParams.swapChainBufferCount, surfaceCaps.maxImageCount ) : m_DeviceParams.swapChainBufferCount;
+
+			bool surfaceFormatPresent = false;
+			for( const vk::SurfaceFormatKHR& surfaceFmt : surfaceFmts )
 			{
-				surfaceFormatPresent = true;
-				break;
+				if( surfaceFmt.format == requestedFormat )
+				{
+					surfaceFormatPresent = true;
+					break;
+				}
+			}
+
+			if( !surfaceFormatPresent )
+			{
+				// can't create a swap chain using the format requested
+				errorStream << std::endl << "  - does not support the requested swap chain format";
+				deviceIsGood = false;
+			}
+
+			if( find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eFifo ) == surfacePModes.end() )
+			{
+				// this should never happen since eFifo is mandatory according to the Vulkan spec
+				errorStream << std::endl << "  - does not support the required surface present modes";
+				deviceIsGood = false;
+			}
+
+			if( !findQueueFamilies( dev, m_WindowSurface ) )
+			{
+				// device doesn't have all the queue families we need
+				errorStream << std::endl << "  - does not support the necessary queue types";
+				deviceIsGood = false;
+			}
+
+			// check that we can present from the graphics queue
+			uint32_t canPresent = dev.getSurfaceSupportKHR( m_GraphicsQueueFamily, m_WindowSurface );
+			if( !canPresent )
+			{
+				errorStream << std::endl << "  - cannot present";
+				deviceIsGood = false;
 			}
 		}
-
-		if( !surfaceFormatPresent )
+		else
 		{
-			// can't create a swap chain using the format requested
-			errorStream << std::endl << "  - does not support the requested swap chain format";
-			deviceIsGood = false;
-		}
-
-		if( find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eFifo ) == surfacePModes.end() )
-		{
-			// this should never happen since eFifo is mandatory according to the Vulkan spec
-			errorStream << std::endl << "  - does not support the required surface present modes";
-			deviceIsGood = false;
-		}
-
-		if( !findQueueFamilies( dev, m_WindowSurface ) )
-		{
-			// device doesn't have all the queue families we need
-			errorStream << std::endl << "  - does not support the necessary queue types";
-			deviceIsGood = false;
-		}
-
-		// check that we can present from the graphics queue
-		uint32_t canPresent = dev.getSurfaceSupportKHR( m_GraphicsQueueFamily, m_WindowSurface );
-		if( !canPresent )
-		{
-			errorStream << std::endl << "  - cannot present";
-			deviceIsGood = false;
+			if( !findQueueFamilies( dev, nullptr ) )
+			{
+				errorStream << std::endl << "  - does not support the necessary queue types";
+				deviceIsGood = false;
+			}
 		}
 
 		if( !deviceIsGood )
@@ -837,6 +1209,10 @@ bool DeviceManager_VK::pickPhysicalDevice()
 	if( !discreteGPUs.empty() )
 	{
 		glConfig.vendor = getGPUVendor( discreteGPUs[0].getProperties().vendorID );
+		if( r_vkEmulateVendor.GetInteger() == 1 )
+		{
+			glConfig.vendor = VENDOR_AMD;
+		}
 		glConfig.gpuType = GPU_TYPE_DISCRETE;
 		m_VulkanPhysicalDevice = discreteGPUs[0];
 		return true;
@@ -845,6 +1221,10 @@ bool DeviceManager_VK::pickPhysicalDevice()
 	if( !otherGPUs.empty() )
 	{
 		glConfig.vendor = getGPUVendor( otherGPUs[0].getProperties().vendorID );
+		if( r_vkEmulateVendor.GetInteger() == 1 )
+		{
+			glConfig.vendor = VENDOR_AMD;
+		}
 		glConfig.gpuType = GPU_TYPE_OTHER;
 		m_VulkanPhysicalDevice = otherGPUs[0];
 		return true;
@@ -893,7 +1273,7 @@ bool DeviceManager_VK::findQueueFamilies( vk::PhysicalDevice physicalDevice, vk:
 			}
 		}
 
-		if( m_PresentQueueFamily == -1 )
+		if( !m_DeviceParams.headless && surface && m_PresentQueueFamily == -1 )
 		{
 			vk::Bool32 presentSupported;
 			// SRS - Use portable implmentation for detecting presentation support vs. Windows-specific Vulkan call
@@ -908,8 +1288,13 @@ bool DeviceManager_VK::findQueueFamilies( vk::PhysicalDevice physicalDevice, vk:
 		}
 	}
 
+	if( m_DeviceParams.headless || !surface )
+	{
+		m_PresentQueueFamily = m_GraphicsQueueFamily;
+	}
+
 	if( m_GraphicsQueueFamily == -1 ||
-			m_PresentQueueFamily == -1 ||
+			( !m_DeviceParams.headless && m_PresentQueueFamily == -1 ) ||
 			( m_ComputeQueueFamily == -1 && m_DeviceParams.enableComputeQueue ) ||
 			( m_TransferQueueFamily == -1 && m_DeviceParams.enableCopyQueue ) )
 	{
@@ -1201,7 +1586,14 @@ bool DeviceManager_VK::createDevice()
 	{
 		m_VulkanDevice.getQueue( m_TransferQueueFamily, 0, &m_TransferQueue );
 	}
-	m_VulkanDevice.getQueue( m_PresentQueueFamily, 0, &m_PresentQueue );
+	if( !m_DeviceParams.headless )
+	{
+		m_VulkanDevice.getQueue( m_PresentQueueFamily, 0, &m_PresentQueue );
+	}
+	else
+	{
+		m_PresentQueue = m_GraphicsQueue;
+	}
 
 	VULKAN_HPP_DEFAULT_DISPATCHER.init( m_VulkanDevice );
 
@@ -1214,6 +1606,10 @@ bool DeviceManager_VK::createDevice()
 						   vk::ImageCreateFlags( 0 ),
 						   &imageFormatProperties );
 	m_DeviceParams.enableImageFormatD24S8 = ( ret == vk::Result::eSuccess );
+	if( r_vkEmulateVendor.GetInteger() == 1 )
+	{
+		m_DeviceParams.enableImageFormatD24S8 = false;
+	}
 
 	// ---- TRACK J ( WP-J17 ): the MSAA counts of the main view's multisampled targets: the device's framebuffer and sampled
 	// limits, then each format with the usage NVRHI gives a render target ( attachment, sampled, transfer ). The depth is the
@@ -1266,11 +1662,14 @@ bool DeviceManager_VK::createDevice()
 						( int )r32uiAtomic );
 	}
 
-	// SRS/rg3 - Determine which Vulkan surface present modes are supported by device and surface
-	auto surfacePModes = m_VulkanPhysicalDevice.getSurfacePresentModesKHR( m_WindowSurface );
-	enablePModeMailbox = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eMailbox ) != surfacePModes.end();
-	enablePModeImmediate = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eImmediate ) != surfacePModes.end();
-	enablePModeFifoRelaxed = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eFifoRelaxed ) != surfacePModes.end();
+	if( !m_DeviceParams.headless && m_WindowSurface )
+	{
+		// SRS/rg3 - Determine which Vulkan surface present modes are supported by device and surface
+		auto surfacePModes = m_VulkanPhysicalDevice.getSurfacePresentModesKHR( m_WindowSurface );
+		enablePModeMailbox = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eMailbox ) != surfacePModes.end();
+		enablePModeImmediate = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eImmediate ) != surfacePModes.end();
+		enablePModeFifoRelaxed = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eFifoRelaxed ) != surfacePModes.end();
+	}
 
 	// stash the device renderer string and api version
 	auto prop = m_VulkanPhysicalDevice.getProperties();
@@ -1342,12 +1741,33 @@ void DeviceManager_VK::destroySwapChain()
 		m_VulkanDevice.waitIdle();
 	}
 
+	for( vk::Semaphore sem : m_AcquireSemaphores )
+	{
+		if( sem )
+		{
+			m_VulkanDevice.destroySemaphore( sem );
+		}
+	}
+	m_AcquireSemaphores.clear();
+	m_AcquireSemaphoreIndex = 0;
+
+	for( vk::Semaphore sem : m_RenderFinishedSemaphores )
+	{
+		if( sem )
+		{
+			m_VulkanDevice.destroySemaphore( sem );
+		}
+	}
+	m_RenderFinishedSemaphores.clear();
+
 	while( !m_SwapChainImages.empty() )
 	{
 		auto sci = m_SwapChainImages.back();
 		m_SwapChainImages.pop_back();
 		sci.rhiHandle = nullptr;
 	}
+
+	m_AcquiredThisFrame = false;
 
 	if( m_SwapChain )
 	{
@@ -1365,9 +1785,21 @@ bool DeviceManager_VK::createSwapChain()
 	};
 
 	// SRS - Clamp swap chain extent within the range supported by the device / window surface
-	auto surfaceCaps = m_VulkanPhysicalDevice.getSurfaceCapabilitiesKHR( m_WindowSurface );
-	m_DeviceParams.backBufferWidth = idMath::ClampInt( surfaceCaps.minImageExtent.width, surfaceCaps.maxImageExtent.width, m_DeviceParams.backBufferWidth );
-	m_DeviceParams.backBufferHeight = idMath::ClampInt( surfaceCaps.minImageExtent.height, surfaceCaps.maxImageExtent.height, m_DeviceParams.backBufferHeight );
+	vk::SurfaceCapabilitiesKHR surfaceCaps = {};
+	if( m_VulkanPhysicalDevice.getSurfaceCapabilitiesKHR( m_WindowSurface, &surfaceCaps ) != vk::Result::eSuccess )
+	{
+		m_SwapChainSuboptimalOrOutOfDate = true;
+		return false;
+	}
+	const uint32_t clampedWidth = std::min<uint32_t>( surfaceCaps.maxImageExtent.width, std::max<uint32_t>( surfaceCaps.minImageExtent.width, m_DeviceParams.backBufferWidth ) );
+	const uint32_t clampedHeight = std::min<uint32_t>( surfaceCaps.maxImageExtent.height, std::max<uint32_t>( surfaceCaps.minImageExtent.height, m_DeviceParams.backBufferHeight ) );
+	if( clampedWidth == 0 || clampedHeight == 0 )
+	{
+		m_SwapChainSuboptimalOrOutOfDate = true;
+		return false;
+	}
+	m_DeviceParams.backBufferWidth = clampedWidth;
+	m_DeviceParams.backBufferHeight = clampedHeight;
 
 	vk::Extent2D extent = vk::Extent2D( m_DeviceParams.backBufferWidth, m_DeviceParams.backBufferHeight );
 
@@ -1381,21 +1813,9 @@ bool DeviceManager_VK::createSwapChain()
 
 	const bool enableSwapChainSharing = queues.size() > 1;
 
-	// SRS/rg3 - set up Vulkan present mode based on vsync setting and available surface features
-	vk::PresentModeKHR presentMode;
-	switch( m_DeviceParams.vsyncEnabled )
-	{
-		case 0:
-			presentMode = enablePModeMailbox && r_vkPreferFastSync.GetBool() ? vk::PresentModeKHR::eMailbox :
-						  ( enablePModeImmediate ? vk::PresentModeKHR::eImmediate : vk::PresentModeKHR::eFifo );
-			break;
-		case 1:
-			presentMode = enablePModeFifoRelaxed ? vk::PresentModeKHR::eFifoRelaxed : vk::PresentModeKHR::eFifo;
-			break;
-		case 2:
-		default:
-			presentMode = vk::PresentModeKHR::eFifo;	// eFifo always supported according to Vulkan spec
-	}
+	// SRS/rg3 + WP-RR8 (T1.4): set up Vulkan present mode based on vsync setting, VRR state, and surface features
+	const vk::PresentModeKHR presentMode = ChoosePresentMode( m_DeviceParams.vsyncEnabled );
+	m_ActivePresentMode = presentMode;
 
 	auto desc = vk::SwapchainCreateInfoKHR()
 				.setSurface( m_WindowSurface )
@@ -1441,7 +1861,24 @@ bool DeviceManager_VK::createSwapChain()
 		m_SwapChainImages.push_back( sci );
 	}
 
+	// P1-VK-SWAPCHAIN: Build acquire semaphore ring and per-swapchain-image render-finished semaphore pool.
+	const size_t acquireCount = std::max<size_t>( NUM_FRAME_DATA + 1, m_SwapChainImages.size() + 1 );
+	m_AcquireSemaphores.reserve( acquireCount );
+	for( size_t i = 0; i < acquireCount; i++ )
+	{
+		m_AcquireSemaphores.push_back( m_VulkanDevice.createSemaphore( vk::SemaphoreCreateInfo() ) );
+	}
+	m_AcquireSemaphoreIndex = 0;
+
+	m_RenderFinishedSemaphores.reserve( m_SwapChainImages.size() );
+	for( size_t i = 0; i < m_SwapChainImages.size(); i++ )
+	{
+		m_RenderFinishedSemaphores.push_back( m_VulkanDevice.createSemaphore( vk::SemaphoreCreateInfo() ) );
+	}
+
 	m_SwapChainIndex = 0;
+	m_SwapChainSuboptimalOrOutOfDate = false;
+	m_AcquiredThisFrame = false;
 
 	return true;
 }
@@ -1512,6 +1949,11 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 		m_DeviceParams.swapChainFormat = nvrhi::Format::BGRA8_UNORM;
 	}
 
+	if( m_DeviceParams.headless )
+	{
+		enabledExtensions.device.erase( VK_KHR_SWAPCHAIN_EXTENSION_NAME );
+	}
+
 	// add device extensions requested by the user
 	for( const std::string& name : m_DeviceParams.requiredVulkanDeviceExtensions )
 	{
@@ -1522,9 +1964,12 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 		optionalExtensions.device.insert( name );
 	}
 
-	CHECK( createWindowSurface() );
+	if( !m_DeviceParams.headless )
+	{
+		CHECK( createWindowSurface() );
+	}
 	CHECK( pickPhysicalDevice() );
-	CHECK( findQueueFamilies( m_VulkanPhysicalDevice, m_WindowSurface ) );
+	CHECK( findQueueFamilies( m_VulkanPhysicalDevice, m_DeviceParams.headless ? nullptr : m_WindowSurface ) );
 
 #if defined(__APPLE__) && defined( USE_MoltenVK )
 	// SRS - Get function pointer for retrieving MoltenVK advanced performance statistics in DeviceManager_VK::BeginFrame()
@@ -1571,7 +2016,83 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	deviceDesc.numDeviceExtensions = vecDeviceExt.size();
 	deviceDesc.bufferDeviceAddressSupported = m_RayBufferDeviceAddress;	// TRACK J ( WP-J33 ) + WP-RTSSR: true when the ray-query set is active ( r_rayTracing / r_bakeRayTracing ); the KHR name still informs NVRHI
 
-	m_NvrhiDevice = nvrhi::vulkan::createDevice( deviceDesc );
+	// WP-RR7 (T1.3): Load persistent native VkPipelineCache and inject via scoped dispatcher trampoline around createDevice()
+	std::vector<uint8_t> initialPipelineCacheData;
+	{
+		const auto cacheProps = m_VulkanPhysicalDevice.getProperties();
+		m_PipelineCacheVendorID = cacheProps.vendorID;
+		m_PipelineCacheDeviceID = cacheProps.deviceID;
+		m_PipelineCacheDriverVersion = cacheProps.driverVersion;
+		m_PipelineCacheApiVersion = cacheProps.apiVersion;
+		memcpy( m_PipelineCacheUUID, cacheProps.pipelineCacheUUID.data(), VK_UUID_SIZE );
+
+		char uuidHex[VK_UUID_SIZE * 2 + 1];
+		for( int u = 0; u < VK_UUID_SIZE; u++ )
+		{
+			idStr::snPrintf( uuidHex + u * 2, 3, "%02x", m_PipelineCacheUUID[u] );
+		}
+		uuidHex[VK_UUID_SIZE * 2] = '\0';
+
+		const idStr relCacheName = va( "generated/vk_driver_cache_%04x_%04x_%s.bin", m_PipelineCacheVendorID, m_PipelineCacheDeviceID, uuidHex );
+		if( fileSystem != nullptr && fileSystem->IsInitialized() )
+		{
+			m_PipelineCachePath = fileSystem->RelativePathToOSPath( relCacheName.c_str(), "fs_savepath" );
+			fileSystem->CreateOSPath( m_PipelineCachePath.c_str() );
+			PruneStaleVkDriverCaches( m_PipelineCachePath, m_PipelineCacheVendorID, m_PipelineCacheDeviceID );
+
+			FILE* fp = OpenVkCacheFile( m_PipelineCachePath.c_str(), "rb" );
+			if( fp != nullptr )
+			{
+				vkDriverCacheHeader_t hdr = {};
+				if( fread( &hdr, sizeof( hdr ), 1, fp ) == 1
+						&& hdr.magic == VK_DRIVER_CACHE_MAGIC
+						&& hdr.version == VK_DRIVER_CACHE_VERSION
+						&& hdr.vendorID == m_PipelineCacheVendorID
+						&& hdr.deviceID == m_PipelineCacheDeviceID
+						&& hdr.driverVersion == m_PipelineCacheDriverVersion
+						&& hdr.apiVersion == m_PipelineCacheApiVersion
+						&& hdr.buildTag == ComputeVkCacheBuildTag()
+						&& memcmp( hdr.pipelineCacheUUID, m_PipelineCacheUUID, VK_UUID_SIZE ) == 0
+						&& hdr.dataSize > 0u
+						&& hdr.dataSize <= ( 256u * 1024u * 1024u ) )
+				{
+					std::vector<uint8_t> blob( hdr.dataSize );
+					if( fread( blob.data(), 1, hdr.dataSize, fp ) == hdr.dataSize
+							&& fgetc( fp ) == EOF
+							&& ComputeVkCacheCrc32( blob.data(), blob.size() ) == hdr.dataCrc )
+					{
+						initialPipelineCacheData = std::move( blob );
+						m_LastSavedPipelineCacheSize = initialPipelineCacheData.size();
+						m_LastSavedPipelineCacheCrc = hdr.dataCrc;
+					}
+				}
+				fclose( fp );
+			}
+		}
+	}
+
+	{
+		ScopedVkPipelineCacheHook cacheHook( ( VkDevice )m_VulkanDevice,
+											 initialPipelineCacheData.empty() ? nullptr : initialPipelineCacheData.data(),
+											 initialPipelineCacheData.size() );
+		m_NvrhiDevice = nvrhi::vulkan::createDevice( deviceDesc );
+		if( m_NvrhiDevice != nullptr )
+		{
+			m_NvrhiPipelineCache = ScopedVkPipelineCacheHook::s_capturedCache;
+			if( ScopedVkPipelineCacheHook::s_usedInitialData )
+			{
+				common->Printf( "Vulkan pipeline cache: loaded %zu bytes from %s\n", initialPipelineCacheData.size(), m_PipelineCachePath.c_str() );
+			}
+			else if( m_NvrhiPipelineCache != VK_NULL_HANDLE )
+			{
+				common->Printf( "Vulkan pipeline cache: created fresh cache (%s)\n", m_PipelineCachePath.c_str() );
+			}
+		}
+		else
+		{
+			m_NvrhiPipelineCache = VK_NULL_HANDLE;
+		}
+	}
 
 	// ---- TRACK J ( WP-J33 ) + WP-RTSSR ----
 	if( m_DeviceParams.enableRayTracingExtensions && m_NvrhiDevice )
@@ -1613,8 +2134,10 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 		m_VulkanPhysicalDevice.getProperties2( &deviceProperties2 );
 
 		const vk::SubgroupFeatureFlags neededOperations = vk::SubgroupFeatureFlagBits::eBasic | vk::SubgroupFeatureFlagBits::eArithmetic | vk::SubgroupFeatureFlagBits::eBallot;
+		const vk::SubgroupFeatureFlags fragmentOperations = neededOperations | vk::SubgroupFeatureFlagBits::eQuad;
 		const bool hasNeededOps = ( subgroupProperties.supportedOperations & neededOperations ) == neededOperations;
-		m_DeviceParams.waveOps = hasNeededOps
+		const bool hasFragmentOps = ( subgroupProperties.supportedOperations & fragmentOperations ) == fragmentOperations;
+		m_DeviceParams.waveOps = hasFragmentOps
 								 && ( subgroupProperties.supportedStages & vk::ShaderStageFlagBits::eFragment ) == vk::ShaderStageFlagBits::eFragment;
 		// WP-R3: the froxel inject's wave cull runs these intrinsics in a compute shader, so the same sets must be
 		// supported in the compute stage; a device may offer them in one stage and not the other
@@ -1623,9 +2146,15 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	}
 	// ---- END TRACK F ----
 
-	//puncho start - R1.2: match nvrhi's volatile-buffer alignment even when push constants are disabled
+	//puncho start - R1.2 + WP-RR7 (T1.7): match nvrhi's volatile-buffer alignment even when push constants are disabled
 	const auto& limits = deviceProperties.limits;
 	m_DeviceParams.volatileConstantBufferAlignment = Max( ( uint32_t )limits.minUniformBufferOffsetAlignment, ( uint32_t )limits.nonCoherentAtomSize );
+	if( r_vkEmulateVendor.GetInteger() == 1 )
+	{
+		m_DeviceParams.volatileConstantBufferAlignment = Max( m_DeviceParams.volatileConstantBufferAlignment, 256u );
+		common->Printf( "r_vkEmulateVendor 1: emulating AMD Vulkan constraints (VENDOR_AMD, D24S8=off, volatileCBAlign=%u B)\n",
+						m_DeviceParams.volatileConstantBufferAlignment );
+	}
 	//puncho end
 	m_DeviceParams.maxNonUabSampledImages = Min( ( uint32_t )limits.maxPerStageDescriptorSampledImages, ( uint32_t )limits.maxDescriptorSetSampledImages );
 	{
@@ -1644,16 +2173,15 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 		m_DeviceParams.deviceLocalMemoryMB = bestDevHeap >> 20;
 	}
 
-	CHECK( createSwapChain() );
-
-	//m_BarrierCommandList = m_NvrhiDevice->createCommandList();		// SRS - no longer needed
-
-	// SRS - Give each swapchain image its own semaphore in case of overlap (e.g. MoltenVK async queue submit)
-	for( int i = 0; i < m_SwapChainImages.size(); i++ )
+	if( !m_DeviceParams.headless )
 	{
-		m_PresentSemaphoreQueue.push( m_VulkanDevice.createSemaphore( vk::SemaphoreCreateInfo() ) );
+		CHECK( createSwapChain() );
 	}
-	m_PresentSemaphore = m_PresentSemaphoreQueue.front();
+	else
+	{
+		m_SwapChainIndex = 0;
+		m_AcquiredThisFrame = false;
+	}
 
 	m_FrameWaitQuery = m_NvrhiDevice->createEventQuery();
 	m_NvrhiDevice->setEventQuery( m_FrameWaitQuery, nvrhi::CommandQueue::Graphics );
@@ -1680,18 +2208,13 @@ void DeviceManager_VK::DestroyDeviceAndSwapChain()
 
 	m_FrameWaitQuery = nullptr;
 
-	for( int i = 0; i < m_SwapChainImages.size(); i++ )
-	{
-		m_VulkanDevice.destroySemaphore( m_PresentSemaphoreQueue.front() );
-		m_PresentSemaphoreQueue.pop();
-	}
-	m_PresentSemaphore = vk::Semaphore();
-
-	//m_BarrierCommandList = nullptr;		// SRS - no longer needed
-
 	destroySwapChain();
 
+	// WP-RR7 (T1.3): persist native VkPipelineCache before destroying m_NvrhiDevice (which destroys m_Context.pipelineCache)
+	SaveDriverPipelineCache();
+
 	m_NvrhiDevice = nullptr;
+	m_NvrhiPipelineCache = VK_NULL_HANDLE;
 	m_ValidationLayer = nullptr;
 	m_RendererString.clear();
 
@@ -1750,22 +2273,87 @@ void DeviceManager_VK::BeginFrame()
 	}
 	commonLocal.SetRendererGpuMemoryMB( gpuMemoryAllocated / 1024 / 1024 );
 
-	const vk::Result res = m_VulkanDevice.acquireNextImageKHR( m_SwapChain,
-						   std::numeric_limits<uint64_t>::max(), // timeout
-						   m_PresentSemaphore,
-						   vk::Fence(),
-						   &m_SwapChainIndex );
+	m_AcquiredThisFrame = false;
 
-	assert( res == vk::Result::eSuccess || res == vk::Result::eSuboptimalKHR );
+	if( m_DeviceParams.headless )
+	{
+		m_SwapChainIndex = 0;
+		return;
+	}
 
-	m_NvrhiDevice->queueWaitForSemaphore( nvrhi::CommandQueue::Graphics, m_PresentSemaphore, 0 );
+	if( !m_SwapChain || m_SwapChainImages.empty() || m_AcquireSemaphores.empty() )
+	{
+		m_SwapChainSuboptimalOrOutOfDate = true;
+		return;
+	}
+
+	vk::Semaphore acquireSem = m_AcquireSemaphores[m_AcquireSemaphoreIndex];
+	m_AcquireSemaphoreIndex = ( m_AcquireSemaphoreIndex + 1 ) % m_AcquireSemaphores.size();
+
+	vk::Result res = m_VulkanDevice.acquireNextImageKHR( m_SwapChain,
+					 std::numeric_limits<uint64_t>::max(), // timeout
+					 acquireSem,
+					 vk::Fence(),
+					 &m_SwapChainIndex );
+
+	if( res == vk::Result::eErrorOutOfDateKHR )
+	{
+		m_SwapChainSuboptimalOrOutOfDate = true;
+		vk::SurfaceCapabilitiesKHR surfaceCaps = {};
+		if( m_VulkanPhysicalDevice.getSurfaceCapabilitiesKHR( m_WindowSurface, &surfaceCaps ) == vk::Result::eSuccess
+				&& surfaceCaps.maxImageExtent.width > 0 && surfaceCaps.maxImageExtent.height > 0 )
+		{
+			if( surfaceCaps.currentExtent.width != std::numeric_limits<uint32_t>::max()
+					&& surfaceCaps.currentExtent.width > 0 && surfaceCaps.currentExtent.height > 0 )
+			{
+				m_DeviceParams.backBufferWidth = surfaceCaps.currentExtent.width;
+				m_DeviceParams.backBufferHeight = surfaceCaps.currentExtent.height;
+			}
+			BackBufferResizing();
+			ResizeSwapChain();
+			GetWindowDimensions( glConfig.nativeScreenWidth, glConfig.nativeScreenHeight );
+			BackBufferResized();
+
+			if( m_SwapChain && !m_SwapChainImages.empty() && !m_AcquireSemaphores.empty() )
+			{
+				acquireSem = m_AcquireSemaphores[m_AcquireSemaphoreIndex];
+				m_AcquireSemaphoreIndex = ( m_AcquireSemaphoreIndex + 1 ) % m_AcquireSemaphores.size();
+				res = m_VulkanDevice.acquireNextImageKHR( m_SwapChain,
+					  std::numeric_limits<uint64_t>::max(), // timeout
+					  acquireSem,
+					  vk::Fence(),
+					  &m_SwapChainIndex );
+			}
+		}
+	}
+
+	if( res == vk::Result::eSuccess || res == vk::Result::eSuboptimalKHR )
+	{
+		m_AcquiredThisFrame = true;
+		if( res == vk::Result::eSuboptimalKHR )
+		{
+			m_SwapChainSuboptimalOrOutOfDate = true;
+		}
+		m_NvrhiDevice->queueWaitForSemaphore( nvrhi::CommandQueue::Graphics, acquireSem, 0 );
+	}
+	else
+	{
+		m_SwapChainSuboptimalOrOutOfDate = true;
+		if( !m_SwapChainImages.empty() && m_SwapChainIndex >= m_SwapChainImages.size() )
+		{
+			m_SwapChainIndex = 0;
+		}
+	}
 }
 
 void DeviceManager_VK::EndFrame()
 {
 	OPTICK_CATEGORY( "Vulkan_EndFrame", Optick::Category::Wait );
 
-	m_NvrhiDevice->queueSignalSemaphore( nvrhi::CommandQueue::Graphics, m_PresentSemaphore, 0 );
+	if( m_AcquiredThisFrame && m_SwapChainIndex < m_RenderFinishedSemaphores.size() )
+	{
+		m_NvrhiDevice->queueSignalSemaphore( nvrhi::CommandQueue::Graphics, m_RenderFinishedSemaphores[m_SwapChainIndex], 0 );
+	}
 
 	// SRS - Don't need barrier commandlist if EndFrame() is called before executeCommandList() in idRenderBackend::GL_EndFrame()
 	//m_BarrierCommandList->open(); // umm...
@@ -1787,35 +2375,39 @@ void DeviceManager_VK::Present()
 	OPTICK_CATEGORY( "Vulkan_Present", Optick::Category::Wait );
 	OPTICK_TAG( "Frame", idLib::frameNumber - 1 );
 
-	void* pNext = nullptr;
-#if USE_OPTICK
-	// SRS - if display timing enabled, define the presentID for labeling the Optick GPU VSync / Present queue
-	vk::PresentTimeGOOGLE presentTime = vk::PresentTimeGOOGLE()
-										.setPresentID( idLib::frameNumber - 1 );
-	vk::PresentTimesInfoGOOGLE presentTimesInfo = vk::PresentTimesInfoGOOGLE()
-			.setSwapchainCount( 1 )
-			.setPTimes( &presentTime );
-	if( displayTimingEnabled )
+	if( m_AcquiredThisFrame && m_SwapChain && m_SwapChainIndex < m_RenderFinishedSemaphores.size() )
 	{
-		pNext = &presentTimesInfo;
-	}
+		void* pNext = nullptr;
+#if USE_OPTICK
+		// SRS - if display timing enabled, define the presentID for labeling the Optick GPU VSync / Present queue
+		vk::PresentTimeGOOGLE presentTime = vk::PresentTimeGOOGLE()
+											.setPresentID( idLib::frameNumber - 1 );
+		vk::PresentTimesInfoGOOGLE presentTimesInfo = vk::PresentTimesInfoGOOGLE()
+				.setSwapchainCount( 1 )
+				.setPTimes( &presentTime );
+		if( displayTimingEnabled )
+		{
+			pNext = &presentTimesInfo;
+		}
 #endif
 
-	vk::PresentInfoKHR info = vk::PresentInfoKHR()
-							  .setWaitSemaphoreCount( 1 )
-							  .setPWaitSemaphores( &m_PresentSemaphore )
-							  .setSwapchainCount( 1 )
-							  .setPSwapchains( &m_SwapChain )
-							  .setPImageIndices( &m_SwapChainIndex )
-							  .setPNext( pNext );
+		vk::Semaphore renderFinishedSem = m_RenderFinishedSemaphores[m_SwapChainIndex];
+		vk::PresentInfoKHR info = vk::PresentInfoKHR()
+								  .setWaitSemaphoreCount( 1 )
+								  .setPWaitSemaphores( &renderFinishedSem )
+								  .setSwapchainCount( 1 )
+								  .setPSwapchains( &m_SwapChain )
+								  .setPImageIndices( &m_SwapChainIndex )
+								  .setPNext( pNext );
 
-	const vk::Result res = m_PresentQueue.presentKHR( &info );
-	assert( res == vk::Result::eSuccess || res == vk::Result::eErrorOutOfDateKHR || res == vk::Result::eSuboptimalKHR );
-
-	// SRS - Cycle the semaphore queue and setup m_PresentSemaphore for the next swapchain image
-	m_PresentSemaphoreQueue.pop();
-	m_PresentSemaphoreQueue.push( m_PresentSemaphore );
-	m_PresentSemaphore = m_PresentSemaphoreQueue.front();
+		const vk::Result res = m_PresentQueue.presentKHR( &info );
+		if( res == vk::Result::eErrorOutOfDateKHR || res == vk::Result::eSuboptimalKHR )
+		{
+			m_SwapChainSuboptimalOrOutOfDate = true;
+		}
+		assert( res == vk::Result::eSuccess || res == vk::Result::eErrorOutOfDateKHR || res == vk::Result::eSuboptimalKHR );
+	}
+	m_AcquiredThisFrame = false;
 
 	// SRS - The following event queries provide explicit CPU/GPU synchronization (supports validation layer if enabled)
 	if constexpr( NUM_FRAME_DATA > 2 )
@@ -1829,11 +2421,11 @@ void DeviceManager_VK::Present()
 	m_NvrhiDevice->resetEventQuery( m_FrameWaitQuery );
 	m_NvrhiDevice->setEventQuery( m_FrameWaitQuery, nvrhi::CommandQueue::Graphics );
 
-	if constexpr( NUM_FRAME_DATA < 3 )
+	if( NUM_FRAME_DATA < 3 || m_DeviceParams.headless )
 	{
 		OPTICK_CATEGORY( "Vulkan_Sync2", Optick::Category::Wait );
 
-		// SRS - For double buffering, sync on current frame's command queue completion
+		// SRS - For double buffering or synchronous headless bridge rendering, sync on current frame's command queue completion
 		m_NvrhiDevice->waitEventQuery( m_FrameWaitQuery );
 	}
 
@@ -1890,6 +2482,104 @@ void DeviceManager_VK::Present()
 		}
 	}
 #endif
+}
+
+void DeviceManager_VK::SaveDriverPipelineCache()
+{
+	if( !m_VulkanDevice || m_NvrhiPipelineCache == VK_NULL_HANDLE || m_PipelineCachePath.IsEmpty() )
+	{
+		return;
+	}
+
+	size_t dataSize = 0;
+	vk::Result res = m_VulkanDevice.getPipelineCacheData( vk::PipelineCache( m_NvrhiPipelineCache ), &dataSize, nullptr );
+	if( res != vk::Result::eSuccess || dataSize == 0 || dataSize > ( 256u * 1024u * 1024u ) )
+	{
+		return;
+	}
+
+	std::vector<uint8_t> data( dataSize );
+	res = m_VulkanDevice.getPipelineCacheData( vk::PipelineCache( m_NvrhiPipelineCache ), &dataSize, data.data() );
+	if( res == vk::Result::eIncomplete )
+	{
+		// Cache grew between size query and readback; retry once with updated size.
+		size_t retrySize = 0;
+		res = m_VulkanDevice.getPipelineCacheData( vk::PipelineCache( m_NvrhiPipelineCache ), &retrySize, nullptr );
+		if( res != vk::Result::eSuccess || retrySize == 0 || retrySize > ( 256u * 1024u * 1024u ) )
+		{
+			return;
+		}
+		data.resize( retrySize );
+		dataSize = retrySize;
+		res = m_VulkanDevice.getPipelineCacheData( vk::PipelineCache( m_NvrhiPipelineCache ), &dataSize, data.data() );
+	}
+	if( res != vk::Result::eSuccess || dataSize == 0 )
+	{
+		return;
+	}
+	data.resize( dataSize );
+
+	const uint32_t crc = ComputeVkCacheCrc32( data.data(), data.size() );
+	if( data.size() == m_LastSavedPipelineCacheSize && crc == m_LastSavedPipelineCacheCrc )
+	{
+		return;
+	}
+
+	vkDriverCacheHeader_t hdr = {};
+	hdr.magic = VK_DRIVER_CACHE_MAGIC;
+	hdr.version = VK_DRIVER_CACHE_VERSION;
+	hdr.vendorID = m_PipelineCacheVendorID;
+	hdr.deviceID = m_PipelineCacheDeviceID;
+	hdr.driverVersion = m_PipelineCacheDriverVersion;
+	hdr.apiVersion = m_PipelineCacheApiVersion;
+	hdr.buildTag = ComputeVkCacheBuildTag();
+	hdr.dataSize = static_cast<uint32_t>( data.size() );
+	hdr.dataCrc = crc;
+	memcpy( hdr.pipelineCacheUUID, m_PipelineCacheUUID, VK_UUID_SIZE );
+
+	const idStr tmpPath = m_PipelineCachePath + ".tmp";
+	if( fileSystem != nullptr && fileSystem->IsInitialized() )
+	{
+		fileSystem->CreateOSPath( tmpPath.c_str() );
+	}
+
+	FILE* fp = OpenVkCacheFile( tmpPath.c_str(), "wb" );
+	if( fp == nullptr )
+	{
+		return;
+	}
+
+	const bool wroteHeader = ( fwrite( &hdr, sizeof( hdr ), 1, fp ) == 1 );
+	const bool wroteData = wroteHeader && ( fwrite( data.data(), 1, data.size(), fp ) == data.size() );
+	const bool flushed = wroteData && ( fflush( fp ) == 0 );
+	const bool closed = ( fclose( fp ) == 0 ) && flushed;
+	if( !closed )
+	{
+		RemoveVkCacheFile( tmpPath.c_str() );
+		return;
+	}
+
+	bool moved = false;
+#if defined( _WIN32 )
+	const std::wstring wTmp = NarrowToWidePath( tmpPath.c_str() );
+	const std::wstring wDst = NarrowToWidePath( m_PipelineCachePath.c_str() );
+	if( !wTmp.empty() && !wDst.empty() )
+	{
+		moved = ( MoveFileExW( wTmp.c_str(), wDst.c_str(), MOVEFILE_REPLACE_EXISTING ) != 0 );
+	}
+#else
+	moved = ( rename( tmpPath.c_str(), m_PipelineCachePath.c_str() ) == 0 );
+#endif
+	if( moved )
+	{
+		m_LastSavedPipelineCacheSize = data.size();
+		m_LastSavedPipelineCacheCrc = crc;
+		common->Printf( "Vulkan pipeline cache: saved %zu bytes to %s\n", data.size(), m_PipelineCachePath.c_str() );
+	}
+	else
+	{
+		RemoveVkCacheFile( tmpPath.c_str() );
+	}
 }
 
 DeviceManager* DeviceManager::CreateVK()

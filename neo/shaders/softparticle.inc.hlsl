@@ -13,8 +13,8 @@
 #include "vulkan.hlsli"
 
 // C++ mirror: softParticleParms_t in neo/renderer/RenderBackend.h (16 bytes): per-VIEW values only, written once a view.
-// The per-stage values ride the spare lanes of pc.rpAlphaTest ( y invDistance, z blendRule, w debug ); the caller
-// includes renderParmSet4.inc.hlsl before this file, so pc is in scope here.
+// WP-SFX2 (SFX-D6/D8): per-stage values live in pc.rpTexGen0T.xyz ( x invDistance, y blendRule, z debug; .w is WP-SFX1 uniformSpriteFrame );
+// the caller includes renderParmSet4.inc.hlsl before this file, so pc is in scope here.
 struct softParticleParms_t
 {
 	float4 viewParms;	// x = depthZ ( P[14] ), y = depthW ( P[10] ), z = nearStart, w = invNearLength ( 0 = off )
@@ -50,14 +50,14 @@ float SoftParticleFade( float4 svPosition )
 {
 	const float sceneDepth = SoftParticleViewDepth( t_SoftParticleDepth.Load( int3( int2( svPosition.xy ), 0 ) ) );
 	const float fragDepth  = SoftParticlePixelViewDepth( svPosition );
-	const float fDepth = saturate( ( sceneDepth - fragDepth ) * pc.rpAlphaTest.y );
+	const float fDepth = saturate( ( sceneDepth - fragDepth ) * pc.rpTexGen0T.x );
 	const float fNear  = ( softParticleParms.viewParms.w > 0.0 ) ? saturate( ( fragDepth - softParticleParms.viewParms.z ) * softParticleParms.viewParms.w ) : 1.0;
 	return fDepth * fNear;
 }
 
 float4 SoftParticleApply( float4 color, float4 svPosition )
 {
-	const float debugMode = pc.rpAlphaTest.w;
+	const float debugMode = pc.rpTexGen0T.z;
 	if( debugMode >= 1.5 )
 	{
 		// 2 = soft (green), 3 = marked but hard (red); no depth load so safe even when depth is invalid
@@ -70,7 +70,7 @@ float4 SoftParticleApply( float4 color, float4 svPosition )
 		return float4( f, f, f, 1.0 );
 	}
 
-	const float rule = pc.rpAlphaTest.z;
+	const float rule = pc.rpTexGen0T.y;
 	if( rule < 0.5 )
 	{
 		color.a *= f;

@@ -141,9 +141,10 @@ the view origin of a probe's capture being the probe, turned by the wobble sky's
 ==================
 */
 static int R_RayBakeCube( idImage* image );
+static constexpr uint32 RB_STAGE_LINEAR_COLOR = ( 1u << 14 );	// WP-EMISSIVE (SFX-D2): matches raybake.inc.hlsl
 
 static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, const renderEntity_t& parms, const renderView_t& view, bool allowSky,
-								  idList<rbStage_t, TAG_RENDER>& stages, rbStats_t& stats )
+								  bool skipEmissiveForProxy, idList<rbStage_t, TAG_RENDER>& stages, rbStats_t& stats )
 {
 	for( int st = 0; st < shader->GetNumStages(); st++ )
 	{
@@ -183,15 +184,15 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, c
 			stats.stagesBlendUnknown++;
 			continue;
 		}
-		// GL_Color's clamp ( part F: part C took the registers unclamped )
-		for( int i = 0; i < 4; i++ )
-		{
-			color[i] = idMath::ClampFloat( 0.0f, 1.0f, color[i] );
-		}
 		rbStage_t rs;
 		memset( &rs, 0, sizeof( rs ) );
 		if( sky )
 		{
+			// GL_Color's clamp ( part F: part C took the registers unclamped ); cubes/skies stay on the legacy sRGB path
+			for( int i = 0; i < 4; i++ )
+			{
+				color[i] = idMath::ClampFloat( 0.0f, 1.0f, color[i] );
+			}
 			const int slot = ( allowSky && rb.drawSky ) ? R_RayBakeCube( stage->texture.image ) : -1;
 			if( slot < 0 )
 			{
@@ -261,16 +262,41 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, c
 		}
 		else
 		{
-			const bool isEmissiveStage = ( stage->isEmissive != 0 && shader->IsEmissive()
-											&& !shader->HasGui() && parms.gui[0] == NULL && parms.gui[1] == NULL && parms.gui[2] == NULL );
+			const bool isGui = ( shader->HasGui() || parms.gui[0] != NULL || parms.gui[1] != NULL || parms.gui[2] != NULL );
+			const bool isEmissiveStage = ( stage->isEmissive != 0 && shader->IsEmissive() && !isGui );
+			// WP-EMISSIVE-LIGHTS (SFX-D13, F1 P0-1): inverted bake rule — skip 0th-bounce direct panel emission
+			// for surfaces covered by an active Tier-1 proxy light (the proxy light itself provides direct + bounce).
+			if( isEmissiveStage && skipEmissiveForProxy )
+			{
+				continue;
+			}
 			float totalScale = 1.0f;
 			if( isEmissiveStage )
 			{
-				totalScale = Max( 0.0f, regs[ shader->GetEmissiveScaleReg() ] * r_emissiveScale.GetFloat()
-											* regs[ shader->GetEmissiveBakeReg() ] * r_bakeEmissiveScale.GetFloat() );
+				const bool isBeamOrMd3 = ( parms.hModel != NULL && parms.hModel->UsesLegacyModelParms() );
+				const float scaleRegVal = isBeamOrMd3 ? regs[ shader->GetEmissiveBaseReg() ] : regs[ shader->GetEmissiveScaleReg() ];
+				const float bakeRegVal = isBeamOrMd3 ? 1.0f : regs[ shader->GetEmissiveBakeReg() ];
+				totalScale = Max( 0.0f, scaleRegVal * r_emissiveScale.GetFloat()
+											* bakeRegVal * r_bakeEmissiveScale.GetFloat() );
 				if( totalScale <= 0.0f )
 				{
 					continue;
+				}
+			}
+			// WP-EMISSIVE (SFX-D2): flag-gated physical linear stage color (excludes RB_STAGE_CUBE & GUIs)
+			const bool useLinearStageColor = !isGui && R_StageEligibleForLinearColor( shader, stage, regs, bits );
+			if( useLinearStageColor )
+			{
+				if( !R_EvalLinearStageColor( shader, stage, regs, NULL, true, color ) )
+				{
+					continue;
+				}
+			}
+			else
+			{
+				for( int i = 0; i < 4; i++ )
+				{
+					color[i] = idMath::ClampFloat( 0.0f, 1.0f, color[i] );
 				}
 			}
 			rs.image[0] = R_RayBakeImage( stage->texture.image, globalImages->whiteImage );
@@ -303,7 +329,7 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, c
 				}
 				// Use the base stage's sampler code (rs.image[2]) to match texture_color.ps.hlsl:116 (s_Sampler)
 				const uint32 specMeta = ( maskMode & 0xFu ) | ( rs.image[2] << 4 );
-				rs.image[1] = ( uint32 )blend | RB_STAGE_EMISSIVE;
+				rs.image[1] = ( uint32 )blend | RB_STAGE_EMISSIVE | ( useLinearStageColor ? RB_STAGE_LINEAR_COLOR : 0u );
 				rs.cube.x = totalScale;
 				rs.cube.y = maskStrength;
 				memcpy( &rs.cube.z, &specIdx, sizeof( specIdx ) );
@@ -311,7 +337,7 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, c
 			}
 			else
 			{
-				rs.image[1] = ( uint32 )blend;
+				rs.image[1] = ( uint32 )blend | ( useLinearStageColor ? RB_STAGE_LINEAR_COLOR : 0u );
 			}
 			R_RayBakeStageMatrix( stage, regs, rs.s, rs.t );
 			rs.color = color;
@@ -388,13 +414,8 @@ static uint32 R_RayBakeImage( idImage* image, idImage* fallback )
 	}
 	// the table is untracked ( Neon, part C review 2 ): only a loaded plain 2D texture in the shader-resource state for good
 	// may go in; a render target, a cube, an array, a multisampled image or one with no texture takes the fallback
-	// If the image is not yet loaded, return false so R_RayBakeSetLightFilter falls back to a full build (which loads it)
-	if( !image->IsLoaded() )
-	{
-		return false;
-	}
 	const idImageOpts& opts = image->GetOpts();
-	if( image->GetTextureHandle() == NULL || opts.textureType != DTT_2D || opts.isRenderTarget || opts.samples > 1 )
+	if( !image->IsLoaded() || image->GetTextureHandle() == NULL || opts.textureType != DTT_2D || opts.isRenderTarget || opts.samples > 1 )
 	{
 		rb.stats.imagesRefused++;
 		if( image == fallback )
@@ -402,6 +423,18 @@ static uint32 R_RayBakeImage( idImage* image, idImage* fallback )
 			fallback = globalImages->whiteImage;
 		}
 		image = fallback;
+		if( image != NULL && !image->IsLoaded() )
+		{
+			image->ActuallyLoadImage( false, rb.cmd );
+		}
+		if( image == NULL || !image->IsLoaded() || image->GetTextureHandle() == NULL )
+		{
+			image = globalImages->whiteImage;
+			if( !image->IsLoaded() )
+			{
+				image->ActuallyLoadImage( false, rb.cmd );
+			}
+		}
 		index = rb.images.FindIndex( image );
 		if( index >= 0 )
 		{
@@ -560,7 +593,7 @@ static void R_RayBakeInteractions( const idMaterial* shader, const float* regs, 
 			out.images[3] |= RB_INTER_DIFFUSE_BLACK;		// part D: the ambient pass skips it ( its specular is 0 in a grid capture )
 		}
 		const idImageOpts& diffOpts = rb.images[out.images[1]]->GetOpts();
-		if( diffOpts.format == FMT_BC7_SRGB || diffOpts.colorFormat != CFM_YCOCG_DXT5 )
+		if( R_IsHardwareSrgbFormat( diffOpts.format ) || diffOpts.colorFormat != CFM_YCOCG_DXT5 )
 		{
 			out.images[3] |= RB_INTER_DIFFUSE_BC7;		// linear / non-YCoCg diffuse: skip YCoCg decode
 		}
@@ -733,6 +766,10 @@ In the order of the render world's lists, so a bake does not depend on anything 
 */
 static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view, rbCategory_t* cats, rbGather_t& g, rbStats_t& stats, const rayBakeLightFilter_t* filter, bool preloadAllLightImages )
 {
+	// WP-EMISSIVE-LIGHTS (SFX-D13, F1 P0-1): sync Tier-1 proxy lights before gathering so console toggles
+	// (e.g. "r_emissiveLights 2; bakeLightGrids") take effect immediately without waiting for a render view.
+	world->UpdateEmissiveProxyLights( NULL, &view );
+	const bool proxiesActive = world->AreEmissiveProxiesActive();
 	const int numAreas = world->NumAreas();
 
 	// the lights: everything a light-grid capture lights with ( fog and blend lights are drawn after, bite 8 ). Each
@@ -952,6 +989,22 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 				// GL_Color clamps a blend light's colour to 0..1 ( BlendLight; part D, Neon D10 )
 				rec.color.Set( idMath::ClampFloat( 0.0f, 1.0f, regs[reg[0]] ), idMath::ClampFloat( 0.0f, 1.0f, regs[reg[1]] ), idMath::ClampFloat( 0.0f, 1.0f, regs[reg[2]] ), idMath::ClampFloat( 0.0f, 1.0f, regs[reg[3]] ) );
 			}
+			else if( R_IsEmissiveProxyLight( light ) )
+			{
+				// WP-EMISSIVE-LIGHTS (SFX-D13, F1 P0-1): evaluate exact baked proxy radiance including
+				// panelBake * regs[GetEmissiveBakeReg()] * r_bakeEmissiveScale (immune to r_lightScale drift).
+				const emissiveProxyLight_t* proxy = world->FindEmissiveProxyByLightHandle( l );
+				if( proxy == NULL || !proxiesActive )
+				{
+					continue;
+				}
+				const idVec3 bakeL = world->EvaluateEmissiveProxyRadiance( *proxy, &view, true, reference );
+				if( bakeL.x <= 0.0f && bakeL.y <= 0.0f && bakeL.z <= 0.0f )
+				{
+					continue;
+				}
+				rec.color.Set( bakeL.x, bakeL.y, bakeL.z, base.color.w );
+			}
 			else
 			{
 				rec.color.Set( LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[0]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[1]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[2]], base.color.w );
@@ -1078,7 +1131,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 
 		const bool mirrored = parms.axis.Determinant() < 0.0f;
 		const bool worldModel = parms.hModel->IsStaticWorldModel();		// review stage 2: an area model ( the BSP's surfaces )
-		const int worldAreaNum = ( worldModel && world->HasEmissivePanels() ) ? world->AreaNumForWorldModel( parms.hModel ) : -1;
+		const int worldAreaNum = ( worldModel && ( world->HasEmissivePanels() || proxiesActive ) ) ? world->AreaNumForWorldModel( parms.hModel ) : -1;
 		if( mirrored )
 		{
 			stats.mirroredEntities++;
@@ -1450,7 +1503,8 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			{
 				// part F: sky stages only on a surface the shade colours itself ( an additive or filter surface's stages are summed
 				// or multiplied in the trace by RB_AdditiveColor and RB_FilterSlope, which read 2D stages only )
-				R_RayBakeUnlitStages( shader, regs.Ptr(), parms, view, vis == RB_VIS_OPAQUE || vis == RB_VIS_ALPHA, g.stages, stats );
+				const bool skipEmissiveForProxy = proxiesActive && worldAreaNum >= 0 && world->IsAreaSurfaceCoveredByEmissiveProxy( worldAreaNum, s );
+				R_RayBakeUnlitStages( shader, regs.Ptr(), parms, view, vis == RB_VIS_OPAQUE || vis == RB_VIS_ALPHA, skipEmissiveForProxy, g.stages, stats );
 			}
 			rs.numStage = g.stages.Num() - rs.firstStage;
 			g.surfaces.Append( rs );
@@ -2179,7 +2233,26 @@ bool R_RayBakeSetLightFilter( idRenderWorldLocal* world, const renderView_t& vie
 			}
 			recordLight_t rec = base;
 			int stageFlags = flags;
-			rec.color.Set( LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[0]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[1]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[2]], base.color.w );
+			if( R_IsEmissiveProxyLight( light ) )
+			{
+				// WP-EMISSIVE-LIGHTS (SFX-D13, F1 P0-1, F1 P1-12): WP-J29 light-set pass keeps proxy lights
+				// with exact panelBake * regs[GetEmissiveBakeReg()] * r_bakeEmissiveScale scaling.
+				const emissiveProxyLight_t* proxy = world->FindEmissiveProxyByLightHandle( l );
+				if( proxy == NULL || !world->AreEmissiveProxiesActive() )
+				{
+					continue;
+				}
+				const idVec3 bakeL = world->EvaluateEmissiveProxyRadiance( *proxy, &view, true, filter->reference );
+				if( bakeL.x <= 0.0f && bakeL.y <= 0.0f && bakeL.z <= 0.0f )
+				{
+					continue;
+				}
+				rec.color.Set( bakeL.x, bakeL.y, bakeL.z, base.color.w );
+			}
+			else
+			{
+				rec.color.Set( LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[0]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[1]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[2]], base.color.w );
+			}
 			if( stage->texture.hasMatrix && !emitter )
 			{
 				float matrix[16];

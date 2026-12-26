@@ -113,6 +113,11 @@ idImage::idImage
 idImage::idImage( const char* name ) : imgName( name )
 {
 	texture.Reset();
+	for( int i = 0; i < NUM_FRAME_DATA; i++ )
+	{
+		scratchRingTextures[i].Reset();
+	}
+	scratchRingIndex = 0;
 
 #if defined( USE_AMD_ALLOCATOR )
 	image = VK_NULL_HANDLE;
@@ -277,14 +282,215 @@ void idImage::CopyDepthbuffer( int x, int y, int imageWidth, int imageHeight )
 	backEnd.pc.c_copyFrameBuffer++;
 }
 
+namespace
+{
+	struct subImageTempTexEntry_t
+	{
+		nvrhi::IDevice*			device = nullptr;
+		nvrhi::Format			format = nvrhi::Format::UNKNOWN;
+		uint32					width = 0;
+		uint32					height = 0;
+		uint64					lastUseSeq = 0;
+		nvrhi::TextureHandle	texture;
+	};
+
+	static const int SUBIMAGE_TEMP_POOL_SIZE = 8;
+	static subImageTempTexEntry_t s_subImageTempPool[ SUBIMAGE_TEMP_POOL_SIZE ];
+	static uint64 s_subImageTempSeq = 0;
+
+	static nvrhi::ITexture* GetOrCreateSubImageTempTexture( nvrhi::IDevice* device, nvrhi::Format format, uint32 width, uint32 height )
+	{
+		if( device == nullptr || width == 0u || height == 0u )
+		{
+			return nullptr;
+		}
+
+		// Reset cached temp textures if the NVRHI device changed (e.g. vid_restart).
+		for( int i = 0; i < SUBIMAGE_TEMP_POOL_SIZE; i++ )
+		{
+			if( s_subImageTempPool[i].texture && s_subImageTempPool[i].device != device )
+			{
+				idImage::ClearSubImageUploadCache();
+				break;
+			}
+		}
+
+		int lruIdx = 0;
+		uint64 lruSeq = UINT64_MAX;
+		for( int i = 0; i < SUBIMAGE_TEMP_POOL_SIZE; i++ )
+		{
+			subImageTempTexEntry_t& entry = s_subImageTempPool[i];
+			if( entry.texture && entry.format == format && entry.width == width && entry.height == height )
+			{
+				entry.lastUseSeq = ++s_subImageTempSeq;
+				return entry.texture.Get();
+			}
+			if( !entry.texture )
+			{
+				lruIdx = i;
+				lruSeq = 0;
+			}
+			else if( entry.lastUseSeq < lruSeq )
+			{
+				lruSeq = entry.lastUseSeq;
+				lruIdx = i;
+			}
+		}
+
+		nvrhi::TextureDesc tempDesc;
+		tempDesc.dimension = nvrhi::TextureDimension::Texture2D;
+		tempDesc.width = width;
+		tempDesc.height = height;
+		tempDesc.depth = 1;
+		tempDesc.arraySize = 1;
+		tempDesc.mipLevels = 1;
+		tempDesc.format = format;
+		tempDesc.initialState = nvrhi::ResourceStates::CopySource;
+		tempDesc.keepInitialState = true;
+		tempDesc.debugName = "SubImageUploadTemp";
+
+		nvrhi::TextureHandle created = device->createTexture( tempDesc );
+		if( !created )
+		{
+			return nullptr;
+		}
+
+		subImageTempTexEntry_t& slot = s_subImageTempPool[lruIdx];
+		slot.device = device;
+		slot.format = format;
+		slot.width = width;
+		slot.height = height;
+		slot.lastUseSeq = ++s_subImageTempSeq;
+		slot.texture = created;
+		return slot.texture.Get();
+	}
+}
+
+void idImage::ClearSubImageUploadCache()
+{
+	for( int i = 0; i < SUBIMAGE_TEMP_POOL_SIZE; i++ )
+	{
+		s_subImageTempPool[i].texture.Reset();
+		s_subImageTempPool[i].device = nullptr;
+		s_subImageTempPool[i].format = nvrhi::Format::UNKNOWN;
+		s_subImageTempPool[i].width = 0;
+		s_subImageTempPool[i].height = 0;
+		s_subImageTempPool[i].lastUseSeq = 0;
+	}
+	s_subImageTempSeq = 0;
+}
+
 /*
 ========================
 idImage::SubImageUpload
+WP-RR11: Full-slice writeTexture fast path + partial-rect reusable device-local temp texture copyTexture path.
+CRITICAL: Callers MUST NOT invoke this inside an active Vulkan/DX12 render pass.
 ========================
 */
 void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int height, const void* pic, nvrhi::ICommandList* commandList, int pixelPitch )
 {
-	assert( x >= 0 && y >= 0 && mipLevel >= 0 && width >= 0 && height >= 0 && mipLevel < opts.numLevels );
+	if( width <= 0 || height <= 0 || pic == NULL || !texture )
+	{
+		return;
+	}
+
+	assert( x >= 0 && y >= 0 && z >= 0 && mipLevel >= 0 && mipLevel < opts.numLevels );
+	if( x < 0 || y < 0 || z < 0 || mipLevel < 0 || mipLevel >= opts.numLevels )
+	{
+		return;
+	}
+
+	const nvrhi::TextureDesc& desc = texture->getDesc();
+	const uint32 mipWidth = Max( 1u, desc.width >> mipLevel );
+	const uint32 mipHeight = Max( 1u, desc.height >> mipLevel );
+
+	if( ( uint32 )x >= mipWidth || ( uint32 )y >= mipHeight || ( uint32 )z >= desc.arraySize )
+	{
+		return;
+	}
+
+	const uint32 uploadW = Min( ( uint32 )width, mipWidth - ( uint32 )x );
+	const uint32 uploadH = Min( ( uint32 )height, mipHeight - ( uint32 )y );
+	if( uploadW == 0u || uploadH == 0u )
+	{
+		return;
+	}
+
+	const nvrhi::FormatInfo& fmtInfo = nvrhi::getFormatInfo( desc.format );
+	const uint32 blockSize = Max( 1u, ( uint32 )fmtInfo.blockSize );
+	if( blockSize > 1u )
+	{
+		const bool originAligned = ( ( ( uint32 )x % blockSize ) == 0u ) && ( ( ( uint32 )y % blockSize ) == 0u );
+		const bool widthValid = ( ( uploadW % blockSize ) == 0u ) || ( ( uint32 )x + uploadW == mipWidth );
+		const bool heightValid = ( ( uploadH % blockSize ) == 0u ) || ( ( uint32 )y + uploadH == mipHeight );
+		if( !originAligned || !widthValid || !heightValid )
+		{
+			static int s_bcAlignWarnCount = 0;
+			if( s_bcAlignWarnCount < 16 )
+			{
+				s_bcAlignWarnCount++;
+				common->Warning( "idImage::SubImageUpload('%s'): misaligned BC partial rect (%d,%d %ux%u) on %ux%u mip %d (blockSize=%u)",
+								 GetName(), x, y, uploadW, uploadH, mipWidth, mipHeight, mipLevel, blockSize );
+			}
+			return;
+		}
+	}
+
+	const int srcWidthForPitch = ( pixelPitch > 0 ) ? pixelPitch : width;
+	const size_t srcRowPitch = ( size_t )GetRowPitch( opts.format, srcWidthForPitch );
+	if( srcRowPitch == 0 )
+	{
+		return;
+	}
+
+	nvrhi::CommandListHandle localCommandList;
+	nvrhi::ICommandList* cl = commandList;
+	if( cl == NULL )
+	{
+		localCommandList = deviceManager->GetDevice()->createCommandList();
+		cl = localCommandList.Get();
+		cl->open();
+	}
+
+	if( x == 0 && y == 0 && uploadW == mipWidth && uploadH == mipHeight )
+	{
+		// Full-slice fast path
+		cl->writeTexture( texture, ( uint32 )z, ( uint32 )mipLevel, pic, srcRowPitch );
+	}
+	else
+	{
+		// Partial-rect path via reusable device-local temp texture + writeTexture + copyTexture.
+		// Avoids Vulkan non-coherent mapStagingTexture flush hazards and per-call staging churn.
+		nvrhi::ITexture* tempTex = GetOrCreateSubImageTempTexture( deviceManager->GetDevice(), desc.format, uploadW, uploadH );
+		if( tempTex != nullptr )
+		{
+			cl->writeTexture( tempTex, 0, 0, pic, srcRowPitch );
+
+			nvrhi::TextureSlice dstSlice;
+			dstSlice.setOrigin( ( uint32 )x, ( uint32 )y, 0 )
+					.setSize( uploadW, uploadH, 1 )
+					.setMipLevel( ( uint32 )mipLevel )
+					.setArraySlice( ( uint32 )z );
+
+			nvrhi::TextureSlice srcSlice;
+			srcSlice.setOrigin( 0, 0, 0 )
+					.setSize( uploadW, uploadH, 1 )
+					.setMipLevel( 0 )
+					.setArraySlice( 0 );
+
+			cl->copyTexture( texture, dstSlice, tempTex, srcSlice );
+		}
+	}
+
+	if( localCommandList )
+	{
+		cl->close();
+		deviceManager->GetDevice()->executeCommandList( cl );
+	}
+	else
+	{
+		backEnd.ResetGraphicsStateCache();
+	}
 }
 
 /*
@@ -321,7 +527,7 @@ void* idImage::GetSampler( SamplerCache& samplerCache )
 			// turn off linear filtering
 			sampDesc.setAllFilters( false );
 
-			sampler = samplerCache.GetOrCreateSampler( samplerDesc );
+			sampler = samplerCache.GetOrCreateSampler( sampDesc );
 		}
 	}
 	else
@@ -406,6 +612,10 @@ void idImage::AllocImage()
 
 		case FMT_BC7_SRGB:
 			format = nvrhi::Format::BC7_UNORM_SRGB;
+			break;
+
+		case FMT_SRGBA8:
+			format = nvrhi::Format::SRGBA8_UNORM;
 			break;
 
 		case FMT_DEPTH:
@@ -608,6 +818,13 @@ void idImage::AllocImage()
 		.setKeepInitialState( true );
 	}
 	// ---- END TRACK J ----
+	// ---- WP-RR11: dynamic sampled textures (world-splat atlas) rest as ShaderResource between passes ----
+	else if( opts.isDynamic )
+	{
+		textureDesc.setInitialState( nvrhi::ResourceStates::ShaderResource )
+		.setKeepInitialState( true );
+	}
+	// ---- END WP-RR11 ----
 
 	if( opts.textureType == DTT_2D )
 	{
@@ -621,7 +838,7 @@ void idImage::AllocImage()
 	else if( opts.textureType == DTT_2D_ARRAY )
 	{
 		textureDesc.setDimension( nvrhi::TextureDimension::Texture2DArray );
-		textureDesc.setArraySize( 6 );
+		textureDesc.setArraySize( opts.arraySize > 0 ? opts.arraySize : 6 );
 	}
 	else if( opts.textureType == DTT_2D_MULTISAMPLE )
 	{
@@ -630,10 +847,14 @@ void idImage::AllocImage()
 	}
 
 #if defined( USE_AMD_ALLOCATOR )
-	if( m_VmaAllocator )
+	if( m_VmaAllocator && !opts.isDynamic )
 	{
 		VkImageCreateInfo imageCreateInfo = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
 		imageCreateInfo.flags = ( opts.textureType == DTT_CUBIC ) ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+		if( textureDesc.isTypeless )
+		{
+			imageCreateInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+		}
 		imageCreateInfo.imageType = VK_IMAGE_TYPE_2D;
 		imageCreateInfo.format = static_cast< VkFormat >( nvrhi::vulkan::convertFormat( format ) );
 		imageCreateInfo.extent.width = scaledWidth;
@@ -647,11 +868,77 @@ void idImage::AllocImage()
 		imageCreateInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 		imageCreateInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
+		// WP-RR7 (T1.7): chain VkImageFormatListCreateInfo ONLY when VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT is set
+		// (satisfies VUID-VkImageCreateInfo-flags-04738) so AMD RDNA drivers keep DCC enabled on mutable/sRGB-aliased images.
+		VkFormat viewFormats[2] = { imageCreateInfo.format, VK_FORMAT_UNDEFINED };
+		VkImageFormatListCreateInfo formatListInfo = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO };
+		const bool hasFormatList = ( deviceManager->GetVulkanDeviceApiVersion() >= VK_API_VERSION_1_2 )
+#if defined( VK_KHR_image_format_list )
+								   || deviceManager->IsVulkanDeviceExtensionEnabled( VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME )
+#endif
+								   ;
+		if( hasFormatList && ( imageCreateInfo.flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT ) != 0 )
+		{
+			VkFormat twin = VK_FORMAT_UNDEFINED;
+			switch( imageCreateInfo.format )
+			{
+				case VK_FORMAT_R8G8B8A8_UNORM:
+					twin = VK_FORMAT_R8G8B8A8_SRGB;
+					break;
+				case VK_FORMAT_R8G8B8A8_SRGB:
+					twin = VK_FORMAT_R8G8B8A8_UNORM;
+					break;
+				case VK_FORMAT_B8G8R8A8_UNORM:
+					twin = VK_FORMAT_B8G8R8A8_SRGB;
+					break;
+				case VK_FORMAT_B8G8R8A8_SRGB:
+					twin = VK_FORMAT_B8G8R8A8_UNORM;
+					break;
+				case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+					twin = VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+					break;
+				case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+					twin = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+					break;
+				case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+					twin = VK_FORMAT_BC1_RGB_SRGB_BLOCK;
+					break;
+				case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+					twin = VK_FORMAT_BC1_RGB_UNORM_BLOCK;
+					break;
+				case VK_FORMAT_BC3_UNORM_BLOCK:
+					twin = VK_FORMAT_BC3_SRGB_BLOCK;
+					break;
+				case VK_FORMAT_BC3_SRGB_BLOCK:
+					twin = VK_FORMAT_BC3_UNORM_BLOCK;
+					break;
+				case VK_FORMAT_BC7_UNORM_BLOCK:
+					twin = VK_FORMAT_BC7_SRGB_BLOCK;
+					break;
+				case VK_FORMAT_BC7_SRGB_BLOCK:
+					twin = VK_FORMAT_BC7_UNORM_BLOCK;
+					break;
+				default:
+					break;
+			}
+			formatListInfo.viewFormatCount = ( twin != VK_FORMAT_UNDEFINED ) ? 2u : 1u;
+			if( twin != VK_FORMAT_UNDEFINED )
+			{
+				viewFormats[1] = twin;
+			}
+			formatListInfo.pViewFormats = viewFormats;
+			imageCreateInfo.pNext = &formatListInfo;
+		}
+
 		VmaAllocationCreateInfo allocCreateInfo = {};
 		allocCreateInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 
 		VkResult result = vmaCreateImage( m_VmaAllocator, &imageCreateInfo, &allocCreateInfo, &image, &allocation, NULL );
 		assert( result == VK_SUCCESS );
+		if( result == VK_SUCCESS )
+		{
+			R_NoteVmaAlloc();
+		}
 
 		texture = deviceManager->GetDevice()->createHandleForNativeTexture( nvrhi::ObjectTypes::VK_Image, image, textureDesc );
 	}
@@ -662,6 +949,84 @@ void idImage::AllocImage()
 	}
 
 	assert( texture );
+	if( texture )
+	{
+		R_NoteGpuTexAlloc();
+	}
+}
+
+/*
+========================
+idImage::RotateScratchTexture
+
+WP-RR0 (T1.11): rotate dynamic UploadScratch images across NUM_FRAME_DATA handles
+so mid-frame writes never stall in-flight fragment shading from previous frames.
+========================
+*/
+bool idImage::RotateScratchTexture()
+{
+	if( !tr.IsInitialized() || !texture )
+	{
+		return false;
+	}
+
+	const int curFrame = tr.frameCount;
+	if( !scratchRingTextures[0] )
+	{
+		scratchRingIndex = 0;
+	}
+	else if( scratchRingLastFrame != curFrame )
+	{
+		// Advance ring slot at most once per frame so multiple UploadScratch() calls
+		// within the same frame never wrap around onto an in-flight frame N-1 / N-2 slot.
+		scratchRingIndex = ( scratchRingIndex + 1 ) % NUM_FRAME_DATA;
+	}
+
+	if( !scratchRingTextures[scratchRingIndex] )
+	{
+		const nvrhi::TextureDesc& curDesc = texture->getDesc();
+#if defined( USE_AMD_ALLOCATOR )
+		const bool hasVmaBacking = ( m_VmaAllocator != NULL && image != VK_NULL_HANDLE );
+#else
+		const bool hasVmaBacking = false;
+#endif
+		if( scratchRingIndex == 0 && !hasVmaBacking && curDesc.keepInitialState
+				&& curDesc.initialState == nvrhi::ResourceStates::ShaderResource )
+		{
+			// Adopt the freshly allocated dynamic texture directly into slot 0 without an extra allocation.
+			scratchRingTextures[0] = texture;
+		}
+		else
+		{
+			nvrhi::TextureDesc desc = curDesc;
+			desc.setInitialState( nvrhi::ResourceStates::ShaderResource )
+			.setKeepInitialState( true );
+			scratchRingTextures[scratchRingIndex] = deviceManager->GetDevice()->createTexture( desc );
+			if( !scratchRingTextures[scratchRingIndex] )
+			{
+				return false;
+			}
+			if( scratchRingIndex == 0 )
+			{
+				// Evict any cached binding sets referencing the initial texture before releasing it /
+				// pushing its VMA VkImage to 3-frame garbage (prevents dangling VkImageView UAF).
+				backEnd.EraseBindingCacheReferencing( texture.Get() );
+#if defined( USE_AMD_ALLOCATOR )
+				if( m_VmaAllocator && image != VK_NULL_HANDLE )
+				{
+					imageGarbage[ garbageIndex ].Append( image );
+					allocationGarbage[ garbageIndex ].Append( allocation );
+					image = VK_NULL_HANDLE;
+					allocation = NULL;
+				}
+#endif
+			}
+		}
+	}
+
+	texture = scratchRingTextures[scratchRingIndex];
+	scratchRingLastFrame = curFrame;
+	return texture != nullptr;
 }
 
 /*
@@ -674,7 +1039,25 @@ void idImage::PurgeImage()
 #if !defined( DMAP )
 	FreePendingUpload();
 #endif
+	// Evict BindingCache / active binding-set references BEFORE releasing handles or deferring
+	// VMA VkImages to 3-frame imageGarbage so BindingCache never retains a dangling VkImageView.
+	nvrhi::ITexture* curTex = texture.Get();
+	if( curTex != nullptr )
+	{
+		backEnd.EraseBindingCacheReferencing( curTex );
+	}
+	for( int i = 0; i < NUM_FRAME_DATA; i++ )
+	{
+		nvrhi::ITexture* ringTex = scratchRingTextures[i].Get();
+		if( ringTex != nullptr && ringTex != curTex )
+		{
+			backEnd.EraseBindingCacheReferencing( ringTex );
+		}
+		scratchRingTextures[i].Reset();
+	}
 	texture.Reset();
+	scratchRingIndex = 0;
+	scratchRingLastFrame = -1;
 
 #if defined( USE_AMD_ALLOCATOR )
 	if( m_VmaAllocator && image != VK_NULL_HANDLE )

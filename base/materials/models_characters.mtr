@@ -82,6 +82,7 @@ models/characters/player_character/head/d3xp_playerhead_burnin
 */
 models/characters/helmet1/helmet
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 256 256 -aa 2 -colormap models/characters/player_character/helmet/helmet_local.tga  models/characters/player_character/helmet/helmet_hi.lwo
 	unsmoothedTangents

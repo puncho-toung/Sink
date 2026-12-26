@@ -6,6 +6,7 @@
 */
 models/monsters/hunter_berzerk/berzerker
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow	
 	renderbump	-size 1024 1024 -aa 2 -colormap models/monsters/hunter_berzerk/berzerker_local.tga models/monsters/hunter_berzerk/berzerker_hi.lwo
@@ -31,6 +32,7 @@ models/monsters/hunter_berzerk/berzerker
 */
 models/monsters/hunter_berzerk/bhunter_enrage
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	metal
 	bumpmap	textures/_baked_bump/berzerker_local_aeacc529.png
@@ -154,6 +156,7 @@ models/monsters/hunter_berzerk/bhunter_cinematic
 
 models/monsters/hunter_berzerk/bhunter_tonormal
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	clamp
@@ -205,6 +208,7 @@ models/monsters/hunter_berzerk/bhunter_tonormal
 */
 models/monsters/hunter_berzerk/heart
 {
+	emissive 1.5
 	noSelfShadow	
 	renderbump	-size 128 128 -aa 2  models/gibs/heart_local.tga models/gibs/heart_hi.lwo
 	diffusemap	models/monsters/hunter_berzerk/bheart_d.tga
@@ -238,6 +242,7 @@ models/monsters/hunter_berzerk/b_claw1
 */
 models/monsters/hunter/berzerkerenraged2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow	
 	renderbump	-size 1024 1024 -aa 2 -colormap models/monsters/hunter_berzerk/berzerker_local.tga models/monsters/hunter_berzerk/berzerker_hi.lwo
@@ -293,6 +298,7 @@ models/monsters/hunter_berzerker/berzerker2_heart
 
 models/monsters/hunter_berzerk/bhunter_enrage_burn
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	metal
 	bumpmap	textures/_baked_bump/berzerker_local_aeacc529.png

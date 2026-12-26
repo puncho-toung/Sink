@@ -30,6 +30,11 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 idCVar r_skinCompute( "r_skinCompute", "0", CVAR_RENDERER | CVAR_BOOL, "WP-SK2: unified GPU compute pre-skinning (32 B/vert preSkinPool)" );
 idCVar r_skinComputePoolMB( "r_skinComputePoolMB", "32", CVAR_RENDERER | CVAR_INTEGER, "WP-SK2: persistent pre-skinned vertex pool capacity in MiB", 1, 256 );
+idCVar r_skinComputeWoundMax(
+	"r_skinComputeWoundMax", "20",
+	CVAR_RENDERER | CVAR_INTEGER,
+	"WP-SK2 / WP-RR10: max closest wounded skinned entities per view dropped from compute pre-skinning to VS skinning for bind-pose gore cutouts (0 = keep all on compute pre-skinning)",
+	0, 256 );
 
 idPreSkinManager preSkinManager;
 
@@ -856,7 +861,7 @@ bool idPreSkinManager::PreSkinView( nvrhi::ICommandList* commandList, const view
 			return;
 		}
 		const viewEntity_t* space = surf->space;
-		if( space == nullptr || space->preSkinEntityKey == 0 )
+		if( space == nullptr || space->preSkinEntityKey == 0 || ( r_woundCutouts.GetBool() && space->woundSlot != 0u ) )
 		{
 			return;
 		}

@@ -456,7 +456,9 @@ void R_SetupProjectionMatrix( viewDef_t* viewDef, bool doJitter )
 	// command carries to the back end ); every other view as before ----
 	const bool jitterTaa = R_ViewIsScaled( viewDef ) ? tr.superSampleTaa : R_UseTemporalAA();
 	// ---- END TRACK J ----
-	const bool noJitterView = ( ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0 ) || viewDef->isRefractMirror;
+	const bool noJitterView = ( ( viewDef->renderView.rdflags & ( RDF_IRRADIANCE | RDF_NOAMBIENT ) ) != 0 )
+							  || viewDef->isRefractMirror
+							  || ( !viewDef->isSubview && !viewDef->isMainView && ( viewDef->renderView.rdflags & RDF_PORTALSKY ) == 0 );
 	// ---- TRACK J ( WP-J17 ): the jittered projection's call says whether the view takes TAA's jitter ( viewDef_t::taaJittered ) ----
 	if( doJitter )
 	{

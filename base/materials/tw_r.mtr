@@ -237,6 +237,7 @@ textures/ctf/arrow_03
 // d3ctf3's spotlight
 models/ctf/d3ctf3/spotlight_diff
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
     zeroclamp
 	noSelfShadow

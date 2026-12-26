@@ -72,6 +72,8 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	result.color = sRGBAToLinearRGBA( color );
 #if defined( USE_GLOW ) && USE_GLOW
-	result.glow = float4( dot( result.color.rgb, float3( 0.2126, 0.7152, 0.0722 ) ), 0.0, 0.0, result.color.a );
+	// WP-EMISSIVE (SFX-D3 / P1-1): peak-channel glow mask with .g = glowPeak (slot 0 = 2^0 = 1) so slot-2-over-Bink never aliases slot 1
+	const float glowPeak = min( max( result.color.r, max( result.color.g, result.color.b ) ), 1024.0 );
+	result.glow = float4( glowPeak, glowPeak, 0.0, result.color.a );
 #endif
 }

@@ -584,6 +584,13 @@ int main( int argc, const char** argv )
 		common->Init( 0, NULL, NULL );
 	}
 
+	if( common->IsRenderBridge() )
+	{
+		common->Shutdown();
+		Posix_Exit( 0 );
+		return 0;
+	}
+
 	// SRS - GPU skinning on Apple Silicon now works for recent builds and/or drivers
 #if 0
 	// SRS - Determine the machine name, e.g. "x86_64" or "arm64"

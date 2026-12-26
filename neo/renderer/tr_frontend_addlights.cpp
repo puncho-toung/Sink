@@ -39,6 +39,7 @@ If you have questions concerning this license or the applicable additional terms
 #endif
 
 #include "RenderCommon.h"
+#include <vector>
 
 extern idCVar r_useAreasConnectedForShadowCulling;
 extern idCVar r_useParallelAddShadows;
@@ -54,6 +55,11 @@ idCVar r_lampRadiusForce( "r_lampRadiusForce", "-1", CVAR_RENDERER | CVAR_FLOAT,
 idCVar r_sunAngleForce( "r_sunAngleForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every parallel light ( a sun ) this sun_angle ( 0 to 30 degrees, its angular diameter ); -1 = each sun's own key" );
 idCVar r_shadowSoftnessSunBias( "r_shadowSoftnessSunBias", "2", CVAR_RENDERER | CVAR_FLOAT, "a sun whose softness drew its cascades smaller: its receiver depth bias ( 1 - r_shadowMapSunDepthBiasScale ) times this for each halving ( 1 to 8; 1 = no growth ), so a curved receiver does not band with rings" );
 idCVar r_shadowSoftnessLocalBias( "r_shadowSoftnessLocalBias", "0.015", CVAR_RENDERER | CVAR_FLOAT, "a point or spot light whose softness drew its map smaller: its receivers are tested at d / ( 1 + k ), k = this times ( 2^halvings - 1 ) ( 0 to 1; 0 = none ), a constant number of map texels at every distance, so a curved receiver does not band itself" );
+idCVar r_shadowBaseLocalBias( "r_shadowBaseLocalBias", "2.0", CVAR_RENDERER | CVAR_FLOAT, "WP-RR3: base perspective-proportional shadow depth bias in shadow-map texels for point/spot lights (0 = legacy multiplicative)" );
+idCVar r_shadowCascadeBlend( "r_shadowCascadeBlend", "0.10", CVAR_RENDERER | CVAR_FLOAT, "WP-RR3: fractional depth overlap at sun cascade boundaries for smooth cascade blending (0 = hard switch, max 0.5)" );
+idCVar r_shadowPcfEarlyOut( "r_shadowPcfEarlyOut", "1", CVAR_RENDERER | CVAR_BOOL, "WP-RR3: use 6-tap {0, N-5..N-1} + SM 6.0 quad-agreement Vogel PCF early-out when sampleCount >= 12 (0 = full PCF)" );
+idCVar r_shadowLodTapScale( "r_shadowLodTapScale", "1", CVAR_RENDERER | CVAR_BOOL, "WP-RR3: scale local-light PCF tap count down on coarser picked shadowLOD resolutions (<= 128 -> 4, <= 256 -> 8)" );
+idCVar r_shadowReceiverPlaneBias( "r_shadowReceiverPlaneBias", "1.0", CVAR_RENDERER | CVAR_FLOAT, "WP-RR3: analytical dPdx/dPdy receiver-plane slope depth bias scale for Forward+ PCF shadow taps (0 = off, max 4.0)" );
 idCVar r_shadowSoftnessForce( "r_shadowSoftnessForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: above 0 gives every light this shadow_softness ( 0.4 to 4 ), but an ambient, fog or blend light; 0 = every light's key absent ( the softness from its lamp_radius or sun_angle ); -1 = each light's own key" );
 idCVar r_lightKeysLog( "r_lightKeysLog", "0", CVAR_RENDERER | CVAR_BOOL, "test: print every shadowed light's picked and drawn shadow map size, the filter's step and the lamp's radius, once per view ( the lights are then added serially; the shadow cache's atlas plan may still lower a level under pressure, after this )" );
 
@@ -627,7 +633,8 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 		// 8 and above selects the emitter path; 16 more allows the early-out
 		const int showEmitters = idMath::ClampInt( 0, 4, r_showEmitters.GetInteger() );
 		const float emMode = ( float )( 8 + showEmitters + ( r_emitterEarlyOut.GetBool() ? 16 : 0 ) );
-		const float emIds = ( float )( em.shape + 8 * em.falloff + 64 * em.pattern );
+		const int packedShape = ( em.shape == EM_SPOT && R_IsEmissiveProxyLight( light ) ) ? EM_SPOT_PANEL : em.shape;
+		const float emIds = ( float )( packedShape + 8 * em.falloff + 64 * em.pattern );
 
 		vEmitter->parms[0].Set( emMode, emIds, cotH, cotV );
 		vEmitter->parms[1].Set( k, inner, em.squareness, em.penumbra );
@@ -913,7 +920,7 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 		vLight->shadowLOD = -1;
 		vLight->shadowFadeOut = 0;
 
-		if( lightCastsShadows )
+		if( lightCastsShadows && ( tr.viewDef->renderView.rdflags & RDF_NOSHADOWS ) == 0 )
 		{
 			float           flod, lodscale;
 			float           projectedRadius;
@@ -989,6 +996,12 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 			// cascades ) down to 256 texels, every other light to 128
 			if( lod >= 0 )
 			{
+				// WP-EMISSIVE-LIGHTS (F1 P1-3): cap Tier-1 emissive proxy shadow resolution to 256^2 (LOD >= 2)
+				// before picked/softness so halvings == 0 and PCF edge stays crisp independent of r_dynamicShadowMaxSize.
+				if( R_IsEmissiveProxyLight( light ) )
+				{
+					lod = Max( lod, 2 );
+				}
 				const int picked = lod;
 				const float softness = R_LightShadowSoftness( light, vLight->lampRadius, picked );
 				const int smallest = light->parms.parallel ? 256 : shadowMapResolutions[ MAX_SHADOWMAP_RESOLUTIONS - 1 ];
@@ -1046,10 +1059,8 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 	//--------------------------------------------
 	const int renderViewID = viewDef->renderView.viewID;
 
-	// this bool array will be set true whenever the entity will visibly interact with the light
-	vLight->entityInteractionState = ( byte* )R_ClearedFrameAlloc( light->world->entityDefs.Num() * sizeof( vLight->entityInteractionState[0] ), FRAME_ALLOC_INTERACTION_STATE );
-
 	const idRenderWorldLocal* world = light->world;
+	const int numEntityDefs = world->entityDefs.Num();
 	const bool useAreaPack = r_areaEntityPack.GetBool() && world->cullHot != NULL;
 	int contactSlot = -1;
 	if( useAreaPack && viewDef->lightContactLists != NULL && viewDef->lightContactDefToSlot != NULL &&
@@ -1057,7 +1068,7 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 	{
 		contactSlot = viewDef->lightContactDefToSlot[ light->index ];
 	}
-	lightContactList_t localContacts = { NULL, NULL, 0 };
+	lightContactList_t localContacts = { NULL, NULL, 0, 0 };
 	const renderEntityCullHot_t* cullHot = world->cullHot;
 	const int curViewCount = tr.viewCount;
 	const bool distCullEnabled = r_distanceCull.GetBool();
@@ -1066,7 +1077,40 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 	const int lightId = light->parms.lightId;
 #if !defined( ID_RETAIL )
 	const bool verify = r_areaEntityVerify.GetBool();
+#else
+	const bool verify = false;
 #endif
+
+	// WP-RR6 (F-09): when using the area entity pack without r_areaEntityVerify, skip per-light
+	// R_ClearedFrameAlloc(numEntityDefs) zeroing and deduplicate via a thread-local generation stamp.
+	const bool useStampDedup = ( contactSlot >= 0 && !verify );
+	uint32* entityStamps = NULL;
+	uint32 entityStampGen = 0u;
+	if( useStampDedup )
+	{
+		vLight->entityInteractionState = NULL;
+		thread_local std::vector<uint32> s_lightEntityStamps;
+		thread_local uint32 s_lightEntityGen = 0u;
+		if( ( int )s_lightEntityStamps.size() < numEntityDefs )
+		{
+			s_lightEntityStamps.resize( ( size_t )numEntityDefs, 0u );
+		}
+		if( ++s_lightEntityGen == 0u )
+		{
+			if( !s_lightEntityStamps.empty() )
+			{
+				memset( s_lightEntityStamps.data(), 0, s_lightEntityStamps.size() * sizeof( uint32 ) );
+			}
+			s_lightEntityGen = 1u;
+		}
+		entityStamps = s_lightEntityStamps.data();
+		entityStampGen = s_lightEntityGen;
+	}
+	else
+	{
+		// this bool array will be set true whenever the entity will visibly interact with the light
+		vLight->entityInteractionState = ( byte* )R_ClearedFrameAlloc( numEntityDefs * sizeof( vLight->entityInteractionState[0] ), FRAME_ALLOC_INTERACTION_STATE );
+	}
 
 	for( areaReference_t* lref = light->references; lref != NULL; lref = lref->ownerNext )
 	{
@@ -1200,12 +1244,23 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 					localProbes++;
 				}
 
-				if( vLight->entityInteractionState[ eIdx ] != viewLight_t::INTERACTION_UNCHECKED )
+				if( useStampDedup )
 				{
-					continue;
+					if( entityStamps[ eIdx ] == entityStampGen )
+					{
+						continue;
+					}
+					entityStamps[ eIdx ] = entityStampGen;
 				}
-				// until proven otherwise
-				vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_NO;
+				else
+				{
+					if( vLight->entityInteractionState[ eIdx ] != viewLight_t::INTERACTION_UNCHECKED )
+					{
+						continue;
+					}
+					// until proven otherwise
+					vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_NO;
+				}
 
 				const idInteraction* inter = world->GetInteraction( light->index, eIdx );
 				if constexpr( FeCensus )
@@ -1281,7 +1336,10 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 				// we now know that the entity and light do overlap
 				if( directlyVisible )
 				{
-					vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_YES;
+					if( !useStampDedup )
+					{
+						vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_YES;
+					}
 					if( contactSlot >= 0 )
 					{
 						R_AppendLightContact( localContacts, eIdx );
@@ -1356,7 +1414,10 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 				}
 
 				// we do need it for shadows
-				vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_YES;
+				if( !useStampDedup )
+				{
+					vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_YES;
+				}
 				if( contactSlot >= 0 )
 				{
 					R_AppendLightContact( localContacts, eIdx );
@@ -1540,6 +1601,7 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 
 	if( contactSlot >= 0 )
 	{
+		localContacts.populated = 1;
 		viewDef->lightContactLists[ contactSlot ] = localContacts;
 	}
 
@@ -2016,7 +2078,7 @@ bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view,
 	{
 		lightShader->EvaluateRegisters( regs, light->parms.shaderParms, view.shaderParms, view.time[0] * 0.001f, light->parms.referenceSound );
 	}
-	if( !lightShader->IsFogLight() && !lightShader->IsBlendLight() )
+	if( !R_IsEmissiveProxyLight( light ) && !lightShader->IsFogLight() && !lightShader->IsBlendLight() )
 	{
 		int lightStageNum;
 		for( lightStageNum = 0; lightStageNum < lightShader->GetNumStages(); lightStageNum++ )
@@ -2088,7 +2150,8 @@ bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view,
 		const float patternScale = ( em.pattern == EMP_OPTICAL ) ? em.patternScale : ( em.patternScale * radiusX * ( 1.0f / 256.0f ) );
 		const int showEmitters = idMath::ClampInt( 0, 4, r_showEmitters.GetInteger() );
 		const float emMode = ( float )( 8 + showEmitters + ( r_emitterEarlyOut.GetBool() ? 16 : 0 ) );
-		const float emIds = ( float )( em.shape + 8 * em.falloff + 64 * em.pattern );
+		const int packedShape = ( em.shape == EM_SPOT && R_IsEmissiveProxyLight( light ) ) ? EM_SPOT_PANEL : em.shape;
+		const float emIds = ( float )( packedShape + 8 * em.falloff + 64 * em.pattern );
 		emitter->parms[0].Set( emMode, emIds, cotH, cotV );
 		emitter->parms[1].Set( k, inner, em.squareness, em.penumbra );
 		emitter->parms[2].Set( em.patternStrength, patternScale, em.patternPhase, em.energyClamp ? 1.0f : 0.0f );

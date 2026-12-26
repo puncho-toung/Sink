@@ -4,9 +4,9 @@
 
 struct FrostDownConstants
 {
-	float4 srcRect;		// xy = viewport origin in source pixels, zw = viewport size in source pixels
-	float4 srcInvSize;	// xy = 1 / srcTexW, 1 / srcTexH; zw = minU, minV clamp in source UV
-	float4 srcMaxUV;	// xy = maxU, maxV clamp in source UV; zw = dstW, dstH ( mip dimensions )
+	float4 srcRect;		// xy = scissor/clamp origin in source pixels, zw = scissor/clamp size in source pixels
+	float4 srcInvSize;	// FIRST=0: xy = 1/srcTexW, 1/srcTexH, zw = minU, minV; FIRST=1: xy = fullVpOrigin, zw = invFullVpSize
+	float4 srcMaxUV;	// FIRST=0: xy = maxU, maxV; FIRST=1: xy = obliqueTerms (P[2]/P[0], P[6]/P[5]); zw = dstW, dstH
 	float4 pad;			// FIRST=1: x = depthValid (0/1), y = weaponDepthThresh (0.75 in reversed-Z), z = projZScale, w = projZOffset
 };
 
@@ -32,9 +32,11 @@ float3 FrostScrub3( float3 v )
 }
 
 #if FIRST == 1
-float FrostLinearizeDepth( float deviceZ, float projZScale, float projZOffset )
+float FrostLinearizeDepth( float deviceZ, int2 px, float2 fullVpOrigin, float2 invFullVpSize, float2 obliqueTerms, float projZScale, float projZOffset )
 {
-	const float denom = deviceZ + projZOffset;
+	const float2 vUV = ( float2( px ) + 0.5 - fullVpOrigin ) * invFullVpSize;
+	const float2 ndcXY = float2( vUV.x * 2.0 - 1.0, 1.0 - vUV.y * 2.0 );
+	const float denom = deviceZ - dot( ndcXY, obliqueTerms ) + projZOffset;
 	if( projZScale > 0.0 )
 	{
 		return ( denom > 1e-7 ) ? ( projZScale / denom ) : 1e5;
@@ -75,6 +77,9 @@ void main(
 	const float weaponThresh = g_Frost.pad.y;
 	const float projZScale = g_Frost.pad.z;
 	const float projZOffset = g_Frost.pad.w;
+	const float2 fullVpOrigin = g_Frost.srcInvSize.xy;
+	const float2 invFullVpSize = g_Frost.srcInvSize.zw;
+	const float2 obliqueTerms = g_Frost.srcMaxUV.xy;
 
 	float zCenter = 0.0;
 	bool hasCenterBg = false;
@@ -91,7 +96,7 @@ void main(
 				const float d = t_Depth.Load( int3( px, py, 0 ) ).r;
 				if( !FrostIsWeaponDepth( d, weaponThresh, projZScale ) )
 				{
-					const float zLin = FrostLinearizeDepth( d, projZScale, projZOffset );
+					const float zLin = FrostLinearizeDepth( d, int2( px, py ), fullVpOrigin, invFullVpSize, obliqueTerms, projZScale, projZOffset );
 					zCenter = hasCenterBg ? max( zCenter, zLin ) : zLin;
 					hasCenterBg = true;
 				}
@@ -123,7 +128,7 @@ void main(
 				}
 				if( hasCenterBg )
 				{
-					const float zTap = FrostLinearizeDepth( devZ, projZScale, projZOffset );
+					const float zTap = FrostLinearizeDepth( devZ, int2( px, py ), fullVpOrigin, invFullVpSize, obliqueTerms, projZScale, projZOffset );
 					if( zTap < zCenter * 0.70 && ( zCenter - zTap ) > 12.0 )
 					{
 						continue;

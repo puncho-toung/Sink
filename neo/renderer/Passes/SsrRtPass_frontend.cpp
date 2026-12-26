@@ -615,10 +615,8 @@ static void SsrRtEvaluateSurfaceFrontend(
 			{
 				continue;
 			}
-			for( int c = 0; c < 4; c++ )
-			{
-				color[c] = idMath::ClampFloat( 0.0f, 1.0f, color[c] );
-			}
+
+			static const uint32 SSR_RT_STAGE_LINEAR_COLOR = ( 1u << 14 ); // matches RT_STAGE_LINEAR_COLOR in ssr_rt_miss.cs.hlsl
 
 			ssrRtStageEval_t rstage;
 			rstage.image = stage->texture.image;
@@ -635,6 +633,10 @@ static void SsrRtEvaluateSurfaceFrontend(
 
 			if( sky )
 			{
+				for( int c = 0; c < 4; c++ )
+				{
+					color[c] = idMath::ClampFloat( 0.0f, 1.0f, color[c] );
+				}
 				if( stage->texture.image == NULL )
 				{
 					continue;
@@ -700,11 +702,16 @@ static void SsrRtEvaluateSurfaceFrontend(
 			}
 			else
 			{
-				const bool isEmissiveStage = ( stage->isEmissive != 0 && shader->IsEmissive() && !shader->HasGui() && parms.gui[0] == NULL && parms.gui[1] == NULL && parms.gui[2] == NULL );
+				const bool isGui = ( shader->HasGui() || parms.gui[0] != NULL || parms.gui[1] != NULL || parms.gui[2] != NULL );
+				const bool isEmissiveStage = ( stage->isEmissive != 0 && shader->IsEmissive() && !isGui );
+				const bool isUntaggedEmitting = ( !isGui && R_IsUntaggedEmittingStage( shader, stage ) );
+				const bool isBeamOrMd3 = ( parms.hModel != NULL && parms.hModel->UsesLegacyModelParms() );
 				float totalScale = 1.0f;
 				if( isEmissiveStage )
 				{
-					totalScale = Max( 0.0f, regs[shader->GetEmissiveScaleReg()] );
+					// WP-EMISSIVE (SFX-D1 / P0-1): DO NOT multiply by r_emissiveScale here (multiplied live on GPU via g_Rt.renderOrigin.w);
+					// use GetEmissiveBaseReg() for beams/MD3s matching RenderBackend_stages.cpp:715-717.
+					totalScale = Max( 0.0f, isBeamOrMd3 ? regs[shader->GetEmissiveBaseReg()] : regs[shader->GetEmissiveScaleReg()] );
 					if( totalScale <= 0.0f )
 					{
 						continue;
@@ -721,8 +728,83 @@ static void SsrRtEvaluateSurfaceFrontend(
 						rstage.maskStrength = maskStrength;
 					}
 				}
+				// WP-EMISSIVE (SFX-D2 / F2 P0-3): flag-gated linear stage color (excludes RT_STAGE_CUBE & GUIs)
+				const bool useLinearStageColor = ( !isGui && R_StageEligibleForLinearColor( shader, stage, regs, bits ) );
+				if( useLinearStageColor )
+				{
+					if( isUntaggedEmitting )
+					{
+						// Pack linear stage color WITHOUT r_emissiveScale and delegate r_emissiveScale to GPU g_Rt.renderOrigin.w via SSR_RT_STAGE_EMISSIVE
+						for( int c = 0; c < 3; c++ )
+						{
+							float v = idMath::ClampFloat( 0.0f, 16.0f, regs[stage->color.registers[c]] );
+							if( !stage->colorUsesEntityParms )
+							{
+								v = ( v <= 1.0f ) ? R_SrgbToLinearFloat( v ) : v;
+							}
+							color[c] = v;
+						}
+						color[3] = idMath::ClampFloat( 0.0f, 1.0f, regs[stage->color.registers[3]] );
+						const float surfaceUnit = 0.5f * R_LightScaleForView( NULL );
+						rstage.flags = SSR_RT_STAGE_EMISSIVE;
+						rstage.emissiveScale = surfaceUnit;
+					}
+					else
+					{
+						R_EvalLinearStageColor( shader, stage, regs, NULL, false, color );
+					}
+					rstage.blendWord |= SSR_RT_STAGE_LINEAR_COLOR;
+				}
+				else
+				{
+					for( int c = 0; c < 4; c++ )
+					{
+						color[c] = idMath::ClampFloat( 0.0f, 1.0f, color[c] );
+					}
+				}
 				rstage.samplerCode = RtSamplerCode( stage->texture.image );
 				RtEvalStageMatrix( stage, regs, rstage.s, rstage.t );
+				const spriteSheetSpec_t* ss = shader->GetSpriteSheetSpec();
+				if( ss != NULL && stage->texture.texgen == TG_EXPLICIT && stage->texture.cinematic == NULL )
+				{
+					const uint16 cols = Max<uint16>( 1, ss->cols );
+					const uint16 rows = Max<uint16>( 1, ss->rows );
+					const int frameCount = idMath::ClampInt( 1, ( int )cols * ( int )rows, ( int )ss->frameCount );
+					int f0 = 0;
+					if( ss->playMode == SPRITE_PLAY_SCRUB )
+					{
+						const int parmIdx = idMath::ClampInt( 0, MAX_ENTITY_SHADER_PARMS - 1, ( int )ss->scrubParm );
+						const float rawScrub = ( regs != NULL ) ? regs[EXP_REG_PARM0 + parmIdx] : 0.0f;
+						const float scrub = idMath::ClampFloat( 0.0f, 0.99999f, rawScrub + ss->phase );
+						f0 = idMath::ClampInt( 0, frameCount - 1, ( int )floorf( scrub * ( float )frameCount ) );
+					}
+					else if( ss->playMode == SPRITE_PLAY_LOOP )
+					{
+						float modF = fmodf( ss->phase, ( float )frameCount );
+						if( modF < 0.0f )
+						{
+							modF += ( float )frameCount;
+						}
+						f0 = idMath::ClampInt( 0, frameCount - 1, ( int )floorf( modF ) );
+					}
+					else // SPRITE_PLAY_PINGPONG / SPRITE_PLAY_ONCE
+					{
+						f0 = idMath::ClampInt( 0, frameCount - 1, ( int )floorf( ss->phase ) );
+					}
+					const int col = f0 % ( int )cols;
+					const int row = f0 / ( int )cols;
+					const idImage* img = stage->texture.image;
+					const int rawW = ( img != NULL ) ? img->GetUploadWidth() : 0;
+					const int rawH = ( img != NULL ) ? img->GetUploadHeight() : 0;
+					const float insetU = ( rawW > 0 ) ? Min( 0.5f / ( float )rawW, 0.49f / ( float )cols ) : 0.0f;
+					const float insetV = ( rawH > 0 ) ? Min( 0.5f / ( float )rawH, 0.49f / ( float )rows ) : 0.0f;
+					const float scaleU = ( 1.0f / ( float )cols ) - 2.0f * insetU;
+					const float offU = ( ( float )col / ( float )cols ) + insetU;
+					const float scaleV = ( 1.0f / ( float )rows ) - 2.0f * insetV;
+					const float offV = ( ( float )row / ( float )rows ) + insetV;
+					rstage.s.Set( rstage.s.x * scaleU, rstage.s.y * scaleU, 0.0f, rstage.s.w * scaleU + offU );
+					rstage.t.Set( rstage.t.x * scaleV, rstage.t.y * scaleV, 0.0f, rstage.t.w * scaleV + offV );
+				}
 				rstage.color = color;
 				switch( stage->vertexColor )
 				{
@@ -1441,7 +1523,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 		{
 			continue;
 		}
-		if( grid.irradianceImage == NULL )
+		if( grid.lightGridPoints.Num() <= 0 || grid.irradianceImage == NULL || grid.irradianceImage->IsDefaulted() )
 		{
 			continue;
 		}
@@ -1638,6 +1720,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 	const renderEntityCullHot_t* cullHot = world->cullHot;
 	const int cullHotCap = world->cullHotCap;
 	const int ssrViewID = viewDef->renderView.viewID;
+	const uint32 rtWantedMask = REHF_RT_STATIC_MODEL | ( animEnabled ? REHF_RT_SKINNED_MODEL : 0u );
 #if !defined( ID_RETAIL )
 	const bool verifyAreaPack = useAreaPack && r_areaEntityVerify.GetBool();
 	int packSeenCount = 0;
@@ -1703,7 +1786,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			return;
 		}
 
-		const idRenderModelStatic* staticModel = dynamic_cast<const idRenderModelStatic*>( parms.hModel );
+		const idRenderModelStatic* staticModel = parms.hModel->AsStaticModel();
 		if( staticModel == NULL )
 		{
 			return;
@@ -1756,7 +1839,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				{
 					const renderEntityCullHot_t& hot = cullHot[ eIdx ];
 					const uint32 hFlags = hot.flags;
-					if( ( hFlags & REHF_HAS_HMODEL ) == 0 ||
+					if( ( hFlags & rtWantedMask ) == 0 ||
 						( hFlags & ( REHF_WEAPON_DEPTH_HACK | REHF_MODEL_DEPTH_HACK ) ) != 0 )
 					{
 						continue;
@@ -1765,7 +1848,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 						? ( int )hot.suppressSurfaceInViewID
 						: ( ( edef = world->entityDefs[ eIdx ] ) != NULL ? edef->parms.suppressSurfaceInViewID : 0 );
 					isPlayerSuppressed = ( suppressID != 0 && suppressID == ssrViewID );
-					if( isPlayerSuppressed && !allowPlayerBody )
+					if( isPlayerSuppressed && ( !allowPlayerBody || ( hFlags & REHF_RT_SKINNED_MODEL ) == 0 ) )
 					{
 						continue;
 					}
@@ -1793,7 +1876,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 						continue;
 					}
 					const renderEntity_t& parms = edef->parms;
-					if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f )
+					if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f || parms.hModel->DepthHack() != 0.0f )
 					{
 						continue;
 					}
@@ -1827,7 +1910,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				entitySeenStamp[edef->index] = seenStamp;
 
 				const renderEntity_t& parms = edef->parms;
-				if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f )
+				if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f || parms.hModel->DepthHack() != 0.0f )
 				{
 					continue;
 				}
@@ -1903,6 +1986,17 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				continue;
 			}
 
+			float fade = 1.0f;
+			if( r_distanceCull.GetBool() )
+			{
+				int cullReason = 0;
+				fade = R_VisibilityFade( ldef->globalLightBounds, ldef->parms.maxVisDist, ldef->parms.minVisPixels, viewDef, cullReason );
+				if( fade <= 0.0f )
+				{
+					continue;
+				}
+			}
+
 			scratchRegs.SetNum( Max( 1, lightShader->GetNumRegisters() ) );
 			viewLight_t vLight;
 			viewEmitter_t vEmitter;
@@ -1910,8 +2004,10 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			{
 				continue;
 			}
+			vLight.cullFade = fade;
+			const float viewLightScale = R_LightScaleForView( viewDef );
 			recordLight_t base;
-			R_LightListBakeRecord( &vLight, r_lightScale.GetFloat(), base );
+			R_LightListBakeRecord( &vLight, viewLightScale, base );
 
 			const bool emitter = !blendLight && R_LightUsesEmitterPath( &vLight );
 			const bool shadows = !blendLight && ldef->LightCastsShadows();
@@ -1991,11 +2087,20 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 								 idMath::ClampFloat( 0.0f, 1.0f, scratchRegs[reg[2]] ),
 								 idMath::ClampFloat( 0.0f, 1.0f, scratchRegs[reg[3]] ) );
 				}
+				else if( emitter && ldef->parms.emitter.textureMode == EMT_COLOR )
+				{
+					L.color.Set( base.color.x, base.color.y, base.color.z, base.color.w );
+					if( L.color.x <= 0.0f && L.color.y <= 0.0f && L.color.z <= 0.0f )
+					{
+						continue;
+					}
+				}
 				else
 				{
-					L.color.Set( r_lightScale.GetFloat() * scratchRegs[reg[0]],
-								 r_lightScale.GetFloat() * scratchRegs[reg[1]],
-								 r_lightScale.GetFloat() * scratchRegs[reg[2]],
+					const float stageScale = viewLightScale * fade;
+					L.color.Set( stageScale * scratchRegs[reg[0]],
+								 stageScale * scratchRegs[reg[1]],
+								 stageScale * scratchRegs[reg[2]],
 								 base.color.w );
 					if( L.color.x <= 0.0f && L.color.y <= 0.0f && L.color.z <= 0.0f )
 					{
@@ -2128,7 +2233,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			R_EnsureEntityDefCallback( c.edef, &viewDef->renderView );
 			R_EntityDefDynamicModel( c.edef );
 			const renderEntity_t& p2 = c.edef->parms;
-			if( c.edef->dynamicModel == NULL || p2.hModel == NULL || p2.weaponDepthHack || p2.modelDepthHack != 0.0f ||
+			if( c.edef->dynamicModel == NULL || p2.hModel == NULL || p2.weaponDepthHack || p2.modelDepthHack != 0.0f || p2.hModel->DepthHack() != 0.0f ||
 				p2.hModel->IsDynamicModel() != DM_CACHED || p2.hModel->NumJoints() <= 0 || p2.hModel->NumRtSkinSurfaces() <= 0 )
 			{
 				continue;
@@ -2164,7 +2269,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			const ssrRtAnimCand_t& c = animReadyCands[ci];
 			idRenderEntityLocal* edef = c.edef;
 			const renderEntity_t& parms = edef->parms;
-			const idRenderModelStatic* snap = dynamic_cast<const idRenderModelStatic*>( edef->dynamicModel );
+			const idRenderModelStatic* snap = ( edef->dynamicModel != NULL ) ? edef->dynamicModel->AsStaticModel() : NULL;
 			idRenderModel* baseModel = parms.hModel;
 			const int numJoints = baseModel->NumJoints();
 			if( snap == NULL || snap->jointsInverted == NULL || snap->numInvertedJoints < numJoints || numJoints <= 0 )
@@ -2183,12 +2288,12 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				if( sib != NULL && sib != baseModel && sib->IsDynamicModel() == DM_CACHED && sib->NumJoints() == numJoints && sib->NumRtSkinSurfaces() > 0 )
 				{
 					const int slot = pickLod - 1;
-					const idRenderModelStatic* sibStatic = dynamic_cast<const idRenderModelStatic*>( sib );
+					const idRenderModelStatic* sibStatic = sib->AsStaticModel();
 					const bool canShareBaseJoints = ( r_frontendPoseCache.GetBool() && sibStatic != NULL && sibStatic->sharesRigWithBase &&
 						edef->sharedJointsValid && curPoseVersion != 0 && edef->sharedJointsPoseVersion == curPoseVersion &&
 						snap->jointsInverted != NULL && snap->numInvertedJoints >= numJoints );
-					const idRenderModelStatic* lodSnap = ( slot >= 0 && slot < 3 && edef->lodDynamicModelFrameCount[slot] == tr.frameCount )
-						? dynamic_cast<const idRenderModelStatic*>( edef->lodDynamicModel[slot] )
+					const idRenderModelStatic* lodSnap = ( slot >= 0 && slot < 3 && edef->lodDynamicModelFrameCount[slot] == tr.frameCount && edef->lodDynamicModel[slot] != NULL )
+						? edef->lodDynamicModel[slot]->AsStaticModel()
 						: NULL;
 					if( canShareBaseJoints )
 					{
@@ -2214,7 +2319,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				}
 			}
 
-			const idRenderModelStatic* rtStatic = dynamic_cast<const idRenderModelStatic*>( rtSource );
+			const idRenderModelStatic* rtStatic = ( rtSource != NULL ) ? rtSource->AsStaticModel() : NULL;
 			if( rtStatic == NULL )
 			{
 				continue;

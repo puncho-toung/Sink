@@ -33,14 +33,75 @@ If you have questions concerning this license or the applicable additional terms
 #include "PipelineCache.h"
 #include "sys/DeviceManager.h"
 #include "framework/AtomicFileStage.h"
+#include <atomic>
+#include <thread>
+#include <utility>
+#include <vector>
 
 extern DeviceManager* deviceManager;
 extern idCVar r_skinCompute;
 
+// WP-RR8 (T1.12) + WP-SFX5 (F2 P1-14): Monotonic renderer hitch counters (relaxed atomics, zero normal-frame overhead).
+// Load-time warmup compiles are counted separately so mid-play hitch telemetry stays cleanly separated.
+static std::atomic<uint64> g_hitchPipelineCompiles( 0 );
+static std::atomic<uint64> g_hitchPipelineCompileUs( 0 );
+static std::atomic<uint64> g_warmUpPipelineCompiles( 0 );
+static std::atomic<uint64> g_warmUpPipelineCompileUs( 0 );
+static std::atomic<bool>   g_pipelineWarmUpActive( false );
+static std::atomic<uint64> g_hitchVmaAllocs( 0 );
+static std::atomic<uint64> g_hitchGpuTexAllocs( 0 );
+
+void R_SetPipelineWarmUpActive( bool active )
+{
+	g_pipelineWarmUpActive.store( active, std::memory_order_release );
+}
+
+bool R_IsPipelineWarmUpActive()
+{
+	return g_pipelineWarmUpActive.load( std::memory_order_acquire );
+}
+
+void R_NotePipelineCompile( uint64 compileUs )
+{
+	if( g_pipelineWarmUpActive.load( std::memory_order_acquire ) )
+	{
+		g_warmUpPipelineCompiles.fetch_add( 1, std::memory_order_relaxed );
+		g_warmUpPipelineCompileUs.fetch_add( compileUs, std::memory_order_relaxed );
+		return;
+	}
+	g_hitchPipelineCompiles.fetch_add( 1, std::memory_order_relaxed );
+	g_hitchPipelineCompileUs.fetch_add( compileUs, std::memory_order_relaxed );
+}
+
+void R_NoteVmaAlloc()
+{
+	g_hitchVmaAllocs.fetch_add( 1, std::memory_order_relaxed );
+}
+
+void R_NoteGpuTexAlloc()
+{
+	g_hitchGpuTexAllocs.fetch_add( 1, std::memory_order_relaxed );
+}
+
+void R_GetHitchCounters( renderHitchCounters_t& out )
+{
+	out.pipelineCompiles = g_hitchPipelineCompiles.load( std::memory_order_relaxed );
+	out.pipelineCompileUs = g_hitchPipelineCompileUs.load( std::memory_order_relaxed );
+	out.imageLoadBytes = R_GetImageLoadBytes();
+	out.vmaAllocs = g_hitchVmaAllocs.load( std::memory_order_relaxed );
+	out.gpuTexAllocs = g_hitchGpuTexAllocs.load( std::memory_order_relaxed );
+}
+
 static idCVar r_pipelineWarmUp( "r_pipelineWarmUp", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "a level load makes the graphics pipelines that earlier runs drew with ( generated/pipelines_*.txt ), so that no draw waits for one in play" );
+
+bool R_PipelineWarmUpEnabled()
+{
+	return r_pipelineWarmUp.GetBool();
+}
 
 //puncho - held off until the alternating-key frame-time gate has passed.
 idCVar r_usePipelineMemo( "r_usePipelineMemo", "1", CVAR_RENDERER | CVAR_BOOL, "reuse the last pipeline lookup when state caching is enabled" );
+idCVar r_psoWarmupThreads( "r_psoWarmupThreads", "0", CVAR_RENDERER | CVAR_INTEGER, "WP-RR7: worker threads for PSO warmup (0 = auto)", 0, 32 );
 
 
 PipelineCache::PipelineCache()
@@ -68,18 +129,66 @@ void PipelineCache::Shutdown()
 	//puncho - invalidate before the pipelines that own the memo's pointer are released.
 	memoValid = false;
 	memoPipeline = nullptr;
+	pipelines.Clear();
+	pipelineHash.Clear();
+	warmedByFormat.Clear();
+	warmedHash.Clear();
 
 	// SRS - Remove reference to nvrhi::IDevice, otherwise won't clean up properly on shutdown
 	device = nullptr;
 }
 
-void PipelineCache::Clear()
+void PipelineCache::Clear( bool keepFormatWarmed )
 {
 	//puncho - invalidate before releasing the pipelines that own the memo's pointer.
 	memoValid = false;
 	memoPipeline = nullptr;
+
+	if( keepFormatWarmed )
+	{
+		// WP-RR7 (T1.3): On FBO resize / MSAA toggle (device and shaders unchanged), preserve
+		// format-keyed warmed PSOs and demote valid live PSOs into warmedByFormat without
+		// dereferencing key.framebuffer so they re-adopt with 0 ms stall on the next draw.
+		for( int i = 0; i < pipelines.Num(); i++ )
+		{
+			const pipelineEntry_t& pe = pipelines[i];
+			if( !pe.pipeline || ( pe.fbFormat.colorCount == 0 && pe.fbFormat.depthFormat == 0 ) )
+			{
+				continue;
+			}
+			warmedPipelineKey_t wkey;
+			wkey.state = pe.key.state;
+			wkey.program = pe.key.program;
+			wkey.depthBias = pe.key.depthBias;
+			wkey.slopeBias = CanonicalSlopeBias( pe.key.slopeBias );
+			wkey.preSkinned = pe.key.preSkinned;
+			wkey.fbFormat = pe.fbFormat;
+			const int wh = HashWarmedKey( wkey );
+			bool exists = false;
+			for( int w = warmedHash.First( wh ); w >= 0; w = warmedHash.Next( w ) )
+			{
+				if( warmedByFormat[w].key == wkey )
+				{
+					exists = true;
+					break;
+				}
+			}
+			if( !exists )
+			{
+				const warmedPipelineEntry_t wentry = { wkey, pe.pipeline };
+				warmedHash.Add( wh, warmedByFormat.Append( wentry ) );
+			}
+		}
+	}
+
 	pipelines.Clear();
 	pipelineHash.Clear();
+
+	if( !keepFormatWarmed )
+	{
+		warmedByFormat.Clear();
+		warmedHash.Clear();
+	}
 }
 
 //puncho - state caching remains the common bypass for both optimizations.
@@ -92,12 +201,14 @@ nvrhi::GraphicsPipelineHandle PipelineCache::GetOrCreatePipelineWithMemo( const 
 			return memoPipeline;
 		}
 
-		nvrhi::GraphicsPipelineHandle pipeline = FindOrCreatePipeline( key );
+		PipelineKey normKey = key;
+		normKey.slopeBias = CanonicalSlopeBias( key.slopeBias );
+		nvrhi::GraphicsPipelineHandle pipeline = FindOrCreatePipeline( normKey );
 		if( !pipeline )
 		{
 			return nullptr;
 		}
-		memoKey = key;
+		memoKey = normKey;
 		memoPipeline = pipeline.Get();
 		memoValid = true;
 		return pipeline;
@@ -107,8 +218,10 @@ nvrhi::GraphicsPipelineHandle PipelineCache::GetOrCreatePipelineWithMemo( const 
 }
 
 //puncho - unchanged lookup, shared by the bypass and memo misses.
-nvrhi::GraphicsPipelineHandle PipelineCache::FindOrCreatePipeline( const PipelineKey& key )
+nvrhi::GraphicsPipelineHandle PipelineCache::FindOrCreatePipeline( const PipelineKey& rawKey )
 {
+	PipelineKey key = rawKey;
+	key.slopeBias = CanonicalSlopeBias( rawKey.slopeBias );
 	std::size_t h = std::hash<PipelineKey> {}( key );
 
 	for( int i = pipelineHash.First( h ); i >= 0; i = pipelineHash.Next( i ) )
@@ -124,12 +237,41 @@ nvrhi::GraphicsPipelineHandle PipelineCache::FindOrCreatePipeline( const Pipelin
 		}
 	}
 
+	// WP-RR7 (T1.3): adopt format-keyed PSO pre-compiled during WarmUp() for lazy FBOs with 0 ms stall
+	const pipelineFbFormat_t fbFmt = ( key.framebuffer != nullptr && key.framebuffer->GetApiObject() != nullptr )
+									 ? ExtractFbFormat( key.framebuffer->GetApiObject() )
+									 : pipelineFbFormat_t {};
+	if( warmedByFormat.Num() > 0 && ( fbFmt.colorCount > 0 || fbFmt.depthFormat != 0 ) )
+	{
+		warmedPipelineKey_t wkey;
+		wkey.state = key.state;
+		wkey.program = key.program;
+		wkey.depthBias = key.depthBias;
+		wkey.slopeBias = key.slopeBias;
+		wkey.preSkinned = key.preSkinned;
+		wkey.fbFormat = fbFmt;
+		const int wh = HashWarmedKey( wkey );
+		for( int w = warmedHash.First( wh ); w >= 0; w = warmedHash.Next( w ) )
+		{
+			if( warmedByFormat[w].key == wkey )
+			{
+				nvrhi::GraphicsPipelineHandle adopted = warmedByFormat[w].pipeline;
+				const pipelineEntry_t entry = { key, fbFmt, adopted, true };
+				pipelineHash.Add( h, pipelines.Append( entry ) );
+				NoteDrawn( key );
+				return adopted;
+			}
+		}
+	}
+
 	const uint64 start = Sys_Microseconds();
 	nvrhi::GraphicsPipelineHandle pipeline = MakePipeline( key );
 	if( !pipeline )
 	{
 		return nullptr;
 	}
+	const uint64 compileUs = Sys_Microseconds() - start;
+	R_NotePipelineCompile( compileUs );
 	float milliseconds;
 	if( R_SlowCreate( start, milliseconds ) )
 	{
@@ -137,34 +279,182 @@ nvrhi::GraphicsPipelineHandle PipelineCache::FindOrCreatePipeline( const Pipelin
 						 idRenderBackend::GetRenderProgramId( key.program ).c_str(), key.framebuffer->GetName(), ( unsigned long long )key.state, ( int )key.preSkinned );
 	}
 
-	const pipelineEntry_t entry = { key, pipeline, true };
+	const pipelineEntry_t entry = { key, fbFmt, pipeline, true };
 	pipelineHash.Add( h, pipelines.Append( entry ) );
 	NoteDrawn( key );
 
 	return pipeline;
 }
 
-nvrhi::GraphicsPipelineHandle PipelineCache::MakePipeline( const PipelineKey& key )
+static nvrhi::Format NormalizeDepthFormatForDevice( nvrhi::Format fmt )
 {
-	nvrhi::GraphicsPipelineDesc pipelineDesc;
+	if( fmt != nvrhi::Format::D24S8 && fmt != nvrhi::Format::D32S8 )
+	{
+		return fmt;
+	}
+#if ID_REVERSED_Z
+	return nvrhi::Format::D32S8;
+#else
+	const bool wantD24S8 = ( deviceManager != nullptr && deviceManager->GetDeviceParams().enableImageFormatD24S8 );
+	return wantD24S8 ? nvrhi::Format::D24S8 : nvrhi::Format::D32S8;
+#endif
+}
+
+static bool ValidateFbFormat( const pipelineFbFormat_t& fmt )
+{
+	if( fmt.colorCount > nvrhi::c_MaxRenderTargets )
+	{
+		return false;
+	}
+	if( fmt.sampleCount != 1 && fmt.sampleCount != 2 && fmt.sampleCount != 4 && fmt.sampleCount != 8 )
+	{
+		return false;
+	}
+	if( fmt.sampleCount > 1 && deviceManager != nullptr && ( deviceManager->GetMsaaSampleMask() & ( uint32_t )fmt.sampleCount ) == 0u )
+	{
+		return false;
+	}
+	if( fmt.depthFormat >= ( uint16 )nvrhi::Format::COUNT )
+	{
+		return false;
+	}
+	const bool hasDepth = ( fmt.depthFormat != ( uint16 )nvrhi::Format::UNKNOWN );
+	if( fmt.colorCount == 0 && !hasDepth )
+	{
+		return false;
+	}
+	if( hasDepth )
+	{
+		const nvrhi::FormatInfo& dfInfo = nvrhi::getFormatInfo( ( nvrhi::Format )fmt.depthFormat );
+		if( !dfInfo.hasDepth && !dfInfo.hasStencil )
+		{
+			return false;
+		}
+	}
+	for( uint8 c = 0; c < fmt.colorCount; c++ )
+	{
+		if( fmt.colorFormats[c] == ( uint16 )nvrhi::Format::UNKNOWN || fmt.colorFormats[c] >= ( uint16 )nvrhi::Format::COUNT )
+		{
+			return false;
+		}
+		const nvrhi::FormatInfo& cfInfo = nvrhi::getFormatInfo( ( nvrhi::Format )fmt.colorFormats[c] );
+		if( cfInfo.hasDepth || cfInfo.hasStencil )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+pipelineFbFormat_t PipelineCache::ExtractFbFormat( const nvrhi::IFramebuffer* fb )
+{
+	pipelineFbFormat_t fmt;
+	fmt.Clear();
+	if( fb == nullptr )
+	{
+		return fmt;
+	}
+	const nvrhi::FramebufferInfo& info = fb->getFramebufferInfo();
+	const nvrhi::FramebufferDesc& desc = fb->getDesc();
+	fmt.colorCount = ( uint8 )Min( ( size_t )nvrhi::c_MaxRenderTargets, info.colorFormats.size() );
+	for( uint8 i = 0; i < fmt.colorCount; i++ )
+	{
+		fmt.colorFormats[i] = ( uint16 )info.colorFormats[i];
+	}
+	fmt.depthFormat = ( uint16 )info.depthFormat;
+	fmt.sampleCount = ( uint8 )Max( 1u, info.sampleCount );
+	fmt.depthReadOnly = ( desc.depthAttachment.valid() && desc.depthAttachment.isReadOnly ) ? 1u : 0u;
+	return fmt;
+}
+
+int PipelineCache::HashFbFormat( const pipelineFbFormat_t& fmt )
+{
+	std::size_t h = 0;
+	nvrhi::hash_combine( h, fmt.colorCount );
+	nvrhi::hash_combine( h, fmt.sampleCount );
+	nvrhi::hash_combine( h, fmt.depthReadOnly );
+	nvrhi::hash_combine( h, fmt.depthFormat );
+	for( uint8 i = 0; i < fmt.colorCount; i++ )
+	{
+		nvrhi::hash_combine( h, fmt.colorFormats[i] );
+	}
+	return ( int )h;
+}
+
+int PipelineCache::HashWarmedKey( const warmedPipelineKey_t& key )
+{
+	const float canonicalSlope = CanonicalSlopeBias( key.slopeBias );
+	uint32_t slopeBits = 0;
+	memcpy( &slopeBits, &canonicalSlope, sizeof( slopeBits ) );
+	std::size_t h = 0;
+	nvrhi::hash_combine( h, key.state );
+	nvrhi::hash_combine( h, key.program );
+	nvrhi::hash_combine( h, key.depthBias );
+	nvrhi::hash_combine( h, slopeBits );
+	nvrhi::hash_combine( h, key.preSkinned );
+	nvrhi::hash_combine( h, HashFbFormat( key.fbFormat ) );
+	return ( int )h;
+}
+
+int PipelineCache::HashRecord( uint64 state, int depthBias, float slopeBias, uint8 preSkinned, const pipelineFbFormat_t& fmt, const char* framebuffer, const char* program )
+{
+	const float canonicalSlope = CanonicalSlopeBias( slopeBias );
+	unsigned int slopeBits = 0;
+	memcpy( &slopeBits, &canonicalSlope, sizeof( slopeBits ) );
+	std::size_t h = 0;
+	nvrhi::hash_combine( h, state );
+	nvrhi::hash_combine( h, depthBias );
+	nvrhi::hash_combine( h, slopeBits );
+	nvrhi::hash_combine( h, preSkinned );
+	nvrhi::hash_combine( h, HashFbFormat( fmt ) );
+	nvrhi::hash_combine( h, idStr::Hash( framebuffer != nullptr ? framebuffer : "" ) );
+	nvrhi::hash_combine( h, idStr::Hash( program != nullptr ? program : "" ) );
+	return ( int )h;
+}
+
+int PipelineCache::FindRecord( uint64 state, int depthBias, float slopeBias, uint8 preSkinned, const pipelineFbFormat_t& fmt, const char* framebuffer, const char* program, int hashKey ) const
+{
+	const float canonicalSlope = CanonicalSlopeBias( slopeBias );
+	for( int i = recordHash.First( hashKey ); i >= 0; i = recordHash.Next( i ) )
+	{
+		const pipelineRecord_t& r = records[i];
+		if( r.state == state && r.depthBias == depthBias && CanonicalSlopeBias( r.slopeBias ) == canonicalSlope
+				&& r.preSkinned == preSkinned && r.fbFormat == fmt && r.program == program && r.framebuffer == framebuffer )
+		{
+			return i;
+		}
+	}
+	return -1;
+}
+
+bool PipelineCache::BuildPipelineDesc( const PipelineKey& key, const nvrhi::FramebufferInfo& fbInfo, nvrhi::GraphicsPipelineDesc& pipelineDesc )
+{
+	pipelineDesc = nvrhi::GraphicsPipelineDesc();
 	programInfo_t progInfo;
 	if( key.preSkinned != 0 )
 	{
 		if( !renderProgManager.GetPreSkinnedProgramInfo( key.program, progInfo ) || progInfo.vs == nullptr || progInfo.inputLayout == nullptr )
 		{
-			assert( false && "PipelineCache::MakePipeline: missing pre-skinned VS/input layout for preSkinned=1 key" );
-			return nullptr;
+			assert( false && "PipelineCache::BuildPipelineDesc: missing pre-skinned VS/input layout for preSkinned=1 key" );
+			return false;
 		}
 	}
 	else
 	{
 		progInfo = renderProgManager.GetProgramInfo( key.program );
+		if( progInfo.vs == nullptr )
+		{
+			return false;
+		}
 	}
 	pipelineDesc.setVertexShader( progInfo.vs ).setFragmentShader( progInfo.ps );
 	pipelineDesc.inputLayout = progInfo.inputLayout;
-	for( int i = 0; i < progInfo.bindingLayouts->Num(); i++ )
+	if( progInfo.bindingLayouts != nullptr )
 	{
-		pipelineDesc.bindingLayouts.push_back( ( *progInfo.bindingLayouts )[i] );
+		for( int i = 0; i < progInfo.bindingLayouts->Num(); i++ )
+		{
+			pipelineDesc.bindingLayouts.push_back( ( *progInfo.bindingLayouts )[i] );
+		}
 	}
 	pipelineDesc.primType = nvrhi::PrimitiveType::TriangleList;
 
@@ -176,48 +466,71 @@ nvrhi::GraphicsPipelineHandle PipelineCache::MakePipeline( const PipelineKey& ke
 		target.enableBlend();
 	}
 
-	// Specialize the state with the state key.
-	GetRenderState( key.state, key, pipelineDesc.renderState );
+	// Specialize the state with the state key and canonical framebuffer info (works on both real and 1x1 dummy FBOs).
+	GetRenderState( key.state, key, fbInfo, pipelineDesc.renderState );
+	return true;
+}
+
+nvrhi::GraphicsPipelineHandle PipelineCache::MakePipeline( const PipelineKey& key )
+{
+	nvrhi::IFramebuffer* fbApi = key.framebuffer->GetApiObject();
+	const nvrhi::FramebufferInfo& fbInfo = fbApi->getFramebufferInfo();
+
+	nvrhi::GraphicsPipelineDesc pipelineDesc;
+	if( !BuildPipelineDesc( key, fbInfo, pipelineDesc ) )
+	{
+		return nullptr;
+	}
 
 #if ID_REVERSED_Z
 	// the reversed build makes no D24S8 attachment, and the compare matches the attachment's convention
-	assert( key.framebuffer->GetDepthFormat() != nvrhi::Format::D24S8 );
-	assert( ( key.state & GLS_DEPTHFUNC_BITS ) != GLS_DEPTHFUNC_LESS || pipelineDesc.renderState.depthStencilState.depthFunc == ( R_IsReversedDepth( key.framebuffer ) ? nvrhi::ComparisonFunc::GreaterOrEqual : nvrhi::ComparisonFunc::LessOrEqual ) );
-	assert( ( key.state & GLS_DEPTHFUNC_BITS ) != GLS_DEPTHFUNC_GREATER || pipelineDesc.renderState.depthStencilState.depthFunc == ( R_IsReversedDepth( key.framebuffer ) ? nvrhi::ComparisonFunc::Less : nvrhi::ComparisonFunc::Greater ) );
+	assert( fbInfo.depthFormat != nvrhi::Format::D24S8 );
+	assert( ( key.state & GLS_DEPTHFUNC_BITS ) != GLS_DEPTHFUNC_LESS || pipelineDesc.renderState.depthStencilState.depthFunc == ( ( fbInfo.depthFormat == nvrhi::Format::D32S8 ) ? nvrhi::ComparisonFunc::GreaterOrEqual : nvrhi::ComparisonFunc::LessOrEqual ) );
+	assert( ( key.state & GLS_DEPTHFUNC_BITS ) != GLS_DEPTHFUNC_GREATER || pipelineDesc.renderState.depthStencilState.depthFunc == ( ( fbInfo.depthFormat == nvrhi::Format::D32S8 ) ? nvrhi::ComparisonFunc::Less : nvrhi::ComparisonFunc::Greater ) );
 #endif
 
-	return device->createGraphicsPipeline( pipelineDesc, key.framebuffer->GetApiObject() );
+	return device->createGraphicsPipeline( pipelineDesc, fbApi );
 }
 
-// the list keeps a key that a draw used
+// the list keeps a key that a draw used (O(1) via recordHash)
 void PipelineCache::NoteDrawn( const PipelineKey& key )
 {
-	const idStr program = idRenderBackend::GetRenderProgramId( key.program );
-	for( int i = 0; i < records.Num(); i++ )
+	if( key.framebuffer == nullptr || key.framebuffer->GetApiObject() == nullptr )
 	{
-		pipelineRecord_t& r = records[i];
-		if( r.state == key.state && r.depthBias == key.depthBias && r.slopeBias == key.slopeBias &&
-				r.preSkinned == key.preSkinned && r.program == program && r.framebuffer == key.framebuffer->GetName() )
-		{
-			r.drawn = true;
-			return;
-		}
+		return;
 	}
+	const idStr program = idRenderBackend::GetRenderProgramId( key.program );
+	const char* fbName = key.framebuffer->GetName();
+	const pipelineFbFormat_t fbFmt = ExtractFbFormat( key.framebuffer->GetApiObject() );
+	const float canonicalSlope = CanonicalSlopeBias( key.slopeBias );
+	const int hashKey = HashRecord( key.state, key.depthBias, canonicalSlope, key.preSkinned, fbFmt, fbName, program.c_str() );
+
+	const int existing = FindRecord( key.state, key.depthBias, canonicalSlope, key.preSkinned, fbFmt, fbName, program.c_str(), hashKey );
+	if( existing >= 0 )
+	{
+		records[existing].drawn = true;
+		return;
+	}
+
 	pipelineRecord_t& r = records.Alloc();
 	r.state = key.state;
 	r.depthBias = key.depthBias;
-	r.slopeBias = key.slopeBias;
-	r.framebuffer = key.framebuffer->GetName();
+	r.slopeBias = canonicalSlope;
+	r.fbFormat = fbFmt;
+	r.framebuffer = fbName;
 	r.program = program;
 	r.runsUnused = 0;
 	r.preSkinned = key.preSkinned;
 	r.drawn = true;
+	recordHash.Add( hashKey, records.Num() - 1 );
 }
 
 // what the state bits ( GLS_* ), the layouts' numbers and the programs' ids in the file mean: raise it when one of them changes. It
 // was the time of compilation, so each new build started with an empty list and waited for every pipeline in play again. A key
-// this build does not know is passed over
-static const char* const PIPELINE_LIST_VERSION = "pipelines 3";
+// this build does not know is passed over.
+// WP-RR7 (T1.3) + WP-SK2: pipelines 4 stores preSkinned alongside canonical (sampleCount, depthFormat, depthReadOnly, colorCount, colorFormats[])
+// for portable cross-GPU / lazy-FBO warmup.
+static const char* const PIPELINE_LIST_VERSION = "pipelines 4";
 
 idStr PipelineCache::ListName() const
 {
@@ -234,71 +547,165 @@ void PipelineCache::ReadList()
 	{
 		return;
 	}
-	// "state depth-bias slope-bias's-bits runs-unused pre-skinned" "framebuffer" "program"
+	// "state depth-bias slope-bias-bits runs-unused pre-skinned sampleCount depthFormat depthReadOnly colorCount [colorFmt0 ...]" "framebuffer" "program"
 	idToken framebuffer, program;
 	while( src.ReadToken( &token ) && src.ReadToken( &framebuffer ) && src.ReadToken( &program ) )
 	{
-		unsigned long long state;
-		int depthBias, runsUnused;
-		unsigned int slopeBits, preSkinnedVal;
-		if( sscanf( token.c_str(), "%llx %d %x %d %u", &state, &depthBias, &slopeBits, &runsUnused, &preSkinnedVal ) != 5 )
+		const char* p = token.c_str();
+		unsigned long long state = 0;
+		int depthBias = 0, runsUnused = 0;
+		unsigned int slopeBits = 0, preSkinnedVal = 0;
+		unsigned int sampleCount = 1, depthFmt = 0, depthRO = 0, colorCount = 0;
+		int consumed = 0;
+		if( sscanf( p, "%llx %d %x %d %u %u %u %u %u%n", &state, &depthBias, &slopeBits, &runsUnused, &preSkinnedVal, &sampleCount, &depthFmt, &depthRO, &colorCount, &consumed ) != 9 )
 		{
-			return;
+			continue;
 		}
-		float slopeBias;
-		memcpy( &slopeBias, &slopeBits, sizeof( slopeBias ) );
+		if( colorCount > nvrhi::c_MaxRenderTargets )
+		{
+			continue;
+		}
+		p += consumed;
 		const uint8 preSkinned = ( preSkinnedVal != 0u ) ? 1 : 0;
 
-		bool known = false;		// drawn with before the first level was loaded
-		for( int i = 0; i < records.Num() && !known; i++ )
+		pipelineFbFormat_t fbFmt;
+		fbFmt.Clear();
+		fbFmt.sampleCount = ( uint8 )sampleCount;
+		fbFmt.depthFormat = ( uint16 )NormalizeDepthFormatForDevice( ( nvrhi::Format )depthFmt );
+		fbFmt.depthReadOnly = ( depthRO != 0u ) ? 1u : 0u;
+		fbFmt.colorCount = ( uint8 )colorCount;
+
+		bool fmtOk = true;
+		for( unsigned int c = 0; c < colorCount; c++ )
 		{
-			const pipelineRecord_t& r = records[i];
-			known = r.state == state && r.depthBias == depthBias && r.slopeBias == slopeBias && r.preSkinned == preSkinned && r.program == program && r.framebuffer == framebuffer;
+			unsigned int cf = 0;
+			int cConsumed = 0;
+			if( sscanf( p, "%u%n", &cf, &cConsumed ) != 1 )
+			{
+				fmtOk = false;
+				break;
+			}
+			fbFmt.colorFormats[c] = ( uint16 )cf;
+			p += cConsumed;
 		}
-		if( !known )
+		if( !fmtOk )
+		{
+			continue;
+		}
+
+		float slopeBias = 0.0f;
+		memcpy( &slopeBias, &slopeBits, sizeof( slopeBias ) );
+		slopeBias = CanonicalSlopeBias( slopeBias );
+
+		const int hashKey = HashRecord( state, depthBias, slopeBias, preSkinned, fbFmt, framebuffer.c_str(), program.c_str() );
+		if( FindRecord( state, depthBias, slopeBias, preSkinned, fbFmt, framebuffer.c_str(), program.c_str(), hashKey ) < 0 )
 		{
 			pipelineRecord_t& r = records.Alloc();
 			r.state = state;
 			r.depthBias = depthBias;
 			r.slopeBias = slopeBias;
+			r.fbFormat = fbFmt;
 			r.framebuffer = framebuffer;
 			r.program = program;
 			r.runsUnused = runsUnused;
 			r.preSkinned = preSkinned;
 			r.drawn = false;
+			recordHash.Add( hashKey, records.Num() - 1 );
 		}
 	}
 }
 
-void PipelineCache::WriteList( bool endOfRun )
+void PipelineCache::WriteList( bool endOfRun, bool saveDriverCache )
 {
 	// before the first level is loaded there is nothing to add, and the file's own lines are not read yet
 	if( !listRead || !r_pipelineWarmUp.GetBool() )
 	{
+		if( ( endOfRun || saveDriverCache ) && deviceManager != nullptr )
+		{
+			deviceManager->SaveDriverPipelineCache();
+		}
 		return;
 	}
 	idAtomicFileStage stage;
-	if( !stage.BeginRelative( ListName(), "fs_savepath", false ) )
+	if( stage.BeginRelative( ListName(), "fs_savepath", false ) )
 	{
-		return;
-	}
-	idFile* file = stage.GetFile();
-	bool writeOk = ( file->Printf( "\"%s\"\n", PIPELINE_LIST_VERSION ) > 0 );
-	for( int i = 0; writeOk && i < records.Num(); i++ )
-	{
-		const pipelineRecord_t& r = records[i];
-		const int runsUnused = r.drawn ? 0 : ( r.runsUnused + ( endOfRun ? 1 : 0 ) );
-		if( runsUnused > 10 )
+		idFile* file = stage.GetFile();
+		bool writeOk = ( file->Printf( "\"%s\"\n", PIPELINE_LIST_VERSION ) > 0 );
+		for( int i = 0; writeOk && i < records.Num(); i++ )
 		{
-			continue;
+			const pipelineRecord_t& r = records[i];
+			const int runsUnused = r.drawn ? 0 : ( r.runsUnused + ( endOfRun ? 1 : 0 ) );
+			if( runsUnused > 10 )
+			{
+				continue;
+			}
+			const float canonicalSlope = CanonicalSlopeBias( r.slopeBias );
+			unsigned int slopeBits = 0;
+			memcpy( &slopeBits, &canonicalSlope, sizeof( slopeBits ) );
+			idStr header = va( "%016llx %d %08x %d %u %u %u %u %u",
+							   ( unsigned long long )r.state, r.depthBias, slopeBits, runsUnused,
+							   ( unsigned int )r.preSkinned,
+							   ( unsigned int )r.fbFormat.sampleCount,
+							   ( unsigned int )r.fbFormat.depthFormat,
+							   ( unsigned int )r.fbFormat.depthReadOnly,
+							   ( unsigned int )r.fbFormat.colorCount );
+			for( uint8 c = 0; c < r.fbFormat.colorCount; c++ )
+			{
+				header += va( " %u", ( unsigned int )r.fbFormat.colorFormats[c] );
+			}
+			writeOk = ( file->Printf( "\"%s\" \"%s\" \"%s\"\n", header.c_str(), r.framebuffer.c_str(), r.program.c_str() ) > 0 );
 		}
-		unsigned int slopeBits;
-		memcpy( &slopeBits, &r.slopeBias, sizeof( slopeBits ) );
-		writeOk = ( file->Printf( "\"%016llx %d %08x %d %u\" \"%s\" \"%s\"\n", ( unsigned long long )r.state, r.depthBias, slopeBits, runsUnused, ( unsigned int )r.preSkinned, r.framebuffer.c_str(), r.program.c_str() ) > 0 );
+		if( !writeOk || !stage.Commit() )
+		{
+			stage.Abort();
+		}
 	}
-	if( !writeOk || !stage.Commit() )
+	if( ( endOfRun || saveDriverCache ) && deviceManager != nullptr )
 	{
-		stage.Abort();
+		deviceManager->SaveDriverPipelineCache();
+	}
+}
+
+namespace
+{
+	struct dummyFbEntry_t
+	{
+		pipelineFbFormat_t					fmt;
+		nvrhi::FramebufferHandle			fb;
+		std::vector<nvrhi::TextureHandle>	textures;
+	};
+
+	struct rootSigKey_t
+	{
+		nvrhi::static_vector<nvrhi::IBindingLayout*, nvrhi::c_MaxBindingLayouts> layouts;
+		bool allowInputLayout;
+
+		bool operator==( const rootSigKey_t& rhs ) const
+		{
+			if( allowInputLayout != rhs.allowInputLayout || layouts.size() != rhs.layouts.size() )
+			{
+				return false;
+			}
+			for( size_t i = 0; i < layouts.size(); i++ )
+			{
+				if( layouts[i] != rhs.layouts[i] )
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+	};
+
+	static rootSigKey_t ExtractRootSigKey( const nvrhi::GraphicsPipelineDesc& desc )
+	{
+		rootSigKey_t rs;
+		rs.allowInputLayout = ( desc.inputLayout != nullptr );
+		for( const nvrhi::BindingLayoutHandle& bl : desc.bindingLayouts )
+		{
+			rs.layouts.push_back( bl.Get() );
+		}
+		return rs;
 	}
 }
 
@@ -308,9 +715,250 @@ void PipelineCache::WarmUp()
 	{
 		ReadList();
 	}
-	if( !r_pipelineWarmUp.GetBool() || records.Num() == 0 )
+	if( !r_pipelineWarmUp.GetBool() || !device )
 	{
 		return;
+	}
+
+	// Cold "pipelines 4" bootstrap: if no 3D scene PSO records exist yet (fresh fs_savepath or
+	// post-format bump where only GUI swapchain draws were recorded), seed a compact core gameplay
+	// PSO list targeting the currently active real framebuffers so first-sight gameplay never stalls.
+	int sceneRecordCount = 0;
+	for( int i = 0; i < records.Num(); i++ )
+	{
+		const idStr& fbName = records[i].framebuffer;
+		if( fbName == "_hdr" || fbName == "_hdrGlow" || fbName == "_hdrDepth"
+				|| fbName == "_gbuffer" || fbName == "_shadowAtlas"
+				|| fbName.Icmpn( "_msaa", 5 ) == 0 )
+		{
+			sceneRecordCount++;
+		}
+	}
+
+	if( sceneRecordCount == 0 )
+	{
+		const bool seedPreSkinned = r_skinCompute.GetBool();
+		auto addBootstrapRecord = [&]( const pipelineFbFormat_t& fbFmt, const char* fbName, const idStr& progId, uint64 state, uint8 preSkinned )
+		{
+			const int hashKey = HashRecord( state, 0, 0.0f, preSkinned, fbFmt, fbName, progId.c_str() );
+			if( FindRecord( state, 0, 0.0f, preSkinned, fbFmt, fbName, progId.c_str(), hashKey ) >= 0 )
+			{
+				return;
+			}
+			pipelineRecord_t& r = records.Alloc();
+			r.state = state;
+			r.depthBias = 0;
+			r.slopeBias = 0.0f;
+			r.fbFormat = fbFmt;
+			r.framebuffer = fbName;
+			r.program = progId;
+			r.runsUnused = 0;
+			r.preSkinned = preSkinned;
+			r.drawn = false;
+			recordHash.Add( hashKey, records.Num() - 1 );
+		};
+
+		auto seedBootstrap = [&]( Framebuffer* fb, int builtin, uint64 state )
+		{
+			if( fb == NULL || fb->GetApiObject() == NULL )
+			{
+				return;
+			}
+			const int progIdx = renderProgManager.GetBuiltinProgramIndex( builtin );
+			if( progIdx < 0 || !renderProgManager.GetProgramInfo( progIdx ).vs )
+			{
+				return;
+			}
+			const pipelineFbFormat_t fbFmt = ExtractFbFormat( fb->GetApiObject() );
+			if( !ValidateFbFormat( fbFmt ) )
+			{
+				return;
+			}
+			const idStr progId = idRenderBackend::GetRenderProgramId( progIdx );
+			const char* fbName = fb->GetName();
+			addBootstrapRecord( fbFmt, fbName, progId, state, 0 );
+			if( seedPreSkinned && renderProgManager.HasPreSkinnedVariant( progIdx ) )
+			{
+				addBootstrapRecord( fbFmt, fbName, progId, state, 1 );
+			}
+		};
+
+		Framebuffer* mainColorFb = ( globalFramebuffers.msaaSamples > 1 && globalFramebuffers.msaaFBO != NULL )
+								   ? globalFramebuffers.msaaFBO
+								   : globalFramebuffers.hdrFBO;
+		Framebuffer* mainDepthFb = ( globalFramebuffers.msaaSamples > 1 && globalFramebuffers.msaaDepthFBO != NULL )
+								   ? globalFramebuffers.msaaDepthFBO
+								   : globalFramebuffers.hdrDepthFBO;
+
+		const uint64 kOpaqueEq = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL;
+		const uint64 kOpaqueLess = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHFUNC_LESS;
+		const uint64 kTransFwd = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS | GLS_STENCIL_FUNC_ALWAYS;
+		const uint64 kGlassCopy = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK | GLS_ALPHAMASK;
+		const uint64 kGlassNoCopy = GLS_SRCBLEND_ONE | GLS_DSTBLEND_SRC_ALPHA | GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK | GLS_ALPHAMASK;
+
+		// Depth prepass (depth-only & color+depth FBOs, plus alpha-tested depth)
+		const int depthBuiltins[] =
+		{
+			BUILTIN_DEPTH,
+			BUILTIN_DEPTH_SKINNED,
+			BUILTIN_DEPTH_ONLY,
+			BUILTIN_DEPTH_ONLY_SKINNED,
+			BUILTIN_DEPTH_INSTANCED,
+			BUILTIN_DEPTH_ONLY_INSTANCED
+		};
+		for( int b : depthBuiltins )
+		{
+			seedBootstrap( mainDepthFb, b, GLS_DEFAULT );
+			seedBootstrap( mainDepthFb, b, GLS_DEFAULT | GLS_CULL_TWOSIDED );
+			if( mainDepthFb != globalFramebuffers.hdrDepthFBO )
+			{
+				seedBootstrap( globalFramebuffers.hdrDepthFBO, b, GLS_DEFAULT );
+				seedBootstrap( globalFramebuffers.hdrDepthFBO, b, GLS_DEFAULT | GLS_CULL_TWOSIDED );
+			}
+			seedBootstrap( mainColorFb, b, GLS_DEFAULT );
+			seedBootstrap( mainColorFb, b, GLS_DEFAULT | GLS_ALPHAMASK );
+		}
+		seedBootstrap( mainDepthFb, BUILTIN_TEXTURE_VERTEXCOLOR, GLS_DEFAULT | GLS_ALPHAMASK );
+		seedBootstrap( mainDepthFb, BUILTIN_TEXTURE_VERTEXCOLOR, GLS_DEFAULT | GLS_ALPHAMASK | GLS_CULL_TWOSIDED );
+		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR, GLS_DEFAULT | GLS_ALPHAMASK );
+		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR, GLS_DEFAULT | GLS_ALPHAMASK | GLS_CULL_TWOSIDED );
+		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED, GLS_DEFAULT | GLS_ALPHAMASK );
+
+		// WP-SFX5: Cold bootstrap core _msaaGlow / _hdrGlow glow twin states (additive + alpha + opaque)
+		Framebuffer* mainGlowFb = ( globalFramebuffers.msaaSamples > 1 && globalFramebuffers.msaaGlowFBO != NULL )
+								  ? globalFramebuffers.msaaGlowFBO
+								  : globalFramebuffers.hdrGlowFBO;
+		if( mainGlowFb != NULL )
+		{
+			const uint64 kGlowAdd = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
+			const uint64 kGlowAddEq = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL;
+			const uint64 kGlowSrcAlphaAdd = GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
+			const uint64 kGlowAlpha = GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
+			const int glowBuiltins[] =
+			{
+				BUILTIN_TEXTURE_VERTEXCOLOR_GLOW,
+				BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_GLOW,
+				BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW,
+				BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW,
+				BUILTIN_TEXTURE_VERTEXCOLOR_FOG_GLOW,
+				BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG_GLOW,
+				BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_FOG_GLOW
+			};
+			for( int b : glowBuiltins )
+			{
+				seedBootstrap( mainGlowFb, b, kGlowAdd );
+				seedBootstrap( mainGlowFb, b, kGlowAdd | GLS_CULL_TWOSIDED );
+				seedBootstrap( mainGlowFb, b, kGlowAddEq );
+				seedBootstrap( mainGlowFb, b, kGlowAddEq | GLS_CULL_TWOSIDED );
+				seedBootstrap( mainGlowFb, b, kGlowSrcAlphaAdd );
+				seedBootstrap( mainGlowFb, b, kGlowAlpha );
+				seedBootstrap( mainGlowFb, b, kOpaqueEq );
+			}
+			if( mainGlowFb != globalFramebuffers.hdrGlowFBO && globalFramebuffers.hdrGlowFBO != NULL )
+			{
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_GLOW, kGlowAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_GLOW, kGlowAddEq );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_GLOW, kGlowSrcAlphaAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_GLOW, kGlowAlpha );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW, kGlowAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW, kGlowAddEq );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW, kGlowSrcAlphaAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW, kGlowAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW, kGlowAddEq );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW, kGlowSrcAlphaAdd );
+			}
+		}
+
+		// Shadow atlas
+		const int shadowBuiltins[] =
+		{
+			BUILTIN_DEPTH_ONLY,
+			BUILTIN_DEPTH_ONLY_SKINNED,
+			BUILTIN_DEPTH_ONLY_INSTANCED,
+			BUILTIN_DEPTH,
+			BUILTIN_DEPTH_SKINNED
+		};
+		for( int b : shadowBuiltins )
+		{
+			seedBootstrap( globalFramebuffers.shadowAtlasFBO, b, GLS_DEFAULT );
+			seedBootstrap( globalFramebuffers.shadowAtlasFBO, b, GLS_DEFAULT | GLS_CULL_TWOSIDED );
+		}
+
+		// G-buffer + SSR G-buffer
+		const int gbufBuiltins[] =
+		{
+			BUILTIN_SMALL_GEOMETRY_BUFFER,
+			BUILTIN_SMALL_GEOMETRY_BUFFER_SKINNED,
+			BUILTIN_SSR_GBUFFER,
+			BUILTIN_SSR_GBUFFER_SKINNED,
+			BUILTIN_SSR_GBUFFER_DSET,
+			BUILTIN_SSR_GBUFFER_SKINNED_DSET,
+			BUILTIN_SSR_GBUFFER_XSET,
+			BUILTIN_SSR_GBUFFER_SKINNED_XSET
+		};
+		for( int b : gbufBuiltins )
+		{
+			seedBootstrap( globalFramebuffers.geometryBufferFBO, b, kOpaqueEq );
+			seedBootstrap( globalFramebuffers.geometryBufferFBO, b, kOpaqueEq | GLS_CULL_TWOSIDED );
+			seedBootstrap( globalFramebuffers.geometryBufferFBO, b, kOpaqueLess );
+		}
+
+		// Forward+ opaque & Ambient IBL
+		const int forwardOpaqueBuiltins[] =
+		{
+			BUILTIN_FORWARD_DEF,
+			BUILTIN_FORWARD_SKINNED_DEF,
+			BUILTIN_FORWARD_LIGHTGRID_DEF,
+			BUILTIN_FORWARD_LIGHTGRID_SKINNED_DEF,
+			BUILTIN_FORWARD_XSSR,
+			BUILTIN_FORWARD_SKINNED_XSSR,
+			BUILTIN_FORWARD_LIGHTGRID_XSSR,
+			BUILTIN_FORWARD_LIGHTGRID_SKINNED_XSSR,
+			BUILTIN_AMBIENT_LIGHTING_IBL,
+			BUILTIN_AMBIENT_LIGHTING_IBL_SKINNED,
+			BUILTIN_AMBIENT_LIGHTING_IBL_DEF,
+			BUILTIN_AMBIENT_LIGHTING_IBL_SKINNED_DEF,
+			BUILTIN_AMBIENT_LIGHTGRID_IBL_DEF,
+			BUILTIN_AMBIENT_LIGHTGRID_IBL_SKINNED_DEF
+		};
+		for( int b : forwardOpaqueBuiltins )
+		{
+			seedBootstrap( mainColorFb, b, kOpaqueEq );
+			seedBootstrap( mainColorFb, b, kOpaqueEq | GLS_CULL_TWOSIDED );
+		}
+
+		// Forward+ translucent
+		seedBootstrap( mainColorFb, BUILTIN_FORWARD_TRANSLUCENT_DEF, kTransFwd );
+		seedBootstrap( mainColorFb, BUILTIN_FORWARD_TRANSLUCENT_DEF, kTransFwd | GLS_CULL_TWOSIDED );
+		seedBootstrap( mainColorFb, BUILTIN_FORWARD_TRANSLUCENT_SKINNED_DEF, kTransFwd );
+		seedBootstrap( mainColorFb, BUILTIN_FORWARD_TRANSLUCENT_SKINNED_DEF, kTransFwd | GLS_CULL_TWOSIDED );
+
+		// Glass PBR
+		const int glassBuiltins[] = { BUILTIN_GLASS_PBR, BUILTIN_GLASS_PBR_FOG };
+		for( int b : glassBuiltins )
+		{
+			seedBootstrap( mainColorFb, b, kGlassCopy | GLS_CULL_FRONTSIDED );
+			seedBootstrap( mainColorFb, b, kGlassCopy | GLS_CULL_BACKSIDED );
+			seedBootstrap( mainColorFb, b, kGlassCopy | GLS_CULL_TWOSIDED );
+			seedBootstrap( mainColorFb, b, kGlassNoCopy | GLS_CULL_FRONTSIDED );
+			seedBootstrap( mainColorFb, b, kGlassNoCopy | GLS_CULL_TWOSIDED );
+		}
+	}
+
+	if( records.Num() == 0 )
+	{
+		return;
+	}
+
+	const uint8 activeMsaaSamples = ( globalFramebuffers.msaaSamples > 1 ) ? ( uint8 )globalFramebuffers.msaaSamples : 1u;
+	uint16 activeHdrColorFmt = 0;
+	if( globalFramebuffers.hdrFBO != NULL && globalFramebuffers.hdrFBO->GetApiObject() != NULL )
+	{
+		const pipelineFbFormat_t hdrFmt = ExtractFbFormat( globalFramebuffers.hdrFBO->GetApiObject() );
+		if( hdrFmt.colorCount > 0 )
+		{
+			activeHdrColorFmt = hdrFmt.colorFormats[0];
+		}
 	}
 
 	idHashIndex programHash;
@@ -322,73 +970,432 @@ void PipelineCache::WarmUp()
 	}
 
 	const uint64 start = Sys_Microseconds();
+	const int softErrBefore = DefaultMessageCallback::GetInstance().GetTotalSoftErrors();
 	int made = 0;
+	int madeLazy = 0;
+	int adopted = 0;
 	int passedOver = 0;
-	bool outOfTime = false;
-	DefaultMessageCallback::GetInstance().BeginSoftErrors();	// what the device refuses is made, or refused, at its draw
-	const bool skinComputeEnabled = r_skinCompute.GetBool();
-	for( int i = 0; i < records.Num() && !outOfTime; i++ )
+
+	struct warmupWorkItem_t
 	{
-		const pipelineRecord_t& r = records[i];
-		if( r.preSkinned != 0 && !skinComputeEnabled )
+		PipelineKey					key;
+		warmedPipelineKey_t			warmedKey;
+		nvrhi::GraphicsPipelineDesc	desc;
+		nvrhi::IFramebuffer*		fbApi;
+		bool						isRealFb;
+		bool						compiledInPhase1;
+	};
+
+	std::vector<dummyFbEntry_t> dummyFbos;
+	auto getOrCreateDummyFb = [&]( const pipelineFbFormat_t& fmt ) -> nvrhi::IFramebuffer*
+	{
+		for( const dummyFbEntry_t& entry : dummyFbos )
 		{
-			passedOver++;
-			continue;
-		}
-		PipelineKey key;
-		key.state = r.state;
-		key.program = -1;
-		key.depthBias = r.depthBias;
-		key.slopeBias = r.slopeBias;
-		key.framebuffer = Framebuffer::Find( r.framebuffer );
-		key.preSkinned = r.preSkinned;
-		const int nameKey = programHash.GenerateKey( r.program );
-		for( int p = programHash.First( nameKey ); p != -1; p = programHash.Next( p ) )
-		{
-			if( programs[p] == r.program )
+			if( entry.fmt == fmt )
 			{
-				key.program = p;		// of twins the first made, the last found
+				return entry.fb.Get();
 			}
 		}
-		const bool validProgram = ( key.program != -1 ) &&
-								  ( key.preSkinned != 0 ? renderProgManager.HasPreSkinnedVariant( key.program ) : ( renderProgManager.GetProgramInfo( key.program ).vs != nullptr ) );
-		if( key.framebuffer == NULL || key.framebuffer->GetApiObject() == NULL || !validProgram )
-		{
-			passedOver++;
-			continue;
-		}
 
-		const std::size_t h = std::hash<PipelineKey> {}( key );
-		bool held = false;
-		for( int p = pipelineHash.First( h ); p >= 0 && !held; p = pipelineHash.Next( p ) )
+		dummyFbEntry_t created;
+		created.fmt = fmt;
+
+		nvrhi::FramebufferDesc fbDesc;
+		const nvrhi::TextureDimension dim = ( fmt.sampleCount > 1 ) ? nvrhi::TextureDimension::Texture2DMS : nvrhi::TextureDimension::Texture2D;
+		for( uint8 c = 0; c < fmt.colorCount; c++ )
 		{
-			held = ( pipelines[p].key == key );
+			nvrhi::TextureDesc td;
+			td.dimension = dim;
+			td.width = 1;
+			td.height = 1;
+			td.mipLevels = 1;
+			td.arraySize = 1;
+			td.sampleCount = fmt.sampleCount;
+			td.format = ( nvrhi::Format )fmt.colorFormats[c];
+			td.isRenderTarget = true;
+			td.initialState = nvrhi::ResourceStates::RenderTarget;
+			td.keepInitialState = true;
+			td.debugName = "WarmupDummyColor";
+			nvrhi::TextureHandle tex = device->createTexture( td );
+			if( !tex )
+			{
+				return nullptr;
+			}
+			created.textures.push_back( tex );
+			fbDesc.addColorAttachment( tex );
 		}
-		if( held )
+		if( fmt.depthFormat != ( uint16 )nvrhi::Format::UNKNOWN )
 		{
-			continue;
+			nvrhi::TextureDesc dd;
+			dd.dimension = dim;
+			dd.width = 1;
+			dd.height = 1;
+			dd.mipLevels = 1;
+			dd.arraySize = 1;
+			dd.sampleCount = fmt.sampleCount;
+			dd.format = ( nvrhi::Format )fmt.depthFormat;
+			dd.isRenderTarget = true;
+			dd.initialState = nvrhi::ResourceStates::DepthWrite;
+			dd.keepInitialState = true;
+			dd.debugName = "WarmupDummyDepth";
+			nvrhi::TextureHandle dtex = device->createTexture( dd );
+			if( !dtex )
+			{
+				return nullptr;
+			}
+			created.textures.push_back( dtex );
+			fbDesc.setDepthAttachment( dtex );
+			fbDesc.depthAttachment.setReadOnly( fmt.depthReadOnly != 0 );
 		}
-		nvrhi::GraphicsPipelineHandle pipeline = MakePipeline( key );
-		if( !pipeline )
+		created.fb = device->createFramebuffer( fbDesc );
+		if( !created.fb )
 		{
-			passedOver++;
-			continue;
+			return nullptr;
 		}
-		const pipelineEntry_t entry = { key, pipeline, false };
-		pipelineHash.Add( h, pipelines.Append( entry ) );
-		made++;
-		outOfTime = ( Sys_Microseconds() - start > 3000000 );	// the driver's own cache is cold: the rest at their first draws
+		nvrhi::IFramebuffer* result = created.fb.Get();
+		dummyFbos.push_back( std::move( created ) );
+		return result;
+	};
+
+	// =========================================================================
+	// Phase 1 (Main Thread): resolve programs/FBOs (real or 1x1 dummy), build
+	// work array, and on DX12 pre-populate rootsigCache with one valid PSO per
+	// unique (bindingLayouts[], allowInputLayout) signature held alive across Phase 2.
+	// =========================================================================
+	std::vector<warmupWorkItem_t> work;
+	work.reserve( ( size_t )records.Num() );
+	idHashIndex queuedRealHash;
+	idHashIndex queuedLazyHash;
+
+	{
+		DefaultMessageCallback::ScopedSoftErrors phase1SoftGuard;
+		const bool skinComputeEnabled = r_skinCompute.GetBool();
+
+		for( int i = 0; i < records.Num(); i++ )
+		{
+			const pipelineRecord_t& r = records[i];
+			if( r.preSkinned != 0 && !skinComputeEnabled )
+			{
+				passedOver++;
+				continue;
+			}
+			int program = -1;
+			const int nameKey = programHash.GenerateKey( r.program );
+			for( int p = programHash.First( nameKey ); p != -1; p = programHash.Next( p ) )
+			{
+				if( programs[p] == r.program )
+				{
+					program = p;		// of twins the first made, the last found
+				}
+			}
+			const bool validProgram = ( program != -1 ) &&
+									  ( r.preSkinned != 0
+										? renderProgManager.HasPreSkinnedVariant( program )
+										: ( renderProgManager.GetProgramInfo( program ).vs != nullptr ) );
+			if( !validProgram )
+			{
+				passedOver++;
+				continue;
+			}
+
+			pipelineFbFormat_t fbFmt = r.fbFormat;
+			fbFmt.depthFormat = ( uint16 )NormalizeDepthFormatForDevice( ( nvrhi::Format )fbFmt.depthFormat );
+			if( !ValidateFbFormat( fbFmt ) )
+			{
+				passedOver++;
+				continue;
+			}
+
+			Framebuffer* realFb = Framebuffer::Find( r.framebuffer );
+			bool useRealFb = ( realFb != NULL && realFb->GetApiObject() != NULL && ExtractFbFormat( realFb->GetApiObject() ) == fbFmt );
+
+			nvrhi::IFramebuffer* fbApi = nullptr;
+			const float canonicalSlope = CanonicalSlopeBias( r.slopeBias );
+			PipelineKey key = {};
+			key.state = r.state;
+			key.program = program;
+			key.depthBias = r.depthBias;
+			key.slopeBias = canonicalSlope;
+			key.framebuffer = useRealFb ? realFb : nullptr;
+			key.preSkinned = r.preSkinned;
+
+			warmedPipelineKey_t wkey;
+			wkey.state = r.state;
+			wkey.program = program;
+			wkey.depthBias = r.depthBias;
+			wkey.slopeBias = canonicalSlope;
+			wkey.preSkinned = r.preSkinned;
+			wkey.fbFormat = fbFmt;
+
+			if( useRealFb )
+			{
+				const std::size_t h = std::hash<PipelineKey> {}( key );
+				bool held = false;
+				for( int p = pipelineHash.First( ( int )h ); p >= 0 && !held; p = pipelineHash.Next( p ) )
+				{
+					held = ( pipelines[p].key == key );
+				}
+				if( held )
+				{
+					continue;
+				}
+				// Promote an already format-warmed PSO (e.g. preserved across FBO resize / AA toggle)
+				// directly into pipelines[] without recompiling.
+				if( warmedByFormat.Num() > 0 )
+				{
+					const int wh = HashWarmedKey( wkey );
+					bool promoted = false;
+					for( int w = warmedHash.First( wh ); w >= 0; w = warmedHash.Next( w ) )
+					{
+						if( warmedByFormat[w].key == wkey )
+						{
+							const pipelineEntry_t entry = { key, fbFmt, warmedByFormat[w].pipeline, false };
+							pipelineHash.Add( ( int )h, pipelines.Append( entry ) );
+							adopted++;
+							promoted = true;
+							break;
+						}
+					}
+					if( promoted )
+					{
+						continue;
+					}
+				}
+				for( int q = queuedRealHash.First( ( int )h ); q >= 0 && !held; q = queuedRealHash.Next( q ) )
+				{
+					held = ( work[q].isRealFb && work[q].key == key );
+				}
+				if( held )
+				{
+					continue;
+				}
+				fbApi = realFb->GetApiObject();
+			}
+			else
+			{
+				// Skip dummy-FBO warmup for records whose AA sample count or HDR color format does not
+				// match the currently active render-target configuration.
+				if( ( fbFmt.sampleCount > 1u && fbFmt.sampleCount != activeMsaaSamples )
+						|| ( activeMsaaSamples <= 1u && r.framebuffer.Icmpn( "_msaa", 5 ) == 0 )
+						|| ( activeHdrColorFmt != 0 && fbFmt.colorCount > 0
+							 && ( r.framebuffer == "_hdr" || r.framebuffer == "_hdrGlow"
+								  || r.framebuffer == "_msaa" || r.framebuffer == "_msaaGlow" )
+							 && fbFmt.colorFormats[0] != activeHdrColorFmt ) )
+				{
+					passedOver++;
+					continue;
+				}
+
+				const int wh = HashWarmedKey( wkey );
+				bool held = false;
+				for( int w = warmedHash.First( wh ); w >= 0 && !held; w = warmedHash.Next( w ) )
+				{
+					held = ( warmedByFormat[w].key == wkey );
+				}
+				if( held )
+				{
+					continue;
+				}
+				for( int q = queuedLazyHash.First( wh ); q >= 0 && !held; q = queuedLazyHash.Next( q ) )
+				{
+					held = ( !work[q].isRealFb && work[q].warmedKey == wkey );
+				}
+				if( held )
+				{
+					continue;
+				}
+				fbApi = getOrCreateDummyFb( fbFmt );
+				if( fbApi == nullptr )
+				{
+					passedOver++;
+					continue;
+				}
+			}
+
+			warmupWorkItem_t item;
+			item.key = key;
+			item.warmedKey = wkey;
+			item.fbApi = fbApi;
+			item.isRealFb = useRealFb;
+			item.compiledInPhase1 = false;
+			if( !BuildPipelineDesc( key, fbApi->getFramebufferInfo(), item.desc ) )
+			{
+				passedOver++;
+				continue;
+			}
+
+			const int workIdx = ( int )work.size();
+			work.push_back( std::move( item ) );
+			if( useRealFb )
+			{
+				queuedRealHash.Add( ( int )std::hash<PipelineKey> {}( key ), workIdx );
+			}
+			else
+			{
+				queuedLazyHash.Add( HashWarmedKey( wkey ), workIdx );
+			}
+		}
 	}
-	DefaultMessageCallback::GetInstance().EndSoftErrors();
 
+	int numThreads = r_psoWarmupThreads.GetInteger();
+	if( numThreads <= 0 )
+	{
+		const unsigned int hw = std::thread::hardware_concurrency();
+		numThreads = ( hw > 1u ) ? ( int )hw : 1;
+	}
+	numThreads = idMath::ClampInt( 1, 32, numThreads );
+	if( ( int )work.size() < 2 )
+	{
+		numThreads = 1;
+	}
+	// NVRHI's D3D12 Device::buildRootSignature() accesses m_Resources.rootsigCache[hash] via
+	// non-const std::unordered_map::operator[] (UB under concurrent calls even in Release builds).
+	// Serialize D3D12 warmup unconditionally; Vulkan createGraphicsPipeline runs fully parallel.
+	if( device->getGraphicsAPI() == nvrhi::GraphicsAPI::D3D12 )
+	{
+		numThreads = 1;
+	}
+
+	std::vector<nvrhi::GraphicsPipelineHandle> results( work.size() );
+	std::vector<nvrhi::GraphicsPipelineHandle> phase1RootSigKeepAlive;
+
+	// D3D12 zero-submodule-edit rootsigCache pre-warm: compile one VALID PSO per unique
+	// (bindingLayouts[], allowInputLayout) signature serially on the main thread and hold
+	// its handle alive across Phase 2 so m_Resources.rootsigCache never inserts or erases concurrently.
+	if( device->getGraphicsAPI() == nvrhi::GraphicsAPI::D3D12 && numThreads > 1 && !work.empty() )
+	{
+		DefaultMessageCallback::ScopedSoftErrors rsSoftGuard;
+		std::vector<rootSigKey_t> populatedRootSigs;
+		for( size_t i = 0; i < work.size(); i++ )
+		{
+			const rootSigKey_t sig = ExtractRootSigKey( work[i].desc );
+			bool populated = false;
+			for( const rootSigKey_t& existing : populatedRootSigs )
+			{
+				if( existing == sig )
+				{
+					populated = true;
+					break;
+				}
+			}
+			if( !populated )
+			{
+				work[i].compiledInPhase1 = true;
+				results[i] = device->createGraphicsPipeline( work[i].desc, work[i].fbApi );
+				if( results[i] != nullptr )
+				{
+					phase1RootSigKeepAlive.push_back( results[i] );
+					populatedRootSigs.push_back( sig );
+				}
+			}
+		}
+	}
+
+	// =========================================================================
+	// Phase 2 (Workers): parallel device->createGraphicsPipeline into disjoint
+	// results[idx] under thread-local ScopedSoftErrors (zero shared cache mutation).
+	// =========================================================================
+	std::vector<size_t> pendingIndices;
+	pendingIndices.reserve( work.size() );
+	for( size_t i = 0; i < work.size(); i++ )
+	{
+		if( !work[i].compiledInPhase1 )
+		{
+			pendingIndices.push_back( i );
+		}
+	}
+
+	const int actualThreads = ( pendingIndices.size() > 1 ) ? Min( numThreads, ( int )pendingIndices.size() ) : 1;
+	if( !pendingIndices.empty() )
+	{
+		if( actualThreads <= 1 )
+		{
+			DefaultMessageCallback::ScopedSoftErrors softGuard;
+			for( size_t idx : pendingIndices )
+			{
+				results[idx] = device->createGraphicsPipeline( work[idx].desc, work[idx].fbApi );
+			}
+		}
+		else
+		{
+			std::atomic<size_t> nextCursor( 0 );
+			auto workerFn = [&]()
+			{
+				DefaultMessageCallback::ScopedSoftErrors softGuard;
+				for( ;; )
+				{
+					const size_t pos = nextCursor.fetch_add( 1, std::memory_order_relaxed );
+					if( pos >= pendingIndices.size() )
+					{
+						break;
+					}
+					const size_t idx = pendingIndices[pos];
+					results[idx] = device->createGraphicsPipeline( work[idx].desc, work[idx].fbApi );
+				}
+			};
+
+			std::vector<std::thread> workers;
+			workers.reserve( ( size_t )( actualThreads - 1 ) );
+			for( int t = 1; t < actualThreads; t++ )
+			{
+				workers.emplace_back( [&]()
+				{
+					Sys_DisableCurrentThreadEcoQoS();
+					workerFn();
+				} );
+			}
+			workerFn();
+			for( std::thread& th : workers )
+			{
+				th.join();
+			}
+		}
+	}
+
+	// =========================================================================
+	// Phase 3 (Main Thread): commit compiled PSOs into pipelines/warmedByFormat,
+	// release phase1RootSigKeepAlive and temporary 1x1 dummy FBOs.
+	// =========================================================================
+	for( size_t i = 0; i < work.size(); i++ )
+	{
+		if( !results[i] )
+		{
+			passedOver++;
+			continue;
+		}
+		if( work[i].isRealFb )
+		{
+			const std::size_t h = std::hash<PipelineKey> {}( work[i].key );
+			const pipelineEntry_t entry = { work[i].key, work[i].warmedKey.fbFormat, results[i], false };
+			pipelineHash.Add( ( int )h, pipelines.Append( entry ) );
+		}
+		else
+		{
+			const int wh = HashWarmedKey( work[i].warmedKey );
+			const warmedPipelineEntry_t wentry = { work[i].warmedKey, results[i] };
+			warmedHash.Add( wh, warmedByFormat.Append( wentry ) );
+			madeLazy++;
+		}
+		made++;
+	}
+
+	phase1RootSigKeepAlive.clear();
+	dummyFbos.clear();
+
+	const int softErrors = DefaultMessageCallback::GetInstance().GetTotalSoftErrors() - softErrBefore;
+	if( made > 0 || adopted > 0 || passedOver > 0 )
+	{
+		common->Printf( "pipelines: %d made before play (%d lazy-format, %d adopted) in %d ms using %d thread(s), %d passed over (%d soft errors)\n",
+						made, madeLazy, adopted, ( int )( ( Sys_Microseconds() - start ) / 1000 ), actualThreads, passedOver, softErrors );
+	}
 	if( made > 0 )
 	{
-		common->Printf( "pipelines: %d made before play in %d ms, %d of the list passed over%s\n", made, ( int )( ( Sys_Microseconds() - start ) / 1000 ), passedOver, outOfTime ? ", out of time" : "" );
+		WriteList( false, true );
 	}
 }
 
 
-void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::RenderState& renderState )
+void PipelineCache::GetRenderState( uint64 stateBits, const PipelineKey& key, const nvrhi::FramebufferInfo& fbInfo, nvrhi::RenderState& renderState )
 {
 	/*
 	uint64 diff = stateBits ^ GLS_DEFAULT;
@@ -465,7 +1472,7 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 			rasterizationState.slopeScaledDepthBias = key.slopeBias;
 #if ID_REVERSED_Z
 			const bool allowBiasClamp = ( deviceManager == NULL || deviceManager->GetGraphicsAPI() != nvrhi::GraphicsAPI::VULKAN || deviceManager->GetDeviceParams().depthBiasClamp );
-			rasterizationState.depthBiasClamp = ( allowBiasClamp && ( key.depthBias > 0 || key.slopeBias > 0.0f ) && R_IsReversedDepth( key.framebuffer ) ) ? 0.005f : 0.0f;
+			rasterizationState.depthBiasClamp = ( allowBiasClamp && ( key.depthBias > 0 || key.slopeBias > 0.0f ) && fbInfo.depthFormat == nvrhi::Format::D32S8 ) ? 0.005f : 0.0f;
 #endif
 			rasterizationState.enableQuadFill();
 		}
@@ -476,6 +1483,7 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 	}
 
 	nvrhi::BlendState::RenderTarget renderTarget;
+	nvrhi::BlendOp blendOp = nvrhi::BlendOp::Add;
 
 	//
 	// check blend bits
@@ -547,7 +1555,7 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 		}
 
 		// RB: blend ops are only used by the SWF render states so far
-		nvrhi::BlendOp blendOp = nvrhi::BlendOp::Add;
+		// WP-RR0 (RR-D4): GLS_BLENDOP_SUB is dst - src (SWF_Render.cpp:525-535) -> ReverseSubtract.
 		switch( stateBits & GLS_BLENDOP_BITS )
 		{
 			case GLS_BLENDOP_MIN:
@@ -560,7 +1568,7 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 				blendOp = nvrhi::BlendOp::Add;
 				break;
 			case GLS_BLENDOP_SUB:
-				blendOp = nvrhi::BlendOp::Subrtact;
+				blendOp = nvrhi::BlendOp::ReverseSubtract;
 				break;
 		}
 
@@ -574,10 +1582,12 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 			//colorBlendState.setAlphaToCoverageEnable( true );
 			renderTarget.enableBlend();
 
-			//renderTarget.setBlendOp( blendOp );
+			renderTarget.setBlendOp( blendOp );
 			renderTarget.setSrcBlend( srcFactor );
 			renderTarget.setDestBlend( dstFactor );
 
+			// RR-D4 D3D12 guardrail: NEVER uncomment setSrcBlendAlpha / setDestBlendAlpha here;
+			// SWF_Render.cpp passes GLS_SRCBLEND_DST_COLOR which is illegal for SrcBlendAlpha on D3D12.
 			//renderTarget.setBlendOpAlpha( blendOp );
 			//renderTarget.setSrcBlendAlpha( srcFactor );
 			//renderTarget.setDestBlendAlpha( dstFactor );
@@ -619,7 +1629,7 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 	// twin writes its luminance there with the colour's own blend, so an additive stage adds it, an opaque one replaces
 	// it and a gui screen blends it by its alpha. Where a colour channel is masked, or a factor reads the destination
 	// ( it would read the mask ), and for every program that is not a glow twin, the mask is left as it is ----
-	if( key.framebuffer != NULL && key.framebuffer->GetApiObject()->getDesc().colorAttachments.size() > 1 )
+	if( fbInfo.colorFormats.size() > 1 )
 	{
 		const uint64 src = stateBits & GLS_SRCBLEND_BITS;
 		const uint64 dst = stateBits & GLS_DSTBLEND_BITS;
@@ -628,7 +1638,7 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 									  || dst == GLS_DSTBLEND_DST_ALPHA || dst == GLS_DSTBLEND_ONE_MINUS_DST_ALPHA;
 		const bool masked = ( stateBits & ( GLS_REDMASK | GLS_GREENMASK | GLS_BLUEMASK ) ) != 0;
 		nvrhi::BlendState::RenderTarget glowTarget = renderTarget;
-		if( idRenderProgManager::IsGlowProgram( key.program ) && !masked && !readsDestination )
+		if( idRenderProgManager::IsGlowProgram( key.program ) && !masked && !readsDestination && blendOp == nvrhi::BlendOp::Add )
 		{
 			// WP-J27: green carries the source's style slot ( the luminance times the slot )
 			glowTarget.setColorWriteMask( nvrhi::ColorMask::Red | nvrhi::ColorMask::Green );
@@ -658,7 +1668,7 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 		// LESS ( "nearer or equal" ) and GREATER ( "farther" ) flip on reversed attachments only:
 		// the shadow passes use the same state bits on forward D32 maps, so a global flip would
 		// silently turn every shadow all-lit or all-dark
-		const bool reversed = R_IsReversedDepth( key.framebuffer );
+		const bool reversed = ( fbInfo.depthFormat == nvrhi::Format::D32S8 );
 #endif
 		switch( stateBits & GLS_DEPTHFUNC_BITS )
 		{

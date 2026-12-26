@@ -12,6 +12,7 @@ models/mapobjects/lamp/lamp
 */
 models/monsters/lostsoul2/lostsoul
 {
+	emissive 1.5
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 1   models/monsters/lostsoul2/lostsoul_local.tga models/monsters/lostsoul2/lostsoul_hi.ase
 	unsmoothedTangents	
@@ -84,6 +85,7 @@ models/mapobjects/crates/foam_d
 */
 models/mapobjects/tracklight/tracklight_d
 {
+	emissive 2.5
 	renderbump	-size 512 512 -aa 2   models/mapobjects/tracklight/tracklight_local.tga models/mapobjects/tracklight/tracklight_hi.ase
 	unsmoothedTangents	
 	diffusemap	models/mapobjects/tracklight/tracklight_d.tga
@@ -195,6 +197,7 @@ models/mapobjects/phobos/room_generator/arm_d
 */
 models/mapobjects/phobos/room_generator/basegen_d
 {
+	emissive 1.5
 	renderbump	-size 512 512 -aa 2   models/mapobjects/phobos/room_generator/basegen_local.tga models/mapobjects/phobos/room_generator/basegen_hi.ase
 	unsmoothedTangents	
 	qer_editorimage	models/mapobjects/phobos/room_generator/basegen_local.tga
@@ -214,6 +217,7 @@ models/mapobjects/phobos/room_generator/basegen_d
 */
 models/mapobjects/phobos/room_generator/reactor_laser_d
 {
+	emissive 2.5
 	renderbump	-size 512 512 -aa 2   models/mapobjects/phobos/reactor/reactor_laser_local.tga models/mapobjects/phobos/reactor/reactor_laser_hi.ase
 	unsmoothedTangents	
 	qer_editorimage	models/mapobjects/phobos/reactor/reactor_laser_local.tga
@@ -244,6 +248,7 @@ models/mapobjects/phobos/room_generator/reactor_upper_d
 
 models/mapobjects/phobos/room_generator/genlaser_d
 {
+	emissive 1.5
 	renderbump	-size 512 512 -aa 2   models/mapobjects/phobos/room_generator/genlaser_local.tga models/mapobjects/phobos/room_generator/genlaser_hi.ase
 	unsmoothedTangents	
 	qer_editorimage	models/mapobjects/phobos/room_generator/genlaser_local.tga

@@ -34,6 +34,8 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "global_inc.hlsl"
 #include "renderParmSet9.inc.hlsl"
+#include "wind_sway.inc.hlsl"
+#include "wound_cutout.inc.hlsl"
 
 // *INDENT-OFF*
 #if USE_GPU_SKINNING && !( defined( USE_PRESKINNED ) && USE_PRESKINNED )
@@ -58,7 +60,7 @@ struct VS_IN
 
 struct VS_OUT
 {
-	float4 position		: SV_Position;
+	precise float4 position		: SV_Position;
 	float4 texcoord0	: TEXCOORD0_centroid;
 	float4 texcoord1	: TEXCOORD1_centroid;
 	float4 texcoord2	: TEXCOORD2_centroid;
@@ -72,12 +74,18 @@ struct VS_OUT
 	float4 texcoord8	: TEXCOORD8_centroid;
 	float4 texcoord9	: TEXCOORD9_centroid;
 	float4 color		: COLOR0;
+	// Non-centroid wound ellipsoid coordinates matching depth.vs/ps for identical MSAA 4x cutout evaluation.
+	float3 woundPos0	: TEXCOORD10;
+	float3 woundPos1	: TEXCOORD11;
 };
 // *INDENT-ON*
 
 void main( VS_IN vertex, out VS_OUT result )
 {
+	float3 woundPos0, woundPos1;
 #if defined( USE_PRESKINNED ) && USE_PRESKINNED
+	woundPos0 = float3( 1e6, 0.0, 0.0 );
+	woundPos1 = float3( 1e6, 0.0, 0.0 );
 	float4 modelPosition = vertex.position;
 	float3 normal = vertex.normal.xyz;
 	float3 tangent = vertex.tangent.xyz;
@@ -85,6 +93,7 @@ void main( VS_IN vertex, out VS_OUT result )
 	const float skinBLen2 = dot( skinB, skinB );
 	float3 bitangent = ( skinBLen2 > 1e-20 ) ? ( skinB * rsqrt( skinBLen2 ) * vertex.tangent.w ) : float3( 0.0, 0.0, 0.0 );
 #elif USE_GPU_SKINNING
+	WoundEvalVertex( vertex.position.xyz, asuint( pc.rpJointOffset.y ), woundPos0, woundPos1 );
 	float4 vNormal = vertex.normal * 2.0 - 1.0;
 	float4 vTangent = vertex.tangent * 2.0 - 1.0;
 
@@ -203,10 +212,12 @@ void main( VS_IN vertex, out VS_OUT result )
 	modelPosition.w = 1.0;
 
 #else
+	WoundEvalVertex( vertex.position.xyz, asuint( pc.rpJointOffset.y ), woundPos0, woundPos1 );
 	float4 vNormal = vertex.normal * 2.0 - 1.0;
 	float4 vTangent = vertex.tangent * 2.0 - 1.0;
 	float3 vBitangent = cross( vNormal.xyz, vTangent.xyz ) * vTangent.w;
 	float4 modelPosition = vertex.position;
+	modelPosition = float4( ApplyWindSwayOS( modelPosition.xyz, vNormal.xyz, vertex.color, pc.rpWindDirPhaseOS, pc.rpWindAmpsAndTime ), 1.0 );
 	float3 normal = vNormal.xyz;
 	float3 tangent = vTangent.xyz;
 	float3 bitangent = vBitangent.xyz;
@@ -217,7 +228,7 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.position.z = dot4( modelPosition, pc.rpMVPmatrixZ );
 	result.position.w = dot4( modelPosition, pc.rpMVPmatrixW );
 
-	result.position.xyz = psxVertexJitter( pc.rpPSXDistortions, pc.rpProjectionMatrixW, result.position );
+	result.position.xyz = psxVertexJitter( pv.rpPSXDistortions, pv.rpProjectionMatrixW, result.position );
 
 	float4 defaultTexCoord = float4( 0.0f, 0.5f, 0.0f, 1.0f );
 
@@ -247,7 +258,7 @@ void main( VS_IN vertex, out VS_OUT result )
 #endif
 
 	// PSX affine texture mapping
-	if( pc.rpPSXDistortions.z > 0.0 )
+	if( pv.rpPSXDistortions.z > 0.0 )
 	{
 		float distance = length( pc.rpLocalViewOrigin - modelPosition );
 		float warp =  psxAffineWarp( distance );
@@ -304,8 +315,14 @@ void main( VS_IN vertex, out VS_OUT result )
 	const float3 frameT = float3( result.texcoord4.x, result.texcoord5.x, result.texcoord6.x );
 	const float3 frameB = float3( result.texcoord4.y, result.texcoord5.y, result.texcoord6.y );
 	const float3 frameN = float3( result.texcoord4.z, result.texcoord5.z, result.texcoord6.z );
-	result.texcoord8 = float4( dot( frameT, toEyeWorld ), dot( frameB, toEyeWorld ), dot( frameN, toEyeWorld ), 1.0f );
-	result.texcoord9 = float4( dot( frameT, worldPosition.xyz ), dot( frameB, worldPosition.xyz ), dot( frameN, worldPosition.xyz ), 1.0f );
+	result.texcoord8 = float4( dot( frameT, toEyeWorld ), dot( frameB, toEyeWorld ), dot( frameN, toEyeWorld ), 0.0 );
+	result.texcoord9 = float4( dot( frameT, worldPosition.xyz ), dot( frameB, worldPosition.xyz ), dot( frameN, worldPosition.xyz ), 0.0 );
+	result.texcoord4.w = 0.0;
+	result.texcoord5.w = 0.0;
+	result.texcoord6.w = 0.0;
+	result.texcoord0.w = 0.0;
+	result.woundPos0 = woundPos0;
+	result.woundPos1 = woundPos1;
 
 #if USE_GPU_SKINNING
 	// for joint transformation of the tangent space, we use color and

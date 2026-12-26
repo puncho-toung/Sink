@@ -26,20 +26,22 @@
 #ifndef SYS_DEVICE_MANAGER_H_
 #define SYS_DEVICE_MANAGER_H_
 
-#if USE_DX11 || USE_DX12
+#include <atomic>
+
+#if ( defined( USE_DX11 ) && USE_DX11 ) || ( defined( USE_DX12 ) && USE_DX12 )
 	#include <DXGI.h>
 	#include <dxgi1_6.h>
 #endif
 
-#if USE_DX11
+#if defined( USE_DX11 ) && USE_DX11
 	#include <d3d11.h>
 #endif
 
-#if USE_DX12
+#if defined( USE_DX12 ) && USE_DX12
 	#include <d3d12.h>
 #endif
 
-#if USE_VK
+#if defined( USE_VK ) && USE_VK
 	#include <nvrhi/vulkan.h>
 #endif
 
@@ -54,6 +56,8 @@ struct DeviceCreationParameters
 	uint32_t backBufferHeight = 720;
 	uint32_t backBufferSampleCount = 1;  // optional HDR Framebuffer MSAA
 	uint32_t refreshRate = 0;
+	uint32_t refreshRateNumerator = 0;		// WP-RR8 (T1.4): exact rational refresh rate numerator
+	uint32_t refreshRateDenominator = 1;	// WP-RR8 (T1.4): exact rational refresh rate denominator
 	uint32_t swapChainBufferCount = NUM_FRAME_DATA;	// SRS - default matches GPU frames, can be overridden by renderer
 	nvrhi::Format swapChainFormat = nvrhi::Format::RGBA8_UNORM; // RB: don't do the sRGB gamma ramp with the swapchain
 	uint32_t swapChainSampleCount = 1;
@@ -64,13 +68,14 @@ struct DeviceCreationParameters
 	bool enableRayTracingExtensions = false; // for vulkan
 	bool enableComputeQueue = false;
 	bool enableCopyQueue = false;
+	bool headless = false; // Sink Render Bridge: no HWND / VkSurfaceKHR / VkSwapchainKHR
 
-#if _WIN32
+#if defined( _WIN32 )
 	HINSTANCE	hInstance;
 	HWND		hWnd;
 #endif
 
-#if USE_DX11 || USE_DX12
+#if ( defined( USE_DX11 ) && USE_DX11 ) || ( defined( USE_DX12 ) && USE_DX12 )
 	// Adapter to create the device on. Setting this to non-null overrides adapterNameSubstring.
 	// If device creation fails on the specified adapter, it will *not* try any other adapters.
 	IDXGIAdapter* adapter = nullptr;
@@ -92,12 +97,12 @@ struct DeviceCreationParameters
 	// and respond to DPI scale factor changes by resizing the backbuffer explicitly
 	bool enablePerMonitorDPI = false;
 
-#if USE_DX11 || USE_DX12
+#if ( defined( USE_DX11 ) && USE_DX11 ) || ( defined( USE_DX12 ) && USE_DX12 )
 	DXGI_USAGE swapChainUsage = DXGI_USAGE_SHADER_INPUT | DXGI_USAGE_RENDER_TARGET_OUTPUT;
 	D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_1;
 #endif
 
-#if USE_VK
+#if defined( USE_VK ) && USE_VK
 	std::vector<std::string> requiredVulkanInstanceExtensions;
 	std::vector<std::string> requiredVulkanDeviceExtensions;
 	std::vector<std::string> requiredVulkanLayers;
@@ -160,21 +165,35 @@ struct DefaultMessageCallback : public nvrhi::IMessageCallback
 
 	void message( nvrhi::MessageSeverity severity, const char* messageText ) override;
 
-	//puncho start - static index (2R R3.3): between these two calls an NVRHI error raised on the main thread is printed as a warning
-	// and counted, and is not fatal. The growth of a static set of the vertex cache asks for a buffer the device may refuse
-	// (on D3D12 NVRHI reports that as an error and returns no buffer) and keeps its old buffer then
-	void BeginSoftErrors()
+	//puncho start - static index (2R R3.3) + WP-RR7 (T1.3):
+	// Thread-local soft-error scope + atomic total counter so parallel PipelineCache::WarmUp() workers
+	// safely absorb driver-refused stale PSOs without calling common->FatalError.
+	struct ScopedSoftErrors
 	{
-		softErrorDepth++;
-		softErrors = 0;
-	}
-	int EndSoftErrors()
+		ScopedSoftErrors()
+		{
+			DefaultMessageCallback::GetInstance().BeginSoftErrors();
+		}
+		~ScopedSoftErrors()
+		{
+			DefaultMessageCallback::GetInstance().EndSoftErrors();
+		}
+		ScopedSoftErrors( const ScopedSoftErrors& ) = delete;
+		ScopedSoftErrors& operator=( const ScopedSoftErrors& ) = delete;
+	};
+
+	void BeginSoftErrors();
+	int  EndSoftErrors();
+	int  GetTotalSoftErrors() const
 	{
-		softErrorDepth--;
-		return softErrors;
+		return totalSoftErrors.load( std::memory_order_relaxed );
 	}
-	int softErrorDepth = 0;
-	int softErrors = 0;
+	void ResetTotalSoftErrors()
+	{
+		totalSoftErrors.store( 0, std::memory_order_relaxed );
+	}
+
+	std::atomic<int> totalSoftErrors{ 0 };
 	//puncho end
 };
 
@@ -187,7 +206,7 @@ class DeviceManager
 public:
 	static DeviceManager* Create( nvrhi::GraphicsAPI api );
 
-#if USE_VK && defined( VULKAN_USE_PLATFORM_SDL )
+#if defined( USE_VK ) && USE_VK && defined( VULKAN_USE_PLATFORM_SDL )
 	// SRS - Helper method for creating SDL Vulkan surface within DeviceManager_VK()
 	VkResult CreateSDLWindowSurface( VkInstance instance, VkSurfaceKHR* surface );
 #endif
@@ -253,7 +272,28 @@ public:
 	{
 		m_RequestedVSync = vsyncMode; /* will be processed later */
 	}
+	virtual bool NeedsSwapChainRecreate() const
+	{
+		return false;
+	}
+	virtual bool CanResizeSwapChain() const
+	{
+		return true;
+	}
+	virtual bool IsHeadless() const
+	{
+		return m_DeviceParams.headless;
+	}
+	virtual bool HasAcquiredSwapChainImage() const
+	{
+		return !m_DeviceParams.headless;
+	}
 	virtual void ReportLiveObjects() {}
+	virtual void SaveDriverPipelineCache() {}
+	virtual uint32_t GetVulkanDeviceApiVersion() const
+	{
+		return 0;
+	}
 
 	[[nodiscard]] uint32_t GetFrameIndex() const
 	{
@@ -349,5 +389,7 @@ private:
 
 	std::string m_WindowTitle;
 };
+
+extern idCVar r_vrrPacing;
 
 #endif

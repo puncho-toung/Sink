@@ -103,7 +103,7 @@ SupersampleShrinkPass::SupersampleShrinkPass( nvrhi::IDevice* device, int window
 			nvrhi::ComputePipelineDesc pipelineDesc;
 			pipelineDesc.bindingLayouts = { m_Layouts[outputs] };
 			pipelineDesc.CS = m_Shaders[form][outputs];
-			m_Pipelines[form][outputs] = m_Device->createComputePipeline( pipelineDesc );
+			m_Pipelines[form][outputs] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 			if( !m_Pipelines[form][outputs] )
 			{
 				return;
@@ -147,6 +147,23 @@ SupersampleShrinkPass::SupersampleShrinkPass( nvrhi::IDevice* device, int window
 SupersampleShrinkPass::Shrink
 ========================
 */
+void SupersampleShrinkPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): clear external binding sets & raw input pointers while preserving compiled compute PSOs
+	for( int o = 0; o < 2; o++ )
+	{
+		for( int s = 0; s < MAX_SETS; s++ )
+		{
+			m_Sets[o][s] = nullptr;
+			m_SetInputs[o][s][0] = NULL;
+			m_SetInputs[o][s][1] = NULL;
+			m_SetInputs[o][s][2] = NULL;
+		}
+		m_NextSet[o] = 0;
+	}
+	m_Fresh = true;
+}
+
 bool SupersampleShrinkPass::Shrink( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::ITexture* frame, nvrhi::ITexture* mask, nvrhi::ITexture* hiZ, uint32_t flags )
 {
 	if( !m_Valid || frame == NULL || ( flags != 0 && ( mask == NULL || hiZ == NULL ) ) )

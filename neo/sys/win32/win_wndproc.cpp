@@ -205,6 +205,7 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 					}
 				}
 			}
+			IN_UpdateRawMouseClip();
 			break;
 		case WM_MOVE:
 		{
@@ -229,6 +230,20 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 				r_windowX.SetInteger( xPos + r.left );
 				r_windowY.SetInteger( yPos + r.top );
 			}
+			IN_UpdateRawMouseClip();
+			break;
+		}
+		case WM_INPUT:
+		{
+			if( IN_IsRawMouseActive() )
+			{
+				IN_HandleRawInputMessage( lParam );
+			}
+			break; // Fall through to DefWindowProc for required WM_INPUT cleanup
+		}
+		case WM_DISPLAYCHANGE:
+		{
+			GLimp_OnDisplayChanged();
 			break;
 		}
 		case WM_CREATE:
@@ -276,6 +291,7 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 			{
 				idKeyInput::ClearStates();
 				Sys_GrabMouseCursor( true );
+				IN_UpdateRawMouseClip();
 				if( common->IsInitialized() )
 				{
 					SetCursor( NULL );
@@ -285,6 +301,7 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 			if( fActive == WA_INACTIVE )
 			{
 				win32.movingWindow = false;
+				ClipCursor( NULL );
 				if( common->IsInitialized() )
 				{
 					SetCursor( LoadCursor( 0, IDC_ARROW ) );
@@ -303,6 +320,30 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 			// that will be done next time through the main loop
 		}
 		break;
+
+		case WM_ACTIVATEAPP:
+		{
+			if( wParam == FALSE )
+			{
+				win32.activeApp = false;
+				ClipCursor( NULL );
+			}
+			else if( GetForegroundWindow() == hWnd )
+			{
+				win32.activeApp = true;
+				IN_UpdateRawMouseClip();
+			}
+		}
+		break;
+
+		case WM_SETFOCUS:
+		{
+			if( win32.activeApp && win32.mouseGrabbed )
+			{
+				IN_UpdateRawMouseClip();
+			}
+		}
+		break;
 		case WM_TIMER:
 		{
 			if( win32.win_timerUpdate.GetBool() )
@@ -312,11 +353,14 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 			break;
 		}
 		case WM_SYSCOMMAND:
-			if( wParam == SC_SCREENSAVE || wParam == SC_KEYMENU || wParam == SC_MAXIMIZE )
+		{
+			const WPARAM sysCmd = wParam & 0xFFF0;
+			if( sysCmd == SC_SCREENSAVE || sysCmd == SC_KEYMENU || sysCmd == SC_MAXIMIZE )
 			{
 				return 0;
 			}
 			break;
+		}
 
 		case WM_SYSKEYDOWN:
 			if( wParam == 13 )  	// alt-enter toggles full-screen
@@ -452,8 +496,13 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 			const int x = GET_X_LPARAM( lParam );
 			const int y = GET_Y_LPARAM( lParam );
 
-			// Generate an event
-			Sys_QueEvent( SE_MOUSE_ABSOLUTE, x, y, 0, NULL, 0 );
+			// When RawInput mouse is grabbed, relative motion comes from WM_INPUT / GetRawInputBuffer;
+			// do not emit conflicting SE_MOUSE_ABSOLUTE coordinates.
+			if( !IN_IsRawMouseGrabbed() )
+			{
+				// Generate an event
+				Sys_QueEvent( SE_MOUSE_ABSOLUTE, x, y, 0, NULL, 0 );
+			}
 
 			// Get a mouse leave message
 			TRACKMOUSEEVENT tme =
@@ -475,81 +524,108 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 		}
 		case WM_LBUTTONDOWN:
 		{
-			Sys_QueEvent( SE_KEY, K_MOUSE1, 1, 0, NULL, 0 );
+			if( !IN_IsRawMouseGrabbed() )
+			{
+				Sys_QueEvent( SE_KEY, K_MOUSE1, 1, 0, NULL, 0 );
+			}
 			return 0;
 		}
 		case WM_LBUTTONUP:
 		{
-			Sys_QueEvent( SE_KEY, K_MOUSE1, 0, 0, NULL, 0 );
+			if( !IN_IsRawMouseGrabbed() )
+			{
+				Sys_QueEvent( SE_KEY, K_MOUSE1, 0, 0, NULL, 0 );
+			}
 			return 0;
 		}
 		case WM_RBUTTONDOWN:
 		{
-			Sys_QueEvent( SE_KEY, K_MOUSE2, 1, 0, NULL, 0 );
+			if( !IN_IsRawMouseGrabbed() )
+			{
+				Sys_QueEvent( SE_KEY, K_MOUSE2, 1, 0, NULL, 0 );
+			}
 			return 0;
 		}
 		case WM_RBUTTONUP:
 		{
-			Sys_QueEvent( SE_KEY, K_MOUSE2, 0, 0, NULL, 0 );
+			if( !IN_IsRawMouseGrabbed() )
+			{
+				Sys_QueEvent( SE_KEY, K_MOUSE2, 0, 0, NULL, 0 );
+			}
 			return 0;
 		}
 		case WM_MBUTTONDOWN:
 		{
-			Sys_QueEvent( SE_KEY, K_MOUSE3, 1, 0, NULL, 0 );
+			if( !IN_IsRawMouseGrabbed() )
+			{
+				Sys_QueEvent( SE_KEY, K_MOUSE3, 1, 0, NULL, 0 );
+			}
 			return 0;
 		}
 		case WM_MBUTTONUP:
 		{
-			Sys_QueEvent( SE_KEY, K_MOUSE3, 0, 0, NULL, 0 );
+			if( !IN_IsRawMouseGrabbed() )
+			{
+				Sys_QueEvent( SE_KEY, K_MOUSE3, 0, 0, NULL, 0 );
+			}
 			return 0;
 		}
 		case WM_XBUTTONDOWN:
 		{
-			// RB begin
+			if( !IN_IsRawMouseGrabbed() )
+			{
+				// RB begin
 #if defined(__MINGW32__)
-			Sys_QueEvent( SE_KEY, K_MOUSE4, 1, 0, NULL, 0 );
-#else
-			int button = GET_XBUTTON_WPARAM( wParam );
-			if( button == 1 )
-			{
 				Sys_QueEvent( SE_KEY, K_MOUSE4, 1, 0, NULL, 0 );
-			}
-			else if( button == 2 )
-			{
-				Sys_QueEvent( SE_KEY, K_MOUSE5, 1, 0, NULL, 0 );
-			}
+#else
+				int button = GET_XBUTTON_WPARAM( wParam );
+				if( button == 1 )
+				{
+					Sys_QueEvent( SE_KEY, K_MOUSE4, 1, 0, NULL, 0 );
+				}
+				else if( button == 2 )
+				{
+					Sys_QueEvent( SE_KEY, K_MOUSE5, 1, 0, NULL, 0 );
+				}
 #endif
-			// RB end
+				// RB end
+			}
 			return 0;
 		}
 		case WM_XBUTTONUP:
 		{
-			// RB begin
+			if( !IN_IsRawMouseGrabbed() )
+			{
+				// RB begin
 #if defined(__MINGW32__)
-			Sys_QueEvent( SE_KEY, K_MOUSE4, 0, 0, NULL, 0 );
-#else
-			int button = GET_XBUTTON_WPARAM( wParam );
-			if( button == 1 )
-			{
 				Sys_QueEvent( SE_KEY, K_MOUSE4, 0, 0, NULL, 0 );
-			}
-			else if( button == 2 )
-			{
-				Sys_QueEvent( SE_KEY, K_MOUSE5, 0, 0, NULL, 0 );
-			}
+#else
+				int button = GET_XBUTTON_WPARAM( wParam );
+				if( button == 1 )
+				{
+					Sys_QueEvent( SE_KEY, K_MOUSE4, 0, 0, NULL, 0 );
+				}
+				else if( button == 2 )
+				{
+					Sys_QueEvent( SE_KEY, K_MOUSE5, 0, 0, NULL, 0 );
+				}
 #endif
-			// RB end
+				// RB end
+			}
 			return 0;
 		}
 		case WM_MOUSEWHEEL:
 		{
-			int delta = GET_WHEEL_DELTA_WPARAM( wParam ) / WHEEL_DELTA;
-			int key = delta < 0 ? K_MWHEELDOWN : K_MWHEELUP;
-			delta = abs( delta );
-			while( delta-- > 0 )
+			if( !IN_IsRawMouseGrabbed() )
 			{
-				Sys_QueEvent( SE_KEY, key, true, 0, NULL, 0 );
-				Sys_QueEvent( SE_KEY, key, false, 0, NULL, 0 );
+				int delta = GET_WHEEL_DELTA_WPARAM( wParam ) / WHEEL_DELTA;
+				int key = delta < 0 ? K_MWHEELDOWN : K_MWHEELUP;
+				delta = abs( delta );
+				while( delta-- > 0 )
+				{
+					Sys_QueEvent( SE_KEY, key, true, 0, NULL, 0 );
+					Sys_QueEvent( SE_KEY, key, false, 0, NULL, 0 );
+				}
 			}
 			break;
 		}

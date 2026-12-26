@@ -168,6 +168,27 @@ bool idSaveGame::Close()
 	}
 	objectBytes = counter.count - objectStart;	//puncho - P2b.1.10k
 
+	// WP-RR11: optional backward-compatible dword-RLE world-splat chunk (0 bytes emitted when 0 splats!)
+	if( gameRenderWorld != NULL && gameRenderWorld->HasAnyWorldSplats() )
+	{
+		idList<byte> splatChunk;
+		gameRenderWorld->SerializeWorldSplatsRLE( splatChunk );
+		if( splatChunk.Num() > 0 )
+		{
+			if( streamTrace != NULL )
+			{
+				streamTrace->SetObject( -1 );
+			}
+			BeginTraceScope( "<worldsplats>" );
+			static const char kSplatMagic[4] = { 'W', 'S', 'P', 'L' };
+			Write( kSplatMagic, 4 );
+			WriteInt( 1 );
+			WriteInt( splatChunk.Num() );
+			Write( splatChunk.Ptr(), splatChunk.Num() );
+			EndTraceScope();
+		}
+	}
+
 	objects.Clear();
 	objectHash.Free();	//puncho - E-R4-6 (L-D1)
 
@@ -1395,6 +1416,7 @@ idRestoreGame::RestoreGame
 idRestoreGame::idRestoreGame( idFile* savefile, idFile* stringTableFile, int saveVersion )
 {
 	file = savefile;
+	rawFile = savefile;		// WP-RR11: keep unwrapped file pointer for 0-touch EOF peek
 	stringFile = stringTableFile;
 #if defined( USE_SOUND_MIXER )
 	//puncho - DL3r (R-DL-5): saveVersion is the raw wire every gate accepted (Game_local's InitFromSaveGame); Restore
@@ -1519,6 +1541,74 @@ void idRestoreGame::RestoreObjects()
 		}
 		//puncho end
 		CallRestore_r( objects[ i ]->GetType(), objects[ i ] );
+	}
+
+	// WP-RR11: clear existing splats, then peek rawFile for optional trailing WSPL chunk without touching streamTrace at EOF
+	if( gameRenderWorld != NULL )
+	{
+		gameRenderWorld->ClearWorldSplats();
+	}
+	if( rawFile != NULL )
+	{
+		char magic[4] = {};
+		const int got = rawFile->Read( magic, 4 );
+		if( got == 4 && memcmp( magic, "WSPL", 4 ) == 0 )
+		{
+			if( streamTrace != NULL )
+			{
+				streamTrace->SetObject( -1 );
+			}
+			BeginTraceScope( "<worldsplats>" );
+			if( streamTrace != NULL )
+			{
+				streamTrace->NoteRawRead( magic, 4 );
+			}
+			int chunkVersion = 0;
+			int chunkLen = 0;
+			ReadInt( chunkVersion );
+			ReadInt( chunkLen );
+			if( chunkLen < 0 || chunkLen > 16 * 1024 * 1024 )
+			{
+				common->Warning( "idRestoreGame::RestoreObjects: invalid worldsplats chunkLen %d (must be 0..16 MB); dropping splats", chunkLen );
+			}
+			else if( chunkVersion == 1 && chunkLen > 0 )
+			{
+				idList<byte> splatChunk;
+				splatChunk.SetNum( chunkLen );
+				const int bytesRead = file->Read( splatChunk.Ptr(), chunkLen );
+				if( streamTrace != NULL && bytesRead > 0 )
+				{
+					streamTrace->Primitive( SP_RAW, bytesRead, 0 );
+				}
+				if( bytesRead != chunkLen )
+				{
+					common->Warning( "idRestoreGame::RestoreObjects: truncated worldsplats chunk (%d/%d bytes); clearing splats", bytesRead, chunkLen );
+					if( gameRenderWorld != NULL )
+					{
+						gameRenderWorld->ClearWorldSplats();
+					}
+				}
+				else if( gameRenderWorld != NULL && !gameRenderWorld->DeserializeWorldSplatsRLE( splatChunk.Ptr(), splatChunk.Num() ) )
+				{
+					common->Warning( "idRestoreGame::RestoreObjects: corrupt worldsplats chunk (%d bytes); splats cleared", chunkLen );
+				}
+			}
+			else if( chunkLen > 0 )
+			{
+				idList<byte> skipBuf;
+				skipBuf.SetNum( chunkLen );
+				const int bytesRead = file->Read( skipBuf.Ptr(), chunkLen );
+				if( streamTrace != NULL && bytesRead > 0 )
+				{
+					streamTrace->Primitive( SP_RAW, bytesRead, 0 );
+				}
+				if( bytesRead != chunkLen )
+				{
+					common->Warning( "idRestoreGame::RestoreObjects: truncated unknown worldsplats v%d chunk (%d/%d bytes)", chunkVersion, bytesRead, chunkLen );
+				}
+			}
+			EndTraceScope();
+		}
 	}
 
 	// regenerate render entities and render lights because are not saved

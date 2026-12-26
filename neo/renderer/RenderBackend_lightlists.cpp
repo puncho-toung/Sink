@@ -265,6 +265,8 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 			}
 			continue;
 		}
+		const int drawnRes = ( atlas && vLight->ImageAtlasPlaced() && vLight->imageSize.x > 0 ) ? vLight->imageSize.x : 0;
+		const float tanHalfFov = vLight->parallel ? 1.0f : R_LocalShadowTanHalfFov( vLight, viewDef );
 		for( int s = 0; s < count; s++ )
 		{
 			shadowRow_t& row = lightListRows[first + s];
@@ -285,12 +287,11 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 				{
 					memcpy( row.worldToShadow, shadowClip[0], sizeof( row.worldToShadow ) );	// a spot map's P carries the window-space step already
 				}
-				// TRACK J ( WP-J10 ): a softened point or spot light's receivers are tested nearer ( R_SoftShadowDepthShift, RenderCommon.h:
-				// a constant number of map texels at every distance ), as its legacy matrices are; the froxel fog reads the same rows. The
-				// sun's bias grows in rpShadowBias.x instead; a light without halvings keeps its row, bit for bit
+				// WP-RR3 (R-09) / TRACK J (WP-J10): texel/FOV-scaled perspective receiver bias in row2 (constant map texels at every distance);
+				// the froxel fog and RT-SSR read the same rows, while the sun's linear bias stays in rpShadowBias.x.
 				if( !vLight->parallel )
 				{
-					R_SoftShadowDepthShift( row.worldToShadow[2].ToFloatPtr(), row.worldToShadow[3].ToFloatPtr(), vLight->shadowSoftHalvings );
+					R_LocalShadowDepthShift( row.worldToShadow[2].ToFloatPtr(), row.worldToShadow[3].ToFloatPtr(), drawnRes, tanHalfFov, vLight->shadowSoftHalvings );
 				}
 				const bool directCache = vLight->IsSideDirectCache( s );
 				const idVec2i origin = vLight->SideAtlasOrigin( s );
@@ -312,7 +313,7 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 				row.atlasRect.Set( 0.0f, 0.0f, sentinel, w );
 			}
 		}
-		viewDef->recordLights[record].spotDir.z = vLight->parallel ? 1.0f : R_SoftShadowInvDepthShift( vLight->shadowSoftHalvings );
+		viewDef->recordLights[record].spotDir.z = vLight->parallel ? 1.0f : R_LocalShadowInvDepthShift( drawnRes, tanHalfFov, vLight->shadowSoftHalvings );
 		// Wave 3 ( F4 ): match LL_RecordShadowBody( L.shadowRow ) on lightListRows[first].atlasRect.z
 		if( count > 0 && ( lightListRows[first].atlasRect.z >= 0.0f || lightListRows[first].atlasRect.z < -1.5f ) )
 		{
@@ -442,7 +443,7 @@ void idRenderBackend::DBG_LightLists()
 		psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::InvSrcAlpha;
 		psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::Zero;
 		psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
-		lightListHeatmapPipeline = device->createGraphicsPipeline( psoDesc, lightListHeatmapTarget );
+		lightListHeatmapPipeline = R_CreateGraphicsPipelineTimed( device, psoDesc, lightListHeatmapTarget );
 	}
 
 	nvrhi::BindingSetDesc bindingSetDesc;
@@ -636,11 +637,11 @@ void idRenderBackend::LightDiffPass( const drawSurf_t* const* drawSurfs, int num
 		psoDesc.renderState.depthStencilState.stencilEnable = false;
 		if( !lightDiffShowPipeline )
 		{
-			lightDiffShowPipeline = device->createGraphicsPipeline( psoDesc, lightDiffShowTarget );
+			lightDiffShowPipeline = R_CreateGraphicsPipelineTimed( device, psoDesc, lightDiffShowTarget );
 		}
 		if( !lightDiffReducePipeline )
 		{
-			lightDiffReducePipeline = device->createGraphicsPipeline( psoDesc, lightDiffReducedTarget );
+			lightDiffReducePipeline = R_CreateGraphicsPipelineTimed( device, psoDesc, lightDiffReducedTarget );
 		}
 	}
 

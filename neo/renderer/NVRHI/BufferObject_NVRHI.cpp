@@ -248,6 +248,7 @@ bool idVertexBuffer::AllocBufferObject( const void* data, int64 allocSize, buffe
 			allocationInfo = {};
 			return false;
 		}
+		R_NoteVmaAlloc();
 
 		bufferHandle = deviceManager->GetDevice()->createHandleForNativeBuffer( nvrhi::ObjectTypes::VK_Buffer, vkBuffer, vertexBufferDesc );
 		if( !bufferHandle )
@@ -543,6 +544,7 @@ bool idIndexBuffer::AllocBufferObject( const void* data, int64 allocSize, buffer
 			allocationInfo = {};
 			return false;
 		}
+		R_NoteVmaAlloc();
 
 		bufferHandle = deviceManager->GetDevice()->createHandleForNativeBuffer( nvrhi::ObjectTypes::VK_Buffer, vkBuffer, indexBufferDesc );
 		if( !bufferHandle )
@@ -837,6 +839,7 @@ bool idUniformBuffer::AllocBufferObject( const void* data, int64 allocSize, buff
 			allocationInfo = {};
 			return false;
 		}
+		R_NoteVmaAlloc();
 
 		bufferHandle = deviceManager->GetDevice()->createHandleForNativeBuffer( nvrhi::ObjectTypes::VK_Buffer, vkBuffer, bufferDesc );
 		if( !bufferHandle )

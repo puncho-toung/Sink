@@ -700,6 +700,30 @@ void SelfTestColor( LightSelfTest& test )
 	ModalColor( colorTwice, colored, 80.0f, 20.0f, hueSens, intSens, maxIntensity );
 	ModalColor( colorTwice, colored, 200.0f, 0.0f, hueSens, intSens, maxIntensity );
 	test.Check( colorTwice.color == coloredWalked.color, "T: no per-frame integration" );
+
+	// le_maxIntensity default 64.0 and HDR reach/clamp in both T modal and 3D gizmo
+	const float defaultMaxIntensity = ( float )atof( le_maxIntensity.GetDefaultString() );
+	const float hdrMaxIntensity = 64.0f;
+	LightInfo hdrMid = red;
+	ModalColor( hdrMid, red, 0.0f, -idMath::Log( 32.0f ) / intSens, hueSens, intSens, hdrMaxIntensity );
+	LightInfo hdrClamp = red;
+	ModalColor( hdrClamp, red, 0.0f, -100000.0f, hueSens, intSens, hdrMaxIntensity );
+	LightInfo gizmoBase;
+	gizmoBase.DefaultPoint();
+	const idVec3 gizmoTint( 1.0f, 0.5f, 0.25f );
+	idVec3 gizmoShown;
+	LightInfo gizmoMid = gizmoBase;
+	const float gizmoMidInt = LightGizmoApplyIntensity( gizmoMid, gizmoTint, 1.0f, idMath::Log( 32.0f ) / 0.008f, false, false, 0.1f, hdrMaxIntensity, gizmoShown );
+	LightInfo gizmoHi = gizmoBase;
+	const float gizmoHiInt = LightGizmoApplyIntensity( gizmoHi, gizmoTint, 1.0f, 5000.0f, false, false, 0.1f, hdrMaxIntensity, gizmoShown );
+	test.Check( SelfTestNear( defaultMaxIntensity, 64.0f, 1e-4f )
+				&& SelfTestNear( Max3( hdrMid.color.x, hdrMid.color.y, hdrMid.color.z ), 32.0f, 1e-2f )
+				&& SelfTestNear( Max3( hdrClamp.color.x, hdrClamp.color.y, hdrClamp.color.z ), hdrMaxIntensity, 1e-3f )
+				&& SelfTestNear( gizmoMidInt, 32.0f, 1e-2f )
+				&& gizmoMid.color.Compare( gizmoTint * gizmoMidInt, 1e-3f )
+				&& SelfTestNear( gizmoHiInt, hdrMaxIntensity, 1e-4f )
+				&& gizmoHi.color.Compare( gizmoTint * hdrMaxIntensity, 1e-3f ),
+				"T & Gizmo: le_maxIntensity defaults to 64.0; ModalColor and LightGizmoApplyIntensity smoothly reach 32.0 and clamp cleanly at 64.0" );
 }
 
 // a ToDict dict merged onto a light as idGameEdit::EntityChangeSpawnArgs merges it ("" deletes the key)
@@ -956,19 +980,20 @@ void SelfTestEmitterGestures( LightSelfTest& test )
 	SeedEmitter( omni.emitter, LIGHT_POINT );
 	omni.autoRange = true;
 	omni.color.Set( 1.0f, 1.0f, 1.0f );
+	const float defaultAutoRange = EM_AutoRange( omni.emitter, 1.0f );
 	EmitterReachChanged( omni );
-	test.Check( omni.lightRadius.Compare( idVec3( 288.0f, 288.0f, 288.0f ), 1e-2f ), "auto range: intensity 1, size 96, start 0 gives 288" );
+	test.Check( omni.lightRadius.Compare( idVec3( defaultAutoRange, defaultAutoRange, defaultAutoRange ), 1e-2f ), "auto range: intensity 1, size 96, start 0 gives default auto range" );
 
 	LightInfo shaped = omni;
 	shaped.lightRadius.Set( 300.0f, 150.0f, 300.0f );
 	shaped.equalRadius = false;
 	EmitterReachChanged( shaped );
-	test.Check( shaped.lightRadius.Compare( idVec3( 288.0f, 144.0f, 288.0f ), 1e-2f ), "auto range: an omni with unequal radii is scaled as a whole" );
+	test.Check( shaped.lightRadius.Compare( idVec3( defaultAutoRange, defaultAutoRange * 0.5f, defaultAutoRange ), 1e-2f ), "auto range: an omni with unequal radii is scaled as a whole" );
 
 	LightInfo ranged = omni;
-	SetEmitterRange( ranged, 576.0f );
+	SetEmitterRange( ranged, defaultAutoRange * 2.0f );
 	EmitterRangeSet( ranged );
-	test.Check( SelfTestNear( ranged.emitter.size, 192.0f, 1e-2f ), "auto range: setting the range to 576 sets the size to 192" );
+	test.Check( SelfTestNear( ranged.emitter.size, 192.0f, 1e-2f ), "auto range: doubling the range sets the size to 192" );
 
 	LightInfo linear = omni;
 	linear.emitter.falloff = EMF_LINEAR;
@@ -979,7 +1004,7 @@ void SelfTestEmitterGestures( LightSelfTest& test )
 	LightInfo newSpot = omni;
 	newSpot.DefaultProjected();
 	test.Check( newSpot.emitter.enabled && newSpot.lightType == LIGHT_SPOT && newSpot.emitter.shape == EM_SPOT
-				&& newSpot.angles.ToMat3()[ 0 ].Compare( idVec3( 0.0f, 0.0f, -1.0f ), 1e-4f ) && newSpot.lightRadius.Compare( idVec3( 288.0f, 288.0f, 288.0f ), 1e-2f ),
+				&& newSpot.angles.ToMat3()[ 0 ].Compare( idVec3( 0.0f, 0.0f, -1.0f ), 1e-4f ) && newSpot.lightRadius.Compare( idVec3( defaultAutoRange, defaultAutoRange, defaultAutoRange ), 1e-2f ),
 				"new emitter spot from the type radio: pitch 90, range from auto range" );
 }
 
@@ -1157,8 +1182,9 @@ void SelfTestFixBatchB( LightSelfTest& test )
 	LightInfo shapeAuto = shapeOmni;
 	shapeAuto.autoRange = true;
 	shapeAuto.color.Set( 1.0f, 1.0f, 1.0f );
+	const float shapeAutoRange = EM_AutoRange( shapeAuto.emitter, 1.0f );
 	shapeAuto.DefaultProjected();
-	test.Check( shapeAuto.angles.ToMat3().Compare( shapeOmni.angles.ToMat3(), 1e-5f ) && shapeAuto.lightRadius.Compare( idVec3( 288.0f, 288.0f, 288.0f ), 1e-2f ),
+	test.Check( shapeAuto.angles.ToMat3().Compare( shapeOmni.angles.ToMat3(), 1e-5f ) && shapeAuto.lightRadius.Compare( idVec3( shapeAutoRange, shapeAutoRange, shapeAutoRange ), 1e-2f ),
 				"shape switch: auto range on, the spot's range is the auto range; the rotation stays" );
 
 	LightInfo shapeSun = shapeOmni;
@@ -1264,8 +1290,9 @@ void SelfTestChoicesC( LightSelfTest& test )
 	// ---- C-E-01 the aim sets the range both ways under auto range, through a re-captured base
 	LightInfo autoSpot = SelfTestEmitterSpot();
 	autoSpot.autoRange = true;
+	const float spotReach1 = EM_ReachFactor( autoSpot.emitter.falloff, 1.0f );
 	EmitterReachChanged( autoSpot );
-	const bool autoSpotInStep = SelfTestNear( EM_Range( autoSpot.lightRadius ), 16.0f + 96.0f * 3.0f, 1e-2f );
+	const bool autoSpotInStep = SelfTestNear( EM_Range( autoSpot.lightRadius ), 16.0f + 96.0f * spotReach1, 1e-2f );
 
 	LightAutoBase autoBase;
 	AutoCaptureBase( autoSpot, autoBase );
@@ -1273,7 +1300,7 @@ void SelfTestChoicesC( LightSelfTest& test )
 	const float farDistance = ( farAim - autoSpot.origin ).Length();
 	AutoAimEmitterSpot( autoSpot, autoBase, farAim );
 	const float farRange = EM_Range( autoSpot.lightRadius );
-	const bool farOk = SelfTestNear( farRange, farDistance / 0.6f, 1e-1f ) && SelfTestNear( autoSpot.emitter.size, ( farRange - 16.0f ) / 3.0f, 1e-2f );
+	const bool farOk = SelfTestNear( farRange, farDistance / 0.6f, 1e-1f ) && SelfTestNear( autoSpot.emitter.size, ( farRange - 16.0f ) / spotReach1, 1e-2f );
 
 	// a checkpoint, Enter or a re-pick captures the base again
 	AutoCaptureBase( autoSpot, autoBase );
@@ -1282,19 +1309,20 @@ void SelfTestChoicesC( LightSelfTest& test )
 	AutoAimEmitterSpot( autoSpot, autoBase, nearAim );
 	const float nearRange = EM_Range( autoSpot.lightRadius );
 	test.Check( autoSpotInStep && farOk && SelfTestNear( nearRange, nearDistance / 0.6f, 1e-2f )
-				&& SelfTestNear( autoSpot.emitter.size, ( nearRange - 16.0f ) / 3.0f, 1e-2f )
+				&& SelfTestNear( autoSpot.emitter.size, ( nearRange - 16.0f ) / spotReach1, 1e-2f )
 				&& EM_RangeInStep( autoSpot.emitter, 1.0f, nearRange ) && autoSpot.autoRange,
 				"C-E-01: under auto range a far aim then a near aim, base captured between, ends at the near aim's range and size" );
 
 	// ---- C-E-02 EM_RangeInStep: max( 1, 5 % ) about the auto range, false without a reach
 	emitterData_t stepBlock;
 	SeedEmitter( stepBlock, LIGHT_POINT );
+	const float stepAutoRange = EM_AutoRange( stepBlock, 1.0f );
 	emitterData_t tinyBlock = stepBlock;
 	tinyBlock.size = 2.0f;
 	emitterData_t linearBlock = stepBlock;
 	linearBlock.falloff = EMF_LINEAR;
-	test.Check( EM_RangeInStep( stepBlock, 1.0f, 288.0f ) && EM_RangeInStep( stepBlock, 1.0f, 302.0f ) && !EM_RangeInStep( stepBlock, 1.0f, 303.0f )
-				&& EM_RangeInStep( tinyBlock, 1.0f, 25.0f ) && !EM_RangeInStep( tinyBlock, 1.0f, 25.5f ) && !EM_RangeInStep( linearBlock, 1.0f, 288.0f ),
+	test.Check( EM_RangeInStep( stepBlock, 1.0f, stepAutoRange ) && EM_RangeInStep( stepBlock, 1.0f, stepAutoRange * 1.045f ) && !EM_RangeInStep( stepBlock, 1.0f, stepAutoRange * 1.055f )
+				&& EM_RangeInStep( tinyBlock, 1.0f, 25.0f ) && !EM_RangeInStep( tinyBlock, 1.0f, 25.5f ) && !EM_RangeInStep( linearBlock, 1.0f, stepAutoRange ),
 				"C-E-02: EM_RangeInStep holds within max( 1, 5 % ) of the auto range, never for a curve without reach" );
 
 	// a hand-set range wins: no emit_auto_range, range 500 where the auto range is 288
@@ -1315,7 +1343,7 @@ void SelfTestChoicesC( LightSelfTest& test )
 				"C-E-02: a range of 500 against an auto range of 288 reads with auto range off; an intensity edit keeps 500; emit_auto_range \"0\" is written" );
 
 	idDict inStepKeys = handSet;
-	inStepKeys.Set( "light_radius", "288 288 288" );
+	inStepKeys.Set( "light_radius", va( "%.2f %.2f %.2f", stepAutoRange, stepAutoRange, stepAutoRange ) );
 	LightInfo inStepLight;
 	inStepLight.FromDict( &inStepKeys );
 	test.Check( inStepLight.autoRange && EmitterAutoRangeInForce( inStepLight ), "C-E-02: the same light at its auto range reads in force" );
@@ -1373,6 +1401,7 @@ void SelfTestChoicesC( LightSelfTest& test )
 	LightInfo roundTrip;
 	roundTrip.DefaultPoint();
 	SeedEmitter( roundTrip.emitter, LIGHT_POINT );
+	roundTrip.emitter.falloff = EMF_INVSQUARE_CLAMPED;
 	roundTrip.hasEmitterBlock = true;
 	roundTrip.autoRange = true;
 	EmitterReachChanged( roundTrip );
@@ -1409,7 +1438,7 @@ void SelfTestChoicesC( LightSelfTest& test )
 	sunOff.autoRange = false;
 	sunAuto.DefaultPoint();
 	sunOff.DefaultPoint();
-	test.Check( SelfTestNear( EM_Range( linearSpot.lightRadius ), 800.0f, 1e-3f ) && SelfTestNear( EM_Range( sunAuto.lightRadius ), 288.0f, 1e-2f )
+	test.Check( SelfTestNear( EM_Range( linearSpot.lightRadius ), 800.0f, 1e-3f ) && SelfTestNear( EM_Range( sunAuto.lightRadius ), stepAutoRange, 1e-2f )
 				&& SelfTestNear( EM_Range( sunOff.lightRadius ), 300.0f, 1e-3f ),
 				"C-E-02: shape switch: a linear light keeps its range; from a sun, the auto range with the flag on, else 300" );
 
@@ -1477,7 +1506,7 @@ void SelfTestAimStart( LightSelfTest& test )
 	const float nearAimRange = EM_Range( aimSpot.lightRadius );
 	AutoAimEmitterSpot( aimSpot, aimBase, aimSpot.origin + aimDir * 600.0f );
 	test.Check( SelfTestNear( nearAimRange, 40.0f / 0.6f, 1e-2f ) && SelfTestNear( nearStart, nearAimRange - 1.0f, 1e-3f ) && aimSpot.emitter.start == 100.0f
-				&& SelfTestNear( EM_Range( aimSpot.lightRadius ), 1000.0f, 1e-1f ) && SelfTestNear( aimSpot.emitter.size, 300.0f, 1e-1f ),
+				&& SelfTestNear( EM_Range( aimSpot.lightRadius ), 1000.0f, 1e-1f ) && SelfTestNear( aimSpot.emitter.size, ( 1000.0f - 100.0f ) / EM_ReachFactor( aimSpot.emitter.falloff, 1.0f ), 1e-1f ),
 				"F-E4-01: under auto range a near aim clamps the start to range - 1; a far aim in the same entry gives the entry start back" );
 }
 
@@ -1622,7 +1651,7 @@ void SelfTestEmitterCosts( LightSelfTest& test )
 	sunKeys.Set( "emit_start", "12" );
 	emitterData_t sun;
 	EM_ParseFromDict( &sunKeys, &sun );
-	test.Check( sun.shape == EM_SUN && sun.falloff == EMF_INVSQUARE_CLAMPED && sun.size == 96.0f && sun.start == 0.0f,
+	test.Check( sun.shape == EM_SUN && sun.falloff == EMF_INVSQUARE && sun.size == 96.0f && sun.start == 0.0f,
 				"EC-01: a sun reads no emit_falloff, emit_size, emit_start (defaults)" );
 
 	idDict parallelKeys;

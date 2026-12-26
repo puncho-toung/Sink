@@ -208,7 +208,7 @@ if(CMAKE_COMPILER_IS_GNUCC OR CMAKE_C_COMPILER_ID MATCHES "Clang")
 		add_definitions(-DUSE_EXCEPTIONS)
 	#endif()
 	
-	add_compile_options(-Wno-pragmas -Wno-unused-variable -Wno-switch -Wno-unused-value -Winvalid-pch -Wno-multichar)
+	add_compile_options(-Wno-pragmas -Wno-unused-variable -Wno-switch -Wno-unused-value -Winvalid-pch -Wno-multichar -Wundef)
 	if(CMAKE_C_COMPILER_ID MATCHES "Clang")
 		# add clang-specific settings for warnings (the second one make sure clang doesn't complain
 		# about unknown -W flags, like -Wno-unused-but-set-variable)
@@ -1269,6 +1269,7 @@ macro(AddSubdirectory dirName)
 endmacro()
 
 AddSubdirectory( tools/imgui/afeditor )
+AddSubdirectory( bridge )
 
 if(DOOM_CLASSIC)
 	add_definitions(-DUSE_DOOMCLASSIC)
@@ -1511,6 +1512,10 @@ if(MSVC)
 		endif()
 	endif()
 
+	if(NOT RETAIL)
+		target_compile_definitions(${APP_NAME} PRIVATE SINK_SOURCE_BASE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../base")
+	endif()
+
 	#CMAKE_BINARY_DIR
 	if(CMAKE_CL_64)
 		install(TARGETS ${APP_NAME}
@@ -1519,6 +1524,14 @@ if(MSVC)
 		install(TARGETS ${APP_NAME}
 			RUNTIME DESTINATION .)
 	endif()	
+	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../base/renderprogs2/spirv_rz")
+		install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../base/renderprogs2/spirv_rz"
+			DESTINATION base/renderprogs2)
+	endif()
+	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../base/renderprogs2/dxil_rz")
+		install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../base/renderprogs2/dxil_rz"
+			DESTINATION base/renderprogs2)
+	endif()
 
 else()
 
@@ -1734,4 +1747,17 @@ target_link_libraries(${APP_NAME} ShaderMakeBlob ${MASKED_OCCLUSION_LIBRARY} ${I
 add_subdirectory(shaders)
 add_dependencies(Shaders ShaderMake)
 add_dependencies(${APP_NAME} Shaders ${MASKED_OCCLUSION_LIBRARY} ${ISPC_TEXCOMP_LIBRARY})
+
+# Sink Render Bridge (SRB) - zero-dependency C99 client static library & headless smoke test
+add_library(sink_bridge_client STATIC
+	bridge/sink_render_bridge.h
+	bridge/sink_bridge_protocol.h
+	bridge/client/sink_bridge_client.c
+)
+set_target_properties( sink_bridge_client PROPERTIES C_STANDARD 11 )
+target_include_directories(sink_bridge_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/bridge)
+
+add_executable(srb_smoke_test bridge/test/srb_smoke_test.cpp)
+target_link_libraries(srb_smoke_test PRIVATE sink_bridge_client)
+
 

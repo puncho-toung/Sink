@@ -1803,6 +1803,18 @@ void Sys_Error( const char* error, ... )
 {
 	va_list argptr;
 
+	if( common != NULL && common->IsRenderBridge() )
+	{
+		char text[4096];
+		va_start( argptr, error );
+		idStr::vsnPrintf( text, sizeof( text ), error, argptr );
+		va_end( argptr );
+		text[sizeof( text ) - 1] = '\0';
+		fprintf( stderr, "[SinkRenderBridge FATAL] %s\n", text );
+		fflush( stderr );
+		_exit( EXIT_FAILURE );
+	}
+
 	Sys_Printf( "Sys_Error: " );
 	va_start( argptr, error );
 	Sys_DebugVPrintf( error, argptr );

@@ -113,6 +113,7 @@ struct shadowCacheLightRec_t
 {
 	int				uniqueId;		// idRenderLightLocal::uniqueId of the light the record is for; 0 = none
 	unsigned int	serial;			// side i's static map is build serial + i
+	int				builtFrame;		// WP-RR6 (R-15a): tr.frameCount when R_ShadowCacheBuild last built this record (0 = unbuilt/freed)
 	int				heldThrough;	// tr.frameCount of the decide pass that last ordered the maps built: decides which entities they hold ( R_ShadowCacheInUnit )
 	int				changesSeen;	// shadowCacheState.changes.total when a decide pass last looked at this light
 	int				shapeFrame;		// tr.frameCount of the light's last change of shape ( the light hook ); SHADOWCACHE_LONG_AGO = none seen
@@ -130,6 +131,7 @@ struct shadowCacheLightRec_t
 	bool			valid;			// the maps hold what the record says
 	bool			repair;			// a change made valid maps stale: their rebuild does not wait for the budget ( S83 )
 	bool			granted;		// S3b: the decide pass gave the light a turn: its job gathers in full in the next frame
+	bool			isProxy;		// WP-EMISSIVE-LIGHTS (F1 P0-4): Tier-1 emissive proxy light; never evicts active non-proxy lights
 	short			pick;			// S3b: the size the engine picked for the light when it was last in a main view ( pass 1 of R_ShadowCacheEmitOps ): maps of another size are not shown, so their place saves nothing
 };
 

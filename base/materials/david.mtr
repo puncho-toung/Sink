@@ -1,5 +1,6 @@
 textures/david/cavsolarmap
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/caves/cavsolarmap_d.tga
 	bumpmap		textures/_baked_bump/cavsolarmap_local_d77c441c.png
@@ -89,6 +90,7 @@ textures/david/dirt02cbrick2noshadow
 
 textures/david/cracked2lavasharprock2noshadow
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	noshadows
@@ -247,6 +249,7 @@ textures/caves/sbricks2_666
 
 textures/david/sharprock2lava1noshadow
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	noshadows
@@ -379,6 +382,7 @@ textures/david/skysandnew_sharprock_dark
 
 textures/david/lavasharprock_dark
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/lavasharprock_dark.tga
 	noSelfShadow
@@ -656,6 +660,7 @@ textures/david/emitfrompoly_smallersparks_xp
 
 textures/david/lavascroll_lava21hell_hub_xp
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/lavascroll_lava21hell_hub_xp
 	{//white verts
@@ -1256,6 +1261,7 @@ textures/david/telecolon2_david
 textures/david/telecolon1_david
 
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows

@@ -71,7 +71,8 @@ inline constexpr uint32_t BLGR_ASSET_FLAG_HAS_MAP_CRC       = ( 1u << 0 );
 inline constexpr uint32_t BLGR_ASSET_FLAG_HAS_LIGHTSETS     = ( 1u << 1 );
 inline constexpr uint32_t BLGR_ASSET_FLAG_HAS_LSET_MEMBERS  = ( 1u << 2 );
 inline constexpr uint32_t BLGR_ASSET_FLAG_HAS_SH_DATA       = ( 1u << 3 );
-inline constexpr uint32_t BLGR_KNOWN_ASSET_FLAGS            = 0x0000000Fu;
+inline constexpr uint32_t BLGR_ASSET_FLAG_EMISSIVE_PROXIES  = ( 1u << 4 );
+inline constexpr uint32_t BLGR_KNOWN_ASSET_FLAGS            = 0x0000001Fu;
 
 inline constexpr uint32_t BLGR_LSET_FLAG_WITH_MEMBERS       = ( 1u << 0 );
 
@@ -218,6 +219,7 @@ bool WriteUbcLightGridToMemory( const idRenderWorldLocal* world,
 								uint32_t sourceVersion,
 								bool hasMapCRC,
 								uint32_t mapCRC,
+								bool emissiveProxiesBaked,
 								bool fromSourceCache,
 								int64_t sourceTimestamp,
 								uint64_t sourceLength,
@@ -229,6 +231,7 @@ bool WriteUbcLightGridAtomic( const char* relPath,
 							  uint32_t sourceVersion,
 							  bool hasMapCRC,
 							  uint32_t mapCRC,
+							  bool emissiveProxiesBaked,
 							  bool fromSourceCache,
 							  int64_t sourceTimestamp,
 							  uint64_t sourceLength,

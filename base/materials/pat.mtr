@@ -308,6 +308,7 @@ textures/pat/ice1_d
 
 textures/pat/doom_panel_1
 {
+	emissive 1.5
 // 	noShadows
 	qer_editorimage	textures/pat/doom_panel_1_d.tga
 	bumpmap		textures/pat/doom_panel_1_bump.tga
@@ -324,6 +325,7 @@ textures/pat/doom_panel_1
 
 textures/pat/patlavalava2
 {
+	emissive 2.5
 	qer_editorimage	textures/pat/patlava2.tga
 	{
 		map     textures/hell/lava2.tga
@@ -357,6 +359,7 @@ textures/pat/patlavalava2
 
 textures/pat/doom_panel_2
 {
+	emissive 1.5
 // 	noShadows
 	qer_editorimage	textures/pat/doom_panel_2_d.tga
 
@@ -676,6 +679,7 @@ models/items/powercell/powercell2_glass
 
 models/items/powercell/powercell2
 {
+	emissive 1.5
 //	TwoSided
 	noselfshadow
 	renderbump  -size 512 512 -aa 2   models/items/powercell/powercell2.tga models/items/powercell/powercell2_hi.lwo
@@ -693,6 +697,7 @@ models/items/powercell/powercell2
 
 models/items/powercell/powercell2fx
 {
+	emissive 2.5
 	noShadows	
 	diffusemap	models/items/powercell/powercell2_core.tga
 	specularmap	models/items/powercell/powercell1_s.tga	
@@ -1115,6 +1120,7 @@ textures/pat/gon_door_l_new
 
 textures/pat/gon_shell_1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump	-size 512 512 -aa 2 -trace .1 -colorMap textures/pat/gon_shell_1.tga textures/pat/shell_half_hi.lwo
 	bumpmap		textures/pat/pj_gon_shell_local
@@ -1229,6 +1235,7 @@ models/monsters/zombie/zfem2/zom_fem1_d
 textures/pat/pjseal1
 
 {
+	emissive 1.5
 	renderbump		-size 512 512 -aa 2  -colorMap textures/pat/pjseal1.tga textures/pat/pjseal1_hi.lwo	
 	bumpmap			textures/pat/pj_seal1_local
 	diffusemap		textures/pat/pj_seal1_d
@@ -1654,6 +1661,7 @@ textures/pat/pj_cave_rock_1
 
 textures/pat/pj_mchangar13
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar13
 	bumpmap				textures/mcity/mchangar13_local
@@ -2162,6 +2170,7 @@ textures/pat/grinder1
 textures/pat/reactor1
 
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
     noshadows
@@ -2324,6 +2333,7 @@ textures/pat/tram_seats1
 textures/pat/pj_grabber1
 
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
     //noshadows
@@ -2438,6 +2448,7 @@ textures/pat/berg_con1
 textures/pat/reactor_top1
 
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/pat/reactor_top_local.tga
 	noselfShadow
@@ -2691,6 +2702,7 @@ models/items/powerups/hastefx
 textures/pat/desk_viewer
 
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/pat/desk_viewer_local.tga
 	noselfShadow
@@ -2792,6 +2804,7 @@ models/mapobjects/teleporter/pjtelecolon2
 models/mapobjects/teleporter/pjtelecolon1
 
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows
@@ -2979,6 +2992,7 @@ textures/pat/gridglassbrown
 
 models/patj/wallmonitor1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 
 qer_editorimage textures/pat/wallmonitor1_d.tga
@@ -3326,6 +3340,7 @@ gui/thermal/nospin
 
 models/mapobjects/phobos/envirotank
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
  	renderbump  -size 512 512 -aa 2 -trace 0.005 -colorMap models/items/aircannister/aircannister_local.tga models/items/aircannister/aircannister_hi.lwo

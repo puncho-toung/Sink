@@ -101,8 +101,9 @@ struct ssrRtConstants_t
 	idVec4	decalBoundsMax;	// xyz = world-rel max of active decal instances, w = reserved
 	idVec4	shadowBias;		// x = sunBiasScale, y = regBiasScale, z = numCascades (0 when atlas disabled), w = sunFade
 	idVec4	shadowFilter;	// x = desiredSamples, y = invAtlasSize, z = invCacheSize, w = jitterScale
+	idVec4	pbrScaleParms;	// x = r_specularScale, y = r_roughnessScale, zw = reserved
 };
-static_assert( sizeof( ssrRtConstants_t ) == 544, "ssrRtConstants_t size mismatch" );
+static_assert( sizeof( ssrRtConstants_t ) == 560, "ssrRtConstants_t size mismatch" );
 
 struct rtLightCull_t
 {
@@ -517,6 +518,7 @@ private:
 	idList<rtAnimEntity_t*, TAG_RENDER>	m_AnimEntities;
 	idHashIndex						m_AnimEntityHash;
 	idList<rtAnimBlasPoolEntry_t, TAG_RENDER> m_AnimBlasPool;
+	idList<rtAnimBlasPoolEntry_t, TAG_RENDER> m_PendingPoolBlas[SSR_RT_RING_SLOTS];
 	uint64							m_AnimUpdateEpoch;
 	int								m_LastAnimBuildMode;
 

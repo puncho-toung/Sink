@@ -96,8 +96,11 @@ enum
 	SURF_FLAG_DECAL_PROJ		= BIT( 0 ),	// WP-DL1: static surface carries compile-time func_decal dual-layer projection
 	SURF_FLAG_REFRACT_MIRROR	= BIT( 1 ),	// WP-J25 ( Wave 4C ): planar refract surface shares active hero mirror plane
 	SURF_FLAG_PARTICLE_QUAD		= BIT( 2 ),	// Wave 4D ( AVBOIT ): particle quads ( Model_prt / SmokeParticles / R_ParticleDeform )
-	SURF_FLAG_PRESKINNED		= BIT( 3 ),	// WP-SK2: surface vertex data comes from PreSkinManager unified 32-B pool
-	SURF_FLAG_NO_PRESKIN		= BIT( 4 )	// WP-SK2 (G-3): exclude biased shadow-LOD drawSurfs from base lodSource preSkinEntityEntry_t
+	SURF_FLAG_HAS_SPLATS		= BIT( 3 ),	// WP-RR11 (OA-06): surface world AABB intersects active world-splat tiles
+	SURF_FLAG_SKIP_EMISSIVE_BAKE = BIT( 4 ),	// WP-EMISSIVE (P0-2): skip direct emissive stage in bakeLightGrids capture when covered by emissive proxy light
+	SURF_FLAG_PROJECTILE		= BIT( 5 ),	// propagated from RE_FLAG_PROJECTILE for projectile visual emissive scaling
+	SURF_FLAG_PRESKINNED		= BIT( 6 ),	// WP-SK2: surface vertex data comes from PreSkinManager unified 32-B pool
+	SURF_FLAG_NO_PRESKIN		= BIT( 7 )	// WP-SK2 (G-3): exclude biased shadow-LOD drawSurfs from base lodSource preSkinEntityEntry_t
 };
 
 struct drawSurf_t
@@ -116,9 +119,10 @@ struct drawSurf_t
 	const idMaterial* 		material;			// may be NULL for shadow volumes
 	uint64					extraGLState;		// Extra GL state |'d with material->stage[].drawStateBits
 	float					sort;				// material->sort, modified by gui / entity sort offsets
-	// ---- TRACK T ( WP-T1 ) ----
-	byte					softParticle;		// 1 = particle quads ( Model_prt or deform particle ); sits in 4-byte padding after sort
-	// ---- END TRACK T ----
+	// ---- TRACK T ( WP-T1 ) + WP-SFX1 ( SFX-D6 ) ----
+	byte					softParticle;		// offset 68: 1 = particle quads ( Model_prt or deform particle ); sits in 4-byte padding after sort
+	byte					particleStripFrames;// offset 69: WP-SFX1: 0 = none, 2..255 = legacy 1xN GPU strip
+	// ---- END TRACK T / WP-SFX1 ----
 	// ---- H6 ( Wave 4D ): GPU-authored VB/IB handle ( 0 = standard vertexCache; occupies bytes 70..71 before shaderRegisters ) ----
 	uint16					gxBufferHandle;
 	// ---- END H6 ----
@@ -418,7 +422,10 @@ public:
 
 	void					FreeJointHistory();
 
+	uint32					pbrStatusPacked = 0u;	// WP-RR1 (T1.8 / RR-D6): packed R8G8B8A8_UNORM (wetness, blood, char, frost); ephemeral, 0 B renderEntity_t growth
 	bool					needsPortalSky;
+	uint16					woundSlot = 0u;			// WP-RR10 (RR-D6): 1-based sparse slot into idRenderWorldLocal::entityWounds (0 = unwounded; fits in tail padding)
+	float					appliedWindPad = 0.0f;	// WP-RR9 (A-P2-17): nominal wind sway pad baked into localReferenceBounds in R_CreateEntityRefs
 };
 
 struct shadowOnlyEntity_t
@@ -625,13 +632,55 @@ ID_INLINE float R_SoftShadowBiasScale( const float scale, const int halvings )
 // of the picked map. Applied to the forward rows ( R_BuildShadowRows ) and the legacy matrices alike; a row without a perspective w
 // ( none here ) is left ----
 extern idCVar r_shadowSoftnessLocalBias;
-ID_INLINE void R_SoftShadowDepthShift( float* row2, const float* row3, const int halvings )
+extern idCVar r_shadowBaseLocalBias;
+extern idCVar r_shadowCascadeBlend;
+extern idCVar r_shadowPcfEarlyOut;
+extern idCVar r_shadowLodTapScale;
+extern idCVar r_shadowReceiverPlaneBias;
+extern idCVar r_shadowMapRegularDepthBiasScale;
+extern idCVar r_shadowMapFrustumFOV;
+
+// WP-RR3 (R-09): when r_shadowBaseLocalBias > 0, perspective local lights take their exact texel/FOV-scaled depth shift
+// in row2 and multiply receiver depth by 1.0 (zero O(d^2) peter-panning); at 0, falls back to legacy multiplicative scale.
+ID_INLINE float R_LocalShadowBiasScale()
 {
-	if( halvings <= 0 )
+	return ( r_shadowBaseLocalBias.GetFloat() > 0.0f ) ? 1.0f : r_shadowMapRegularDepthBiasScale.GetFloat();
+}
+
+// WP-RR3 (R-09): backend-safe tan(halfFov) from a spotlight's [0,1] UV-space shadowP matrix (zero lightDef read, preserves sizeof(viewLight_t) == 1264).
+ID_INLINE float R_SpotShadowTanHalfFov( const idRenderMatrix& shadowP )
+{
+	const idVec3 r0( shadowP[0][0], shadowP[0][1], shadowP[0][2] );
+	const idVec3 r1( shadowP[1][0], shadowP[1][1], shadowP[1][2] );
+	const idVec3 r3( shadowP[3][0], shadowP[3][1], shadowP[3][2] );
+	const float w2 = r3.LengthSqr();
+	if( !( w2 > 1e-12f ) )
 	{
-		return;
+		return 1.0f;
 	}
-	const float k = idMath::ClampFloat( 0.0f, 1.0f, r_shadowSoftnessLocalBias.GetFloat() ) * float( ( 1 << halvings ) - 1 );
+	const float invW2 = 1.0f / w2;
+	const idVec3 r0Perp = r0 - r3 * ( ( r0 * r3 ) * invW2 );
+	const idVec3 r1Perp = r1 - r3 * ( ( r1 * r3 ) * invW2 );
+	const float r0Len = r0Perp.Length();
+	const float r1Len = r1Perp.Length();
+	const float wLen = idMath::Sqrt( w2 );
+	const float tanH = ( r0Len > 1e-6f ) ? ( 0.5f * wLen / r0Len ) : 1.0f;
+	const float tanV = ( r1Len > 1e-6f ) ? ( 0.5f * wLen / r1Len ) : 1.0f;
+	return idMath::ClampFloat( 0.05f, 4.0f, Max( tanH, tanV ) );
+}
+
+ID_INLINE float R_LocalShadowDepthShiftK( const int drawnRes, const float tanHalfFov, const int halvings )
+{
+	const float baseTexels = idMath::ClampFloat( 0.0f, 8.0f, r_shadowBaseLocalBias.GetFloat() );
+	// drawnRes already reflects shadowSoftHalvings; do NOT double-count halvings in baseK.
+	const float baseK = ( baseTexels > 0.0f && drawnRes > 0 ) ? ( baseTexels * ( 2.0f * tanHalfFov ) / float( drawnRes ) ) : 0.0f;
+	const float softK = ( halvings > 0 ) ? ( idMath::ClampFloat( 0.0f, 1.0f, r_shadowSoftnessLocalBias.GetFloat() ) * float( ( 1 << halvings ) - 1 ) ) : 0.0f;
+	return idMath::ClampFloat( 0.0f, 0.25f, baseK + softK );
+}
+
+ID_INLINE void R_LocalShadowDepthShift( float* row2, const float* row3, const int drawnRes, const float tanHalfFov, const int halvings )
+{
+	const float k = R_LocalShadowDepthShiftK( drawnRes, tanHalfFov, halvings );
 	const float w2 = row3[0] * row3[0] + row3[1] * row3[1] + row3[2] * row3[2];
 	if( k <= 0.0f || !( w2 > 0.0f ) )
 	{
@@ -643,13 +692,10 @@ ID_INLINE void R_SoftShadowDepthShift( float* row2, const float* row3, const int
 		row2[i] = ( 1.0f + k ) * row2[i] - k * A * row3[i];
 	}
 }
-ID_INLINE float R_SoftShadowInvDepthShift( const int halvings )
+
+ID_INLINE float R_LocalShadowInvDepthShift( const int drawnRes, const float tanHalfFov, const int halvings )
 {
-	if( halvings <= 0 )
-	{
-		return 1.0f;
-	}
-	const float k = idMath::ClampFloat( 0.0f, 1.0f, r_shadowSoftnessLocalBias.GetFloat() ) * float( ( 1 << halvings ) - 1 );
+	const float k = R_LocalShadowDepthShiftK( drawnRes, tanHalfFov, halvings );
 	return ( k > 0.0f ) ? ( 1.0f / ( 1.0f + k ) ) : 1.0f;
 }
 // ---- END TRACK J ----
@@ -705,7 +751,10 @@ struct viewEntity_t
 	// tic may free while this frame waits for the back end. In the padding after the bools
 	byte					xrayIndex;
 	bool					isBeamOrMd3;			// WP-E1 (Wave 2C): legacy beam/MD3 entities reuse parms 8..11; ignore parm10 bake boost
+	bool					hasWorldSplats;			// WP-RR11: entity overlaps a splatted portal area (packs with isBeamOrMd3 + woundSlot -> 0 B growth)
+	uint16					woundSlot;				// WP-RR10 (RR-D6): copied from entityDef->woundSlot in R_AddSingleModel (0 = unwounded; packs in 4B word before modelDepthHack)
 	float					modelDepthHack;
+	uint32					pbrStatusPacked;		// WP-RR1 (T1.8 / RR-D6): copied from entityDef->pbrStatusPacked in R_AddSingleModel
 
 	// two frames ( viewDef_t::renderOrigin ): the backend reads only the relative one
 	float					modelMatrixAbs[16];		// local coords to absolute map coords, the def's matrix; frontend only
@@ -719,6 +768,7 @@ struct viewEntity_t
 	float					prevModelMatrix[16];	// Track A.5: previous frame's absolute modelMatrix for rigid per-object MVs
 	bool					hasPrevModelMatrix;
 	bool					rigidMotionChanged;
+	bool					isStaticWorldModel;		// R1-F1: packs into 6-byte padding before prevJointCache (0 B growth)
 	vertCacheHandle_t		prevJointCache;			// Track A.5 (Phase 2): previous frame's joint matrices handle
 	bool					skinMotionChanged;
 
@@ -1105,7 +1155,11 @@ struct lightContactList_t
 	lightContactChunk_t*	head;
 	lightContactChunk_t*	tail;
 	int						total;
+	int						populated;		// WP-RR6 (F-09): sits in trailing padding (0 B growth); 1 once R_AddSingleLight populates slot
 };
+#if defined( __LP64__ ) || defined( _WIN64 )
+compile_time_assert( sizeof( lightContactList_t ) == 24 );
+#endif
 // ---- END WP-AD2 ----
 
 struct viewDef_t
@@ -1328,6 +1382,17 @@ struct viewDef_t
 	int							numLightContactLists;
 	bool						hasPreContactedLights;
 	// ---- END WP-AD2 ----
+	// ---- WP-RR9: deterministic per-view wind snapshot (frontend -> backend) ----
+	idVec3						windDirWorld;
+	float						windIntensity;
+	float						windTime;
+	float						prevWindTime;
+	// ---- END WP-RR9 ----
+
+	// ---- WP-RR10 ( RR-D6 ): frame-memory snapshot of active GPU wound records (NULL / 0 when no entity in view is wounded) ----
+	const gpuWoundRecord_t*		woundRecords;
+	int							numWoundRecords;
+	// ---- END WP-RR10 ----
 };
 
 /*
@@ -1347,6 +1412,21 @@ ID_INLINE idVec3 R_RelativeEye( const viewDef_t* viewDef )
 		return viewDef->renderView.vieworg;
 	}
 	return ( idVec3d( viewDef->renderView.vieworg ) - viewDef->renderOrigin ).ToVec3();
+}
+
+// WP-RR3 (R-09): backend-safe tan(halfFov) for local shadow maps (point uses snapshotted FOV; spot derives from shadowP[0]).
+ID_INLINE float R_LocalShadowTanHalfFov( const viewLight_t* vLight, const viewDef_t* viewDef )
+{
+	if( vLight == NULL || vLight->parallel )
+	{
+		return 1.0f;
+	}
+	if( vLight->pointLight )
+	{
+		const float fov = ( viewDef != NULL && viewDef->shadowSkipSet.valid ) ? viewDef->shadowSkipSet.shadowMapFrustumFOV : r_shadowMapFrustumFOV.GetFloat();
+		return idMath::ClampFloat( 0.05f, 4.0f, idMath::Tan( fov * idMath::PI / 360.0f ) );
+	}
+	return vLight->ImageAtlasPlaced() ? R_SpotShadowTanHalfFov( vLight->shadowP[0] ) : 1.0f;
 }
 
 // ---- WP-PPR0 / H4 ( Wave 3C ): zero-authoring planar reflector extraction & external plane hook ----
@@ -1670,10 +1750,16 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG,
 	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG,
 	// ---- TRACK L end ----
-	// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants ( t1 specular mask ) ----
+	// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE + WP-SFX2: unskinned, skinned, wounded-skinned, and soft+emissive stage variants ----
 	BINDING_LAYOUT_TEXTURE_EMISSIVE,
 	BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG,
-	// ---- END WP-E1 ----
+	BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED,
+	BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG,
+	BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED,
+	BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG,
+	BINDING_LAYOUT_TEXTURE_EMISSIVE_SOFT,
+	BINDING_LAYOUT_TEXTURE_EMISSIVE_SOFT_FOG,
+	// ---- END WP-E1 / WP-EMISSIVE / WP-SFX2 ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ): _currentNormals decal stamp layouts ( 2 textures or 2 textures + prev normals ) ----
 	BINDING_LAYOUT_DECAL_NORMALS,
 	BINDING_LAYOUT_DECAL_NORMALS_SKINNED,
@@ -1705,6 +1791,26 @@ enum bindingLayoutType_t
 	// Unified Source-caliber + 3D volumetric glass (5-set Forward+ + SSR + FroxelFog layout)
 	BINDING_LAYOUT_GLASS_PBR,
 	BINDING_LAYOUT_GLASS_PBR_SKINNED,
+	// ---- WP-RR9: Cross-entity depth/shadow instancing & wind-sway layouts ----
+	BINDING_LAYOUT_DEPTH_INSTANCED,
+	BINDING_LAYOUT_DEPTH_WINDSWAY,
+	BINDING_LAYOUT_DEPTH_INSTANCED_WINDSWAY,
+	BINDING_LAYOUT_GBUFFER_WINDSWAY,
+	BINDING_LAYOUT_TEXTURE_WINDSWAY,
+	BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG,
+	// ---- END WP-RR9 ----
+	// ---- WP-RR10: opaque Forward+ flowmap layouts (reuse Set 1 t30..t32 dual slots) & wound-cutout depth/texture layouts ----
+	BINDING_LAYOUT_GBUFFER_FLOW,
+	BINDING_LAYOUT_FORWARD_FLOW,
+	BINDING_LAYOUT_DEPTH_WOUND,
+	BINDING_LAYOUT_DEPTH_WOUND_SKINNED,
+	BINDING_LAYOUT_TEXTURE_WOUND,
+	BINDING_LAYOUT_TEXTURE_WOUND_SKINNED,
+	BINDING_LAYOUT_TEXTURE_WOUND_FOG,
+	BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG,
+	BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE,
+	BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG,
+	// ---- END WP-RR10 ----
 	NUM_BINDING_LAYOUTS
 };
 
@@ -2266,6 +2372,18 @@ extern idCVar r_ambientMultiBounce;
 // ---- TRACK J ( WP-J35 ) ----
 extern idCVar r_probeReflectionDim;
 // ---- END TRACK J ----
+// ---- WP-RR1 ----
+extern idCVar r_ssrWeightFix;
+extern idCVar r_iblSpecularScale;
+extern idCVar r_specularScale;
+extern idCVar r_roughnessScale;
+extern idCVar r_probeContactFloor;
+extern idCVar r_pbrStatusOverrides;
+// ---- END WP-RR1 ----
+// ---- WP-RR10: Dual-Phase FLOWMAP + Sludge & Dual Ellipsoid Gore Cutouts ----
+extern idCVar r_flowMap;
+extern idCVar r_woundCutouts;
+// ---- END WP-RR10 ----
 // ---- WP-R1 / WP-R2 ( Wave 1B ) ----
 extern idCVar r_probeSpecularCullThreshold;
 extern idCVar r_probeRoughMarchCap;
@@ -2280,6 +2398,8 @@ extern idCVar r_shadowModelLodBias;
 // ---- WP-E1 ( Wave 2C ) ----
 extern idCVar r_emissiveScale;
 extern idCVar r_bakeEmissiveScale;
+extern idCVar r_particleEmissiveScale;
+extern idCVar r_projectileEmissiveScale;
 // ---- END WP-E1 ----
 // ---- MS ( S1 ) ----
 extern idCVar r_diffuseModel;
@@ -2310,6 +2430,9 @@ extern idCVar r_anisotropicSpecular;
 // ---- END MS ----
 
 extern idCVar r_exposure;
+extern idCVar r_tonemapCurve;
+extern idCVar r_tonemapAgxPower;
+extern idCVar r_tonemapAgxSat;
 
 // ---- WP-J1: one exposure ( the eye-adaptation routine is removed at the owner's word: "Just the one value for the
 // exposure default, but effects can modify it as a part of their chain" ) ----
@@ -2398,6 +2521,7 @@ bool R_UseTemporalAA();
 // Framebuffer::ResizeFramebuffers ( R_MsaaTargetsMade ), again wherever the two differ ( R_MsaaTargetsStale ) ----
 extern idCVar r_msaa;
 extern idCVar r_msaaAlphaToCoverage;
+extern idCVar r_windSway;
 extern idCVar r_ssrFuseResolve;
 extern idCVar r_rayTracing;
 extern idCVar r_ssrRtFallback;
@@ -2535,7 +2659,7 @@ ID_INLINE bool R_MaterialHasSoftStage( const idMaterial* shader )
 	{
 		const shaderStage_t* s = shader->GetStage( i );
 		if( s->lighting == SL_AMBIENT && s->newStage == NULL && s->texture.cinematic == NULL
-			&& s->texture.texgen == TG_EXPLICIT && !s->isEmissive && R_SoftParticleBlendRule( s->drawStateBits ) >= 0 )
+			&& s->texture.texgen == TG_EXPLICIT && R_SoftParticleBlendRule( s->drawStateBits ) >= 0 )
 		{
 			return true;
 		}
@@ -2562,7 +2686,7 @@ ID_INLINE bool R_MaterialAllStagesSoft( const idMaterial* shader )
 		const shaderStage_t* s = shader->GetStage( i );
 		if( s->lighting != SL_AMBIENT || s->newStage != NULL || s->texture.cinematic != NULL
 			|| s->texture.texgen != TG_EXPLICIT || s->stencilStage != NULL || s->glowMark != GLOW_MARK_NONE
-			|| s->isEmissive || R_SoftParticleBlendRule( s->drawStateBits ) < 0 )
+			|| R_SoftParticleBlendRule( s->drawStateBits ) < 0 )
 		{
 			return false;
 		}
@@ -2957,6 +3081,7 @@ extern idCVar r_fxVolumesDebug;
 extern idCVar r_fractalQuality;
 extern idCVar r_clothQuality;
 void R_FxVolumesCullView( viewDef_t* viewDef );
+void R_EmitLaneAFxVolumeDrawSurfs( viewDef_t* viewDef );
 void R_FxVolumesWorldFreed( class idRenderWorldLocal* world );
 uint32 R_FxVolumesWorldSerial();
 void R_FxVolumeSet_f( const idCmdArgs& args );
@@ -3396,10 +3521,115 @@ void R_FrontendCensus_f( const idCmdArgs& args );
 #include "LightLists.h"
 #include "GLMatrix.h"
 
+// WP-RR6 (R-19): compute per-view modelDepthHack without mutating persistent renderEntity_t::modelDepthHack.
+ID_INLINE float R_ComputeViewModelDepthHack( const viewDef_t* viewDef, const renderEntity_t* renderEntity, const idRenderModel* sourceModel )
+{
+	if( renderEntity == NULL )
+	{
+		return 0.0f;
+	}
+	const float modelHack = ( sourceModel != NULL ) ? sourceModel->DepthHack() : 0.0f;
+	if( modelHack != 0.0f && viewDef != NULL )
+	{
+		idPlane eye, clip;
+		idVec3 ndc;
+		const idVec3d& renderOrigin = viewDef->renderOrigin;
+		const idVec3 origin = renderOrigin.IsZero() ? renderEntity->origin : ( idVec3d( renderEntity->origin ) - renderOrigin ).ToVec3();
+		R_TransformModelToClip( origin, viewDef->worldSpace.modelViewMatrix, viewDef->unjitteredProjectionMatrix, eye, clip );
+		R_TransformClipToDevice( clip, ndc );
+#if ID_REVERSED_Z
+		return modelHack * ndc.z;
+#else
+		return modelHack * ( 1.0f - ndc.z );
+#endif
+	}
+	return renderEntity->modelDepthHack;
+}
+
 #include "BufferObject.h"
 #include "RenderProgs.h"
 #include "RenderWorld_local.h"
 #include "GuiModel.h"
 #include "VertexCache.h"
+
+// ---- WP-EMISSIVE + WP-SFX1 / WP-SFX3: Shared Set 4 stageFlags, sprite-sheet resolver, emissive scale & linear stage color ----
+static const uint32 STAGE_FLAG_SPRITESHEET		= 1u;
+static const uint32 STAGE_FLAG_SPRITE_PER_VERT	= 2u;
+static const uint32 STAGE_FLAG_SPRITE_CROSSFADE	= 4u;
+static const uint32 STAGE_FLAG_TEX_LINEAR		= 8u;
+static const uint32 STAGE_FLAG_LINEAR_COLOR		= 16u;
+
+struct spriteSheetDrawParms_t
+{
+	bool	active;
+	bool	perVertexColor2;
+	bool	crossFade;
+	bool	isLinearTexture;
+	uint16	cols;
+	uint16	rows;
+	uint16	frameCount;
+	uint8	playMode;
+	float	uniformFrame;
+	float	insetBaseU;
+	float	insetBaseV;
+	uint32	stageFlags;		// bits 0..3 (caller ORs STAGE_FLAG_LINEAR_COLOR bit 4)
+};
+
+bool	R_ViewIsIrradianceBake( const viewDef_t* viewDef );
+float	R_SurfaceEmissiveBoost( const drawSurf_t* surf, const idMaterial* shader, bool isBake );
+float	R_ComputeEmissiveStageScale( const idMaterial* shader, const float* regs, const viewEntity_t* space, const viewDef_t* viewDef, const drawSurf_t* surf = NULL );
+bool	R_ResolveSpriteSheetDraw( const drawSurf_t* surf, const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, const idImage* boundImage, spriteSheetDrawParms_t& out );
+float	R_SrgbToLinearFloat( float c );
+bool	R_StageEligibleForLinearColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, uint64 stageGLState, const drawSurf_t* surf = NULL );
+ID_INLINE bool R_IsUntaggedEmittingStage( const idMaterial* shader, const shaderStage_t* pStage )
+{
+	return shader != NULL && pStage != NULL
+		&& !shader->IsEmissive()
+		&& !shader->IsFxSpriteLaneA()
+		&& ( pStage->glowMark == GLOW_MARK_SELFLIT
+			 || pStage->glowMark == GLOW_MARK_UNLIT_ADD
+			 || pStage->glowMark == GLOW_MARK_KEY );
+}
+ID_INLINE bool R_IsProjectileAdditiveEmittingStage( const drawSurf_t* surf, const idMaterial* shader, const shaderStage_t* pStage, uint64 stageGLState )
+{
+	if( surf == NULL || ( surf->surfFlags & SURF_FLAG_PROJECTILE ) == 0 || shader == NULL || pStage == NULL )
+	{
+		return false;
+	}
+	if( shader->GetGlowKey() == GLOW_KEY_NOGLOW || pStage->glowKey == GLOW_KEY_NOGLOW )
+	{
+		return false;
+	}
+	if( pStage->lighting != SL_AMBIENT || pStage->texture.texgen != TG_EXPLICIT || pStage->texture.cinematic != NULL )
+	{
+		return false;
+	}
+	const uint64 src = stageGLState & GLS_SRCBLEND_BITS;
+	const uint64 dst = stageGLState & GLS_DSTBLEND_BITS;
+	const uint64 op = stageGLState & GLS_BLENDOP_BITS;
+	if( ( src != GLS_SRCBLEND_ONE && src != GLS_SRCBLEND_SRC_ALPHA ) || dst != GLS_DSTBLEND_ONE || op != GLS_BLENDOP_ADD )
+	{
+		return false;
+	}
+	return !R_GlowStageNever( pStage, stageGLState );
+}
+bool	R_EvalLinearStageColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, bool isBake, idVec4& outLinearColor, const drawSurf_t* surf = NULL );
+
+// ---- WP-SFX5: Timed direct pipeline creation wrappers for hitch telemetry ----
+ID_INLINE nvrhi::GraphicsPipelineHandle R_CreateGraphicsPipelineTimed( nvrhi::IDevice* device, const nvrhi::GraphicsPipelineDesc& desc, nvrhi::IFramebuffer* fb )
+{
+	const uint64 t0 = Sys_Microseconds();
+	nvrhi::GraphicsPipelineHandle pso = device->createGraphicsPipeline( desc, fb );
+	R_NotePipelineCompile( Sys_Microseconds() - t0 );
+	return pso;
+}
+
+ID_INLINE nvrhi::ComputePipelineHandle R_CreateComputePipelineTimed( nvrhi::IDevice* device, const nvrhi::ComputePipelineDesc& desc )
+{
+	const uint64 t0 = Sys_Microseconds();
+	nvrhi::ComputePipelineHandle pso = device->createComputePipeline( desc );
+	R_NotePipelineCompile( Sys_Microseconds() - t0 );
+	return pso;
+}
 
 #endif /* !__TR_LOCAL_H__ */

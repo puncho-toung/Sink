@@ -42,7 +42,7 @@ If you have questions concerning this license or the applicable additional terms
 idCVar r_bloom( "r_bloom", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "bloom: what is brighter than r_bloomThreshold glows: a chain of half-size levels of the HDR frame, added by the tonemapper ( main view only )" );
 static idCVar r_bloomLevels( "r_bloomLevels", "6", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "bloom: levels at 1080 lines; one more for each doubling of the view's height", 1, 9 );
 static idCVar r_bloomFireflyKnee( "r_bloomFireflyKnee", "256", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: a lone very bright pixel adds at most about a third of this ( in exposed units ) to a texel of the bloom's first level; 0 = off", 0.0f, 1024.0f );
-static idCVar r_bloomCeiling( "r_bloomCeiling", "256", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: the frame's values are held to this before they enter the bloom ( the brightest emitter is 64 ); 7000 = no ceiling but the bound that keeps the chain finite", 1.0f, 7000.0f );
+static idCVar r_bloomCeiling( "r_bloomCeiling", "77", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: the frame's values are held to this before they enter the bloom ( the brightest emitter is 64 ); 7000 = no ceiling but the bound that keeps the chain finite", 1.0f, 7000.0f );
 // The glow ( WP-G3; the owner, 2026-11-25: "is there a way to get nice bloom/glow without blurring? I like how crisp
 // the base game is" ): only what a pixel has ABOVE a brightness threshold enters the chain, and the chain is ADDED
 // to the frame, whose own weight stays 1: a pixel no glow reaches is the pixel of r_bloom 0, and no edge loses
@@ -51,8 +51,8 @@ static idCVar r_bloomCeiling( "r_bloomCeiling", "256", CVAR_RENDERER | CVAR_FLOA
 // r_bloomStrength and r_bloomTail ( a config that still sets them makes three cvars nothing reads ). r_bloomGlow and
 // r_bloomGlowTail keep their names, so that a saved config keeps the player's look; they have external linkage for
 // the System Options screen's two bars ( MenuScreen_Shell_SystemOptions.cpp )
-idCVar r_bloomGlow( "r_bloomGlow", "0.35", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: the glow's brightness ( 0 = none; the System Options bar Bloom Strength runs from 0 to 1 )", 0.0f, 4.0f );
-idCVar r_bloomGlowTail( "r_bloomGlowTail", "0.34", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: each level's weight against the one above; 1 = a wide inverse-square halo, 0.5 = a tight inverse-cube one ( the System Options bar Bloom Tail sets it )", 0.25f, 1.0f );
+idCVar r_bloomGlow( "r_bloomGlow", "0.11", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: the glow's brightness ( 0 = none; the System Options bar Bloom Strength runs from 0 to 1 )", 0.0f, 4.0f );
+idCVar r_bloomGlowTail( "r_bloomGlowTail", "0.35", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: each level's weight against the one above; 1 = a wide inverse-square halo, 0.5 = a tight inverse-cube one ( the System Options bar Bloom Tail sets it )", 0.25f, 1.0f );
 static idCVar r_bloomThreshold( "r_bloomThreshold", "1.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: a pixel glows by what its largest channel has above this, in exposed units ( a lit wall is about 1, a lamp 2 to 8 )", 0.01f, 1024.0f );
 static idCVar r_bloomThresholdKnee( "r_bloomThresholdKnee", "0.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: the soft knee round the threshold, as a share of it ( 0 = a hard edge )", 0.0f, 1.0f );
 // WP-G3, the distance tail ( the owner, 2026-11-25: "Everything having the same sized tail no matter how far away it is
@@ -86,9 +86,9 @@ static idCVar r_bloomDebug( "r_bloomDebug", "0", CVAR_RENDERER | CVAR_INTEGER | 
 // look sheet ( an archived default never changes on a machine that wrote its config )
 idCVar r_bloomFFT( "r_bloomFFT", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "bloom: 1 = the glow's tail is a convolution by a fast Fourier transform with the shape r_bloomFFTShape chooses; 0 = the chain of half-size levels" );
 idCVar r_bloomFFTQuality( "r_bloomFFTQuality", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "bloom convolution: the field, 0 = 256 x 128 cells ( fastest, softest ), 1 = 512 x 256, 2 = 1024 x 512 ( sharpest, for screenshots )", 0, 2 );
-idCVar r_bloomFFTShape( "r_bloomFFTShape", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "bloom convolution: the kernel, 0 = diffraction spikes, 1 = an inverse-square glow", 0, 1 );
+idCVar r_bloomFFTShape( "r_bloomFFTShape", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "bloom convolution: the kernel, 0 = diffraction spikes, 1 = an inverse-square glow", 0, 1 );
 idCVar r_bloomFFTPadding( "r_bloomFFTPadding", "0.25", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom convolution: the black margin round the picture, which is the kernel's reach; more reaches further with coarser cells, 0 leaves the shaped glow its centre alone", 0.0f, 0.5f );
-idCVar r_bloomExposureBias( "r_bloomExposureBias", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: the brightness of what passes the gate, in stops, before the ceiling and the threshold ( the picture itself does not change ): above 0 the faint parts of emitters glow too, below only the brightest", -5.0f, 5.0f );
+idCVar r_bloomExposureBias( "r_bloomExposureBias", "1.6", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: the brightness of what passes the gate, in stops, before the ceiling and the threshold ( the picture itself does not change ): above 0 the faint parts of emitters glow too, below only the brightest", -5.0f, 5.0f );
 idCVar r_bloomSpikes( "r_bloomSpikes", "3", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "bloom diffraction spikes: the arms through a lamp ( n arms are 2n rays )", 1, 7 );
 idCVar r_bloomSpikeRotation( "r_bloomSpikeRotation", "0.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom diffraction spikes: the star's turn, 0 and 1 the same", 0.0f, 1.0f );
 idCVar r_bloomSpikeRadius( "r_bloomSpikeRadius", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom diffraction spikes: how far the arms reach ( 0 short and tight, 1 the whole reach )", 0.0f, 1.0f );
@@ -100,8 +100,8 @@ idCVar r_bloomSpikeShift( "r_bloomSpikeShift", "0.1", CVAR_RENDERER | CVAR_FLOAT
 // not the owner's list: the arms' fall along their length, which section 07 leaves to the owner's look sheet ( the
 // draft's 1 / ( 1 + d / 0.004 view heights ) holds most of an arm's light within a cell or two of the lamp )
 idCVar r_bloomSpikeFalloff( "r_bloomSpikeFalloff", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom diffraction spikes, a developer's knob for the look sheet: the arms fade as 1 / ( 1 + d / c ); 0 is the plan's c, 0.004 view heights; above 0, c is this share of the arms' length ( larger carries the light further out )", 0.0f, 1.0f );
-idCVar r_bloomGlowRadius( "r_bloomGlowRadius", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom inverse-square glow: how far the glow reaches, a share of the reach", 0.0f, 1.0f );
-idCVar r_bloomGlare( "r_bloomGlare", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom inverse-square glow: a tight bright core added to the glow", 0.0f, 1.0f );
+idCVar r_bloomGlowRadius( "r_bloomGlowRadius", "0.78", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom inverse-square glow: how far the glow reaches, a share of the reach", 0.0f, 1.0f );
+idCVar r_bloomGlare( "r_bloomGlare", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom inverse-square glow: a tight bright core added to the glow", 0.0f, 1.0f );
 // WP-J27, the hot-pixel boost ( the owner, 2026-11-27: "Do the hot pixel boost" ): an emitter's pixels brighter than the
 // threshold enter the convolution brighter, up to 2^boost at the hot level and beyond, so a lamp's spikes or glow carry
 // where the lamp's own few levels above the threshold would not ( what the reference shader's Whitepoint does to its
@@ -110,7 +110,7 @@ idCVar r_bloomGlare( "r_bloomGlare", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW,
 // light's bloom_hot_boost is its own. The same at every distance ( the owner had the size rule removed, 2026-11-27: it
 // made a lamp's glow strong far away and gone up close ); 3 stops, since near strips now take it too. Not archived until
 // the owner has seen the look
-idCVar r_bloomHotBoost( "r_bloomHotBoost", "3", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom convolution: how many stops brighter an emitter's hottest pixels enter the convolution ( 0 = off; the core and the picture do not change, the ceiling still holds )", 0.0f, 8.0f );
+idCVar r_bloomHotBoost( "r_bloomHotBoost", "1.8", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom convolution: how many stops brighter an emitter's hottest pixels enter the convolution ( 0 = off; the core and the picture do not change, the ceiling still holds )", 0.0f, 8.0f );
 idCVar r_bloomHotLevel( "r_bloomHotLevel", "2", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom convolution: the exposed brightness at which a pixel takes the whole hot boost; from the threshold up to it the boost rises smoothly ( retail lamps are 2 to 3 )", 1.0f, 256.0f );
 
 // WP-J21, the bloom's gate ( the owner, 2026-11-27: "lock bloom behind a material key/emissive materials and fog so it
@@ -396,8 +396,8 @@ static void BloomKernelValuesFromCvars( BloomKernelValues& v )
 	v.ringing = BloomCvarFloat( r_bloomSpikeRinging, 0.0f, 1.0f, 0.75f );
 	v.shift = BloomCvarFloat( r_bloomSpikeShift, 0.0f, 1.0f, 0.1f );
 	v.falloffShare = BloomCvarFloat( r_bloomSpikeFalloff, 0.0f, 1.0f, 0.0f );
-	v.glowRadius = BloomCvarFloat( r_bloomGlowRadius, 0.0f, 1.0f, 1.0f );
-	v.glare = BloomCvarFloat( r_bloomGlare, 0.0f, 1.0f, 0.0f );
+	v.glowRadius = BloomCvarFloat( r_bloomGlowRadius, 0.0f, 1.0f, 0.78f );
+	v.glare = BloomCvarFloat( r_bloomGlare, 0.0f, 1.0f, 1.0f );
 }
 
 // a style's value held to its range; a NaN ( every comparison false ) takes the fallback
@@ -728,15 +728,11 @@ void BloomPass::ReleaseChain()
 		m_UpSets[i] = nullptr;
 		m_ProbeStagings[i] = nullptr;
 	}
-	m_DownFirstPipeline = nullptr;
-	m_DownPipeline = nullptr;
-	m_UpPipeline = nullptr;
 	m_FirstSet = nullptr;
 	m_FirstSource = NULL;
 	m_FirstExposure = NULL;
 	m_Wide = nullptr;
 	m_FirstFrame = nullptr;
-	m_DownFirstDepthPipeline = nullptr;
 	m_DownWideSet = nullptr;
 	m_FirstDepthSet = nullptr;
 	m_FirstDepthSource = NULL;
@@ -745,15 +741,12 @@ void BloomPass::ReleaseChain()
 	m_ProbeUpStaging = nullptr;
 	m_ProbeFrameStaging = nullptr;
 	m_ProbeWait = 0;
-	// WP-J24: what of the convolution names the chain's textures or draws into them ( its field stays )
-	m_FftReentryPipeline = nullptr;
+	// WP-J24: what of the convolution names the chain's textures or draws into them ( its field and format-immutable PSOs stay )
 	m_FftSets[1] = nullptr;
 	m_FftSet1Source = NULL;
 	// WP-J21: the gate's textures are the frame's size and go with the chain, and so does what names them
 	m_Gated = nullptr;
 	m_GateFlags = nullptr;
-	m_DownGatedPipeline = nullptr;
-	m_DownGatedDepthPipeline = nullptr;
 	m_GateSet = nullptr;
 	m_GateFrame = NULL;
 	m_GateMask = NULL;
@@ -764,13 +757,139 @@ void BloomPass::ReleaseChain()
 	m_GatedDepthSet = nullptr;
 	m_GatedDepthExposure = NULL;
 	m_GatedDepthImage = NULL;
-	m_DownFogPipeline = nullptr;
 	m_FogSet = nullptr;
 	memset( m_FogSetKey, 0, sizeof( m_FogSetKey ) );
 	// WP-J27: the styles' sums and shares are the frame's size too ( the rows' set, released above, names the shares )
 	m_StyleSums = nullptr;
 	m_StyleShares = nullptr;
 	m_ShareSet = nullptr;
+}
+
+void BloomPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): purge external binding sets & raw input pointers while preserving all compiled graphics/compute PSOs
+	m_FirstSet = nullptr;
+	m_FirstSource = NULL;
+	m_FirstExposure = NULL;
+	m_FirstDepthSet = nullptr;
+	m_FirstDepthSource = NULL;
+	m_FirstDepthExposure = NULL;
+	m_FirstDepthImage = NULL;
+	m_GateSet = nullptr;
+	m_GateFrame = NULL;
+	m_GateMask = NULL;
+	m_GateExposure = NULL;
+	m_GateDepth = NULL;
+	m_GatedSet = nullptr;
+	m_GatedExposure = NULL;
+	m_GatedDepthSet = nullptr;
+	m_GatedDepthExposure = NULL;
+	m_GatedDepthImage = NULL;
+	ClearFogCache();
+	m_FftSets[1] = nullptr;
+	m_FftSet1Source = NULL;
+	m_ProbeWait = 0;
+	m_DumpWait = 0;
+}
+
+void BloomPass::WarmUpPipelines()
+{
+	if( m_Dead || !m_Device )
+	{
+		return;
+	}
+
+	// Pre-warm compute PSOs (gate + FFT + style share)
+	GateInit();
+	FftInit();
+
+	// Pre-warm chain / gate / fog / FFT re-entry graphics PSOs using lightweight 1x1 format-only dummy FBOs
+	nvrhi::TextureDesc dummyDesc;
+	dummyDesc.dimension = nvrhi::TextureDimension::Texture2D;
+	dummyDesc.width = 1u;
+	dummyDesc.height = 1u;
+	dummyDesc.mipLevels = 1u;
+	dummyDesc.format = m_ChainFormat;
+	dummyDesc.isRenderTarget = true;
+	dummyDesc.initialState = nvrhi::ResourceStates::RenderTarget;
+	dummyDesc.keepInitialState = true;
+	dummyDesc.debugName = "Bloom/WarmDummy0";
+	nvrhi::TextureHandle dummy0 = m_Device->createTexture( dummyDesc );
+	dummyDesc.debugName = "Bloom/WarmDummy1";
+	nvrhi::TextureHandle dummy1 = m_Device->createTexture( dummyDesc );
+	if( !dummy0 || !dummy1 )
+	{
+		return;
+	}
+	nvrhi::FramebufferHandle dummySingleFB = m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummy0 ) );
+	nvrhi::FramebufferHandle dummyDualFB = m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummy0 ).addColorAttachment( dummy1 ) );
+	if( !dummySingleFB || !dummyDualFB )
+	{
+		return;
+	}
+
+	nvrhi::GraphicsPipelineDesc psoDesc;
+	psoDesc.VS = m_VS;
+	psoDesc.primType = nvrhi::PrimitiveType::TriangleStrip;
+	psoDesc.renderState.rasterState.setCullNone();
+	psoDesc.renderState.depthStencilState.depthTestEnable = false;
+	psoDesc.renderState.depthStencilState.depthWriteEnable = false;
+	psoDesc.renderState.depthStencilState.stencilEnable = false;
+
+	if( !m_DownFirstPipeline && m_FirstLayout && m_DownFirstPS )
+	{
+		psoDesc.bindingLayouts = { m_FirstLayout };
+		psoDesc.PS = m_DownFirstPS;
+		m_DownFirstPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummyDualFB );
+	}
+	if( !m_DownFirstDepthPipeline && m_FirstDepthLayout && m_DownFirstDepthPS )
+	{
+		psoDesc.bindingLayouts = { m_FirstDepthLayout };
+		psoDesc.PS = m_DownFirstDepthPS;
+		m_DownFirstDepthPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummyDualFB );
+	}
+	if( !m_DownGatedPipeline && m_GatedLayout && m_DownGatedPS )
+	{
+		psoDesc.bindingLayouts = { m_GatedLayout };
+		psoDesc.PS = m_DownGatedPS;
+		m_DownGatedPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummyDualFB );
+	}
+	if( !m_DownGatedDepthPipeline && m_GatedDepthLayout && m_DownGatedDepthPS )
+	{
+		psoDesc.bindingLayouts = { m_GatedDepthLayout };
+		psoDesc.PS = m_DownGatedDepthPS;
+		m_DownGatedDepthPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummyDualFB );
+	}
+	if( !m_DownFogPipeline && m_FogLayout && m_DownFogPS )
+	{
+		psoDesc.bindingLayouts = { m_FogLayout };
+		psoDesc.PS = m_DownFogPS;
+		m_DownFogPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummySingleFB );
+	}
+	if( !m_DownPipeline && m_DownUpLayout && m_DownPS )
+	{
+		psoDesc.bindingLayouts = { m_DownUpLayout };
+		psoDesc.PS = m_DownPS;
+		m_DownPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummySingleFB );
+	}
+
+	psoDesc.renderState.blendState.targets[0].blendEnable = true;
+	psoDesc.renderState.blendState.targets[0].srcBlend = nvrhi::BlendFactor::One;
+	psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::One;
+	psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::One;
+	psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
+	if( !m_UpPipeline && m_DownUpLayout && m_UpPS )
+	{
+		psoDesc.bindingLayouts = { m_DownUpLayout };
+		psoDesc.PS = m_UpPS;
+		m_UpPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummySingleFB );
+	}
+	if( !m_FftReentryPipeline && m_FftReentryLayout && m_FftReentryPS )
+	{
+		psoDesc.bindingLayouts = { m_FftReentryLayout };
+		psoDesc.PS = m_FftReentryPS;
+		m_FftReentryPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummySingleFB );
+	}
 }
 
 /*
@@ -870,13 +989,16 @@ bool BloomPass::CheckChain( int frameWidth, int frameHeight )
 	}
 	if( m_FirstFrame )
 	{
-		psoDesc.PS = m_DownFirstPS;		// m_FirstLayout: the frame, the exposure buffer, a sampler
-		m_DownFirstPipeline = m_Device->createGraphicsPipeline( psoDesc, m_FirstFrame );
-		if( m_DownFirstDepthPS && m_FirstDepthLayout )
+		if( !m_DownFirstPipeline )
+		{
+			psoDesc.PS = m_DownFirstPS;		// m_FirstLayout: the frame, the exposure buffer, a sampler
+			m_DownFirstPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_FirstFrame );
+		}
+		if( !m_DownFirstDepthPipeline && m_DownFirstDepthPS && m_FirstDepthLayout )
 		{
 			psoDesc.bindingLayouts = { m_FirstDepthLayout };
 			psoDesc.PS = m_DownFirstDepthPS;
-			m_DownFirstDepthPipeline = m_Device->createGraphicsPipeline( psoDesc, m_FirstFrame );
+			m_DownFirstDepthPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_FirstFrame );
 			if( !m_DownFirstDepthPipeline )
 			{
 				common->Warning( "BloomPass: the device could not make the first pass's depth pipeline of a %d x %d frame: the tail is the same at every distance and the view weapon glows", frameWidth, frameHeight );
@@ -892,19 +1014,26 @@ bool BloomPass::CheckChain( int frameWidth, int frameHeight )
 		m_DownWideSet = m_Device->createBindingSet( wideSetDesc, m_DownUpLayout );
 	}
 
-	psoDesc.bindingLayouts = { m_DownUpLayout };
-	psoDesc.PS = m_DownPS;
-	m_DownPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[0] );
+	if( !m_DownPipeline )
+	{
+		psoDesc.bindingLayouts = { m_DownUpLayout };
+		psoDesc.PS = m_DownPS;
+		m_DownPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_Frames[0] );
+	}
 
-	psoDesc.PS = m_UpPS;
-	// the up passes add a level into the one below: source * ONE + destination * ONE, colour and alpha. The chain's
-	// alpha is never read, so what accumulates there is of no consequence
-	psoDesc.renderState.blendState.targets[0].blendEnable = true;
-	psoDesc.renderState.blendState.targets[0].srcBlend = nvrhi::BlendFactor::One;
-	psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::One;
-	psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::One;
-	psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
-	m_UpPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[0] );
+	if( !m_UpPipeline )
+	{
+		psoDesc.bindingLayouts = { m_DownUpLayout };
+		psoDesc.PS = m_UpPS;
+		// the up passes add a level into the one below: source * ONE + destination * ONE, colour and alpha. The chain's
+		// alpha is never read, so what accumulates there is of no consequence
+		psoDesc.renderState.blendState.targets[0].blendEnable = true;
+		psoDesc.renderState.blendState.targets[0].srcBlend = nvrhi::BlendFactor::One;
+		psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::One;
+		psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::One;
+		psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
+		m_UpPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_Frames[0] );
+	}
 
 	// the pass owns its sets ( not the backend's binding cache, whose sets would keep a dead chain's textures
 	// alive ): the down pass into level i reads level i - 1 ( level 1 reads m_Wide: m_DownWideSet ), the up pass into
@@ -1416,9 +1545,9 @@ bool BloomPass::GateInit()
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { m_GateLayout };
 		pipelineDesc.CS = m_GateCS;
-		m_GatePipeline = m_Device->createComputePipeline( pipelineDesc );
+		m_GatePipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 		pipelineDesc.CS = m_GateStylesCS;
-		m_GateStylesPipeline = m_Device->createComputePipeline( pipelineDesc );
+		m_GateStylesPipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	}
 	if( !m_GatePipeline || !m_GateStylesPipeline || !m_GatedLayout || !m_GatedDepthLayout )
 	{
@@ -1490,10 +1619,10 @@ bool BloomPass::GateCheckSets( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* e
 		psoDesc.renderState.depthStencilState.stencilEnable = false;
 		psoDesc.bindingLayouts = { m_GatedLayout };
 		psoDesc.PS = m_DownGatedPS;
-		m_DownGatedPipeline = m_Device->createGraphicsPipeline( psoDesc, m_FirstFrame );
+		m_DownGatedPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_FirstFrame );
 		psoDesc.bindingLayouts = { m_GatedDepthLayout };
 		psoDesc.PS = m_DownGatedDepthPS;
-		m_DownGatedDepthPipeline = m_Device->createGraphicsPipeline( psoDesc, m_FirstFrame );
+		m_DownGatedDepthPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_FirstFrame );
 		if( !m_DownGatedPipeline )
 		{
 			return false;
@@ -1603,7 +1732,7 @@ bool BloomPass::FogCheckSet( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exp
 		psoDesc.renderState.depthStencilState.depthWriteEnable = false;
 		psoDesc.renderState.depthStencilState.stencilEnable = false;
 		psoDesc.bindingLayouts = { m_FogLayout };
-		m_DownFogPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[1] );
+		m_DownFogPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_Frames[1] );
 		if( !m_DownFogPipeline )
 		{
 			return false;
@@ -1758,7 +1887,7 @@ bool BloomPass::FftInit()
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { m_FftLayouts[0] };
 		pipelineDesc.CS = m_FftCS[0][0];
-		m_FftPipelines[0][0] = m_Device->createComputePipeline( pipelineDesc );
+		m_FftPipelines[0][0] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 		if( !m_FftPipelines[0][0] )
 		{
 			common->Warning( "BloomPass: the device could not make the convolution's pipelines, the bloom keeps the chain" );
@@ -1772,7 +1901,7 @@ bool BloomPass::FftInit()
 			nvrhi::ComputePipelineDesc pipelineDesc;
 			pipelineDesc.bindingLayouts = { m_FftLayouts[pass] };
 			pipelineDesc.CS = m_FftCS[q][pass];
-			m_FftPipelines[q][pass] = m_Device->createComputePipeline( pipelineDesc );
+			m_FftPipelines[q][pass] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 			if( !m_FftPipelines[q][pass] )
 			{
 				common->Warning( "BloomPass: the device could not make the convolution's pipelines, the bloom keeps the chain" );
@@ -1781,7 +1910,7 @@ bool BloomPass::FftInit()
 			if( m_FftCSRadix4[q][pass] )
 			{
 				pipelineDesc.CS = m_FftCSRadix4[q][pass];
-				m_FftPipelinesRadix4[q][pass] = m_Device->createComputePipeline( pipelineDesc );
+				m_FftPipelinesRadix4[q][pass] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 				if( !m_FftPipelinesRadix4[q][pass] )
 				{
 					r4Missing = true;
@@ -1820,7 +1949,7 @@ bool BloomPass::FftInit()
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { m_ShareLayout };
 		pipelineDesc.CS = m_ShareCS;
-		m_SharePipeline = m_Device->createComputePipeline( pipelineDesc );
+		m_SharePipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 	}
 	if( !m_SharePipeline )
 	{
@@ -2030,7 +2159,7 @@ bool BloomPass::FftCheckReentry()
 	psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::One;
 	psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
 	psoDesc.bindingLayouts = { m_FftReentryLayout };
-	m_FftReentryPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[0] );
+	m_FftReentryPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_Frames[0] );
 	return m_FftReentryPipeline != nullptr;
 }
 
@@ -2501,9 +2630,9 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	}
 	// ( a NaN: nothing added, the default tail and ceiling; the knee's own test in the shader, k > 0, sends a
 	// NaN to "off" )
-	const float tail = BloomCvarFloat( r_bloomGlowTail, 0.25f, 1.0f, 0.34f );
+	const float tail = BloomCvarFloat( r_bloomGlowTail, 0.25f, 1.0f, 0.35f );
 	const float knee = r_bloomFireflyKnee.GetFloat();
-	const float ceiling = BloomCvarFloat( r_bloomCeiling, 1.0f, BLOOM_CEILING_MAX, 256.0f );
+	const float ceiling = BloomCvarFloat( r_bloomCeiling, 1.0f, BLOOM_CEILING_MAX, 77.0f );
 	// w0: the level 0 weight that makes the whole tail weigh s: ( 1 - tail ) / ( 1 - tail^N ), and 1 / N where the
 	// tail is 1 ( the geometric sum's limit )
 	const float w0 = ( tail >= 0.9999f ) ? 1.0f / n : ( 1.0f - tail ) / ( 1.0f - powf( tail, n ) );
@@ -2521,13 +2650,13 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	// the ceiling are each divided by g and the mix's weight is multiplied by g, which is exactly the biased input ( each
 	// is homogeneous in the gain ), with no shader change; at bias 0 g is exactly 1 and every constant is today's. The
 	// ceiling sent is held to the chain's finite bound
-	const float biasGain = ::exp2f( BloomCvarFloat( r_bloomExposureBias, -5.0f, 5.0f, 0.0f ) );
+	const float biasGain = ::exp2f( BloomCvarFloat( r_bloomExposureBias, -5.0f, 5.0f, 1.6f ) );
 	const float firstThreshold = threshold / biasGain;
 	const float firstThresholdKnee = thresholdKnee / biasGain;
 	const float firstKnee = knee / biasGain;
 	const float firstCeiling = Min( ceiling / biasGain, BLOOM_CEILING_MAX );
 	// WP-J27, the hot-pixel boost: the view's stops and the hot level ( exposed units, as the threshold )
-	const float hotBoostView = BloomCvarFloat( r_bloomHotBoost, 0.0f, 8.0f, 3.0f );
+	const float hotBoostView = BloomCvarFloat( r_bloomHotBoost, 0.0f, 8.0f, 1.8f );
 	const float hotLevelSet = BloomCvarFloat( r_bloomHotLevel, 1.0f, 256.0f, 2.0f );
 
 	// WP-J21, the gate. r_bloomSource 1: only the light the emitting stages drew into the glow mask passes ( bloom_gate,

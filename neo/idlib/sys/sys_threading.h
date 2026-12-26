@@ -42,7 +42,12 @@ If you have questions concerning this license or the applicable additional terms
 // RB begin
 #if defined(_WIN32)
 typedef CRITICAL_SECTION		mutexHandle_t;
-typedef HANDLE					signalHandle_t;
+// WP-RR8 (T1.6): 128-byte raw storage holds a runtime 64-byte-aligned WaitOnAddress signal state
+// without imposing over-aligned C++17 operator new requirements on Mem_Alloc16 callers.
+struct signalHandle_t
+{
+	unsigned char	storage[128];
+};
 typedef LONG					interlockedInt_t;
 #else
 
@@ -207,6 +212,7 @@ uintptr_t			Sys_CreateThread( xthread_t function, void* parms, xthreadPriority p
 // removed unused Sys_WaitForThread
 void				Sys_DestroyThread( uintptr_t threadHandle );
 void				Sys_SetCurrentThreadName( const char* name );
+void				Sys_DisableCurrentThreadEcoQoS();
 
 void				Sys_SignalCreate( signalHandle_t& handle, bool manualReset );
 void				Sys_SignalDestroy( signalHandle_t& handle );

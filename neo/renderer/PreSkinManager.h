@@ -30,6 +30,7 @@ struct viewDef_t;
 
 extern idCVar r_skinCompute;
 extern idCVar r_skinComputePoolMB;
+extern idCVar r_skinComputeWoundMax;
 
 // Matches builtin/skin_preskin.cs.hlsl preSkinJob_t (32 bytes)
 struct preSkinJob_t

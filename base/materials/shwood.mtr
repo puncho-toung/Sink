@@ -348,6 +348,7 @@ textures/particles/jb_pent1fx
 */
 models/monsters/maledict_burning/maledict_burning2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 2048 2048 -trace 0.01 -colorMap -aa 1  models/monsters/maledict/maledict_local.tga models/monsters/maledict/maledict_hi.lwo

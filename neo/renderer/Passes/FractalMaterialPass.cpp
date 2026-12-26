@@ -256,7 +256,7 @@ bool FractalMaterialPass::EnsurePipeline()
 		nvrhi::ComputePipelineDesc psoDesc;
 		psoDesc.CS = curShader;
 		psoDesc.bindingLayouts = { m_BindingLayout };
-		m_Pso = m_Device->createComputePipeline( psoDesc );
+		m_Pso = R_CreateComputePipelineTimed( m_Device, psoDesc );
 		if( !m_Pso )
 		{
 			return false;

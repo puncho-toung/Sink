@@ -31,6 +31,9 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "dual_layer.inc.hlsl"
 #if MS_LIVE
 #include "material_slots.inc.hlsl"
+#define WORLD_SPLAT_SRV_SET 3
+#define WORLD_SPLAT_OWN_SAMPLERS 1
+#include "world_splat.inc.hlsl"
 #endif
 
 // *INDENT-OFF*
@@ -67,7 +70,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float2 bumpBUV = fragment.texcoord1.zw;
 	float2 diffBUV = fragment.texcoord2.zw;
 
-	if( pc.rpPSXDistortions.z > 0.0 )
+	if( pv.rpPSXDistortions.z > 0.0 )
 	{
 		bumpUV /= fragment.texcoord0.z;
 		specUV /= fragment.texcoord0.z;
@@ -75,7 +78,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		diffBUV /= fragment.texcoord0.z;
 	}
 
-	const bool gbufFix = ( pc.rpPSXDistortions.w < 0.0 );
+	const bool gbufFix = ( pv.rpPSXDistortions.w < 0.0 );
 	float4 bumpMap = t_Normal.Sample( s_Material, bumpUV );
 	float4 specMapSRGB = t_Specular.Sample( s_Material, specUV );
 	float3 localNormalA = DualLayerDecodeNormal( bumpMap );
@@ -156,14 +159,14 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( t1On )
 	{
-		xSpecAdd = SpecularAAKernel( fwdLocalNormal, pc.rpShadingTune.w );
+		xSpecAdd = SpecularAAKernel( fwdLocalNormal, pv.rpShadingTune.w );
 	}
 	if( nvOn )
 	{
 		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 	}
 #elif MS_DEF
-	float xSpecAdd = SpecularAAKernel( fwdLocalNormal, pc.rpShadingTune.w );
+	float xSpecAdd = SpecularAAKernel( fwdLocalNormal, pv.rpShadingTune.w );
 	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 #endif
 
@@ -172,7 +175,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	if( dlIsDecal && MatSlotDiffuseMode( shadingSwitches ) == MAT_SLOT_DIFFUSE_WEAR )
 	{
 		float2 baseUV = fragment.texcoord1.xy;
-		if( pc.rpPSXDistortions.z > 0.0 )
+		if( pv.rpPSXDistortions.z > 0.0 )
 		{
 			baseUV /= fragment.texcoord0.z;
 		}
@@ -182,16 +185,17 @@ void main( PS_IN fragment, out PS_OUT result )
 		MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, diffuseAlphaA, unusedBase, wearRoughShiftA, unusedRetro );
 	}
 #endif
-	const float roughnessA = saturate( specMapSRGB.r + wearRoughShiftA );
+	const float roughnessA = saturate( ApplyGlobalRoughnessScale( specMapSRGB.r, pc.rpJointOffset.w ) + wearRoughShiftA );
 
 	float roughness = roughnessA;
 	if( !( dlIsDecal && dlDecalMode == 1u ) )
 	{
-		const float roughnessB = specMapBSRGB.r;
+		const float roughnessB = ApplyGlobalRoughnessScale( specMapBSRGB.r, pc.rpJointOffset.w );
 		roughness = lerp( roughnessA, roughnessB, wB );
 	}
 
 #if MS_LIVE
+	MatSlotApplyPbrStatusRoughness( asuint( pc.rpJointOffset.z ), roughness );
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
@@ -208,7 +212,9 @@ void main( PS_IN fragment, out PS_OUT result )
 #elif MS_DEF
 	roughness = ApplySpecularAA( roughness, xSpecAdd );
 #endif
-	const float alphaOut = roughness;
+	float alphaOut = roughness;
+#else
+	float alphaOut = 1.0;
 #endif // WRITE_ROUGHNESS
 
 	float3 globalNormal;
@@ -221,17 +227,30 @@ void main( PS_IN fragment, out PS_OUT result )
 		const float gn2 = dot( globalNormal, globalNormal );
 		globalNormal = ( gn2 > 1e-12 ) ? ( globalNormal * rsqrt( gn2 ) ) : float3( 0.0, 0.0, 1.0 );
 
+#if MS_LIVE
+		[branch]
+		if( ( uint( round( pc.rpShading.z ) ) & 32768u ) != 0u )
+		{
+			WorldSplatSample ws;
+			if( WorldSplatEvaluate( fragment.texcoord7.xyz, geomN, globalNormal, float3( 0.0, 0.0, 1.0 ), false, s_SplatClamp, s_SplatWrap, ws ) )
+			{
+				globalNormal = ws.normalWS;
+				alphaOut = lerp( alphaOut, ws.roughness, ws.thickness );
+			}
+		}
+#endif
+
 		result.color.rgb = ( globalNormal.xyz * 0.5 + 0.5 ) * fragment.color.rgb;
 #if WRITE_ROUGHNESS
-		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
+		const float pprBias = ( pv.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
 		result.color.a = alphaOut + pprBias;
 #else
-		result.color.a = 1.0;
+		result.color.a = alphaOut;
 #endif
 	}
 	else
 	{
-		const float3 viewVec = pc.rpGlobalEyePos.xyz - fragment.texcoord7.xyz;
+		const float3 viewVec = pv.rpGlobalEyePos.xyz - fragment.texcoord7.xyz;
 		const float vv2 = dot( viewVec, viewVec );
 		const float3 fixGlobalView = ( vv2 > 1e-12 ) ? ( viewVec * rsqrt( vv2 ) ) : float3( 0.0, 0.0, 1.0 );
 
@@ -245,7 +264,7 @@ void main( PS_IN fragment, out PS_OUT result )
 			const float nPre2 = dot( nPre, nPre );
 			nPre = ( nPre2 > 1e-12 ) ? ( nPre * rsqrt( nPre2 ) ) : float3( 0.0, 0.0, 1.0 );
 			const float grazing = 1.0 - saturate( dot3( nPre, fixGlobalView ) );
-			const bool gridSurf = pc.rpLocalLightOrigin.x > 0.5;
+			const bool gridSurf = pv.rpLocalLightOrigin.x > 0.5;
 #if MS_LIVE
 			const float cMin = 1.0 + ( ( gridSurf ? 0.8 : 1.0 ) - 1.0 ) * pc.rpShading.w;
 			const float cMax = 1.0 + ( ( gridSurf ? 1.2 : 1.4 ) - 1.0 ) * pc.rpShading.w;
@@ -277,13 +296,26 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 #endif
 
-		const float w = ( pc.rpPSXDistortions.w < -1.5 ) ? saturate( dot( fragment.color.rgb, float3( 0.2126, 0.7152, 0.0722 ) ) ) : 1.0;
+#if MS_LIVE
+		[branch]
+		if( ( uint( round( pc.rpShading.z ) ) & 32768u ) != 0u )
+		{
+			WorldSplatSample ws;
+			if( WorldSplatEvaluate( fragment.texcoord7.xyz, geomN, globalNormal, fixGlobalView, false, s_SplatClamp, s_SplatWrap, ws ) )
+			{
+				globalNormal = ws.normalWS;
+				alphaOut = lerp( alphaOut, ws.roughness, ws.thickness );
+			}
+		}
+#endif
+
+		const float w = ( pv.rpPSXDistortions.w < -1.5 ) ? saturate( dot( fragment.color.rgb, float3( 0.2126, 0.7152, 0.0722 ) ) ) : 1.0;
 		result.color.rgb = ( globalNormal * 0.5 + 0.5 ) * w;
 #if WRITE_ROUGHNESS
-		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
+		const float pprBias = ( pv.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
 		result.color.a = ( alphaOut + pprBias ) * w;
 #else
-		result.color.a = w;
+		result.color.a = alphaOut * w;
 #endif
 	}
 }

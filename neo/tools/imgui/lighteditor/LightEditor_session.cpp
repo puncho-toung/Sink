@@ -293,15 +293,11 @@ void LightEditor::Reset()
 	currentTextureMaterial = NULL;
 	currentStyleIndex = 0;
 
-	mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
+	gizmoState.Reset();
 	mCurrentGizmoMode = ImGuizmo::WORLD;
 
 	useSnap = false;
-	//snap = { 1.f, 1.f, 1.f };
-	//bounds[] = { -0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f };
-	//boundsSnap[] = { 0.1f, 0.1f, 0.1f };
-	boundSizing = false;
-	boundSizingSnap = false;
+	intensitySnap = 0.1f;
 
 	shortcutSaveMapEnabled = true;
 	shortcutDuplicateLightEnabled = true;

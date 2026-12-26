@@ -297,7 +297,7 @@ static void EM_ParseBlock( const idDict* args, emitterData_t* e, bool allKeys )
 		e->effect = EME_NONE;
 	}
 
-	e->energyClamp = args->GetBool( "emit_clamp", "1" );
+	e->energyClamp = args->GetBool( "emit_clamp", "0" );
 
 	// TRACK J ( WP-J26 ): every emitter reads it, whatever its shape; the material's refusal is EM_ResolveTextureMaterial's, which
 	// needs the decl manager
@@ -309,13 +309,13 @@ static void EM_ParseBlock( const idDict* args, emitterData_t* e, bool allKeys )
 	// snapshots change the radius after spawn
 	if( allKeys || e->shape != EM_SUN )
 	{
-		e->falloff = EM_ParseName( args, "emit_falloff", emFalloffNames, EM_NUM_FALLOFFS, EMF_INVSQUARE_CLAMPED );
+		e->falloff = EM_ParseName( args, "emit_falloff", emFalloffNames, EM_NUM_FALLOFFS, EMF_INVSQUARE );
 		e->size = Max( args->GetFloat( "emit_size", "96" ), 1.0f );
 		e->start = Max( args->GetFloat( "emit_start", "0" ), 0.0f );
 	}
 	else
 	{
-		e->falloff = EMF_INVSQUARE_CLAMPED;
+		e->falloff = EMF_INVSQUARE;
 		e->size = 96.0f;
 		e->start = 0.0f;
 	}

@@ -244,9 +244,9 @@ static bool R_ParseFxSpriteLine( idLexer& src, const char* matName, fxVolumeSpec
 		else if( !tok.Icmp( "parm" ) )
 		{
 			float v = ( float )spec.scrubParm;
-			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "parm", 0.0f, 7.0f, v ) )
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "parm", 0.0f, ( float )( MAX_ENTITY_SHADER_PARMS - 1 ), v ) )
 			{
-				spec.scrubParm = idMath::ClampInt( 0, 7, idMath::Ftoi( v + 0.5f ) );
+				spec.scrubParm = idMath::ClampInt( 0, MAX_ENTITY_SHADER_PARMS - 1, idMath::Ftoi( v + 0.5f ) );
 			}
 		}
 		else if( !tok.Icmp( "crossfade" ) )
@@ -484,12 +484,12 @@ static bool R_ParseFxLayerLine( idLexer& src, const char* matName, const char* k
 	return true;
 }
 
-static bool R_ParseFxBlendLine( idLexer& src, const char* matName, fxVolumeSpec_t& spec )
+static bool R_ParseFxBlendLine( idLexer& src, const char* matName, fxVolumeSpec_t& spec, bool& outExplicitEdgeFeather )
 {
 	idToken tok;
 	if( !src.ReadTokenOnLine( &tok ) )
 	{
-		common->Warning( "material '%s': 'fxBlend' missing mode (add | subtract | overlay | addsub); ignored", matName );
+		common->Warning( "material '%s': 'fxBlend' missing mode (add | subtract | overlay | addsub | alpha); ignored", matName );
 		return false;
 	}
 	if( tok == "{" || tok == "}" )
@@ -513,6 +513,10 @@ static bool R_ParseFxBlendLine( idLexer& src, const char* matName, fxVolumeSpec_
 	else if( !tok.Icmp( "addsub" ) )
 	{
 		spec.blendMode = FX_BLEND_ADDSUB;
+	}
+	else if( !tok.Icmp( "alpha" ) )
+	{
+		spec.blendMode = FX_BLEND_ALPHA;
 	}
 	else
 	{
@@ -542,7 +546,10 @@ static bool R_ParseFxBlendLine( idLexer& src, const char* matName, fxVolumeSpec_
 		}
 		else if( !tok.Icmp( "edgeFeather" ) )
 		{
-			ReadOptionalClampedFloatOnLine( src, matName, "fxBlend", "edgeFeather", 0.0f, 0.5f, spec.edgeFeather );
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxBlend", "edgeFeather", 0.0f, 0.5f, spec.edgeFeather ) )
+			{
+				outExplicitEdgeFeather = true;
+			}
 		}
 		else if( !tok.Icmp( "billboard" ) )
 		{
@@ -563,6 +570,135 @@ static bool R_ParseFxBlendLine( idLexer& src, const char* matName, fxVolumeSpec_
 	}
 	return true;
 }
+
+// ---- WP-SFX1: spriteSheet <cols> <rows> [frameCount] [fps] [crossFade] [loop|once|pingpong|scrub <parm>] ----
+static bool R_ParseSpriteSheetLine( idLexer& src, const char* matName, spriteSheetSpec_t*& outSpec )
+{
+	float colsF = 1.0f;
+	float rowsF = 1.0f;
+	if( !ReadOptionalClampedFloatOnLine( src, matName, "spriteSheet", "cols", 1.0f, 64.0f, colsF )
+			|| !ReadOptionalClampedFloatOnLine( src, matName, "spriteSheet", "rows", 1.0f, 64.0f, rowsF ) )
+	{
+		common->Warning( "material '%s': 'spriteSheet' expects <cols> <rows> [frameCount] [fps] [crossFade] [loop|once|pingpong|scrub <parm>]; ignored", matName );
+		DrainMaterialLine( src );
+		return false;
+	}
+
+	if( outSpec == NULL )
+	{
+		outSpec = ( spriteSheetSpec_t* )Mem_Alloc( sizeof( spriteSheetSpec_t ), TAG_MATERIAL );
+	}
+	spriteSheetSpec_t& spec = *outSpec;
+	spec.cols = ( uint16 )idMath::ClampInt( 1, 64, idMath::Ftoi( colsF + 0.5f ) );
+	spec.rows = ( uint16 )idMath::ClampInt( 1, 64, idMath::Ftoi( rowsF + 0.5f ) );
+	const int maxFrames = ( int )spec.cols * ( int )spec.rows;
+	spec.frameCount = ( uint16 )maxFrames;
+	spec.playMode = SPRITE_PLAY_LOOP;
+	spec.crossFade = 0;
+	spec.fps = 0.0f;
+	spec.phase = 0.0f;
+	spec.scrubParm = 0;
+
+	int positionalIdx = 0;
+	idToken tok;
+	while( src.ReadTokenOnLine( &tok ) )
+	{
+		if( tok == "{" || tok == "}" )
+		{
+			src.UnreadToken( &tok );
+			break;
+		}
+		if( !tok.Icmp( "crossFade" ) )
+		{
+			idToken nextTok;
+			if( src.ReadTokenOnLine( &nextTok ) )
+			{
+				if( nextTok.type == TT_NUMBER )
+				{
+					spec.crossFade = ( nextTok.GetFloatValue() >= 0.5f ) ? 1 : 0;
+				}
+				else
+				{
+					src.UnreadToken( &nextTok );
+					spec.crossFade = 1;
+				}
+			}
+			else
+			{
+				spec.crossFade = 1;
+			}
+		}
+		else if( !tok.Icmp( "loop" ) )
+		{
+			spec.playMode = SPRITE_PLAY_LOOP;
+		}
+		else if( !tok.Icmp( "once" ) || !tok.Icmp( "clamp" ) )
+		{
+			spec.playMode = SPRITE_PLAY_ONCE;
+		}
+		else if( !tok.Icmp( "pingpong" ) )
+		{
+			spec.playMode = SPRITE_PLAY_PINGPONG;
+		}
+		else if( !tok.Icmp( "scrub" ) )
+		{
+			spec.playMode = SPRITE_PLAY_SCRUB;
+			float parmF = 0.0f;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "spriteSheet", "scrub parm", 0.0f, ( float )( MAX_ENTITY_SHADER_PARMS - 1 ), parmF ) )
+			{
+				spec.scrubParm = ( uint8 )idMath::ClampInt( 0, MAX_ENTITY_SHADER_PARMS - 1, idMath::Ftoi( parmF + 0.5f ) );
+			}
+		}
+		else if( !tok.Icmp( "phase" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "spriteSheet", "phase", -4096.0f, 4096.0f, spec.phase );
+		}
+		else if( !tok.Icmp( "fps" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "spriteSheet", "fps", -240.0f, 240.0f, spec.fps );
+			positionalIdx = Max( positionalIdx, 2 );
+		}
+		else if( !tok.Icmp( "frames" ) || !tok.Icmp( "frameCount" ) )
+		{
+			float fcF = ( float )maxFrames;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "spriteSheet", "frameCount", 1.0f, ( float )maxFrames, fcF ) )
+			{
+				spec.frameCount = ( uint16 )idMath::ClampInt( 1, maxFrames, idMath::Ftoi( fcF + 0.5f ) );
+			}
+			positionalIdx = Max( positionalIdx, 1 );
+		}
+		else if( tok.type == TT_NUMBER || ( tok.type == TT_PUNCTUATION && ( tok == "-" || tok == "+" ) ) )
+		{
+			src.UnreadToken( &tok );
+			if( positionalIdx == 0 )
+			{
+				float fcF = ( float )maxFrames;
+				if( ReadOptionalClampedFloatOnLine( src, matName, "spriteSheet", "frameCount", 1.0f, ( float )maxFrames, fcF ) )
+				{
+					spec.frameCount = ( uint16 )idMath::ClampInt( 1, maxFrames, idMath::Ftoi( fcF + 0.5f ) );
+				}
+				positionalIdx = 1;
+			}
+			else if( positionalIdx == 1 )
+			{
+				ReadOptionalClampedFloatOnLine( src, matName, "spriteSheet", "fps", -240.0f, 240.0f, spec.fps );
+				positionalIdx = 2;
+			}
+			else
+			{
+				src.ReadTokenOnLine( &tok );
+				common->Warning( "material '%s': unexpected spriteSheet number '%s'; ignored", matName, tok.c_str() );
+			}
+		}
+		else
+		{
+			common->Warning( "material '%s': unknown spriteSheet option '%s'; ignored", matName, tok.c_str() );
+		}
+	}
+	spec.frameCount = ( uint16 )idMath::ClampInt( 1, maxFrames, ( int )spec.frameCount );
+	return true;
+}
+// ---- END WP-SFX1 ----
 
 // ---- GX6: GPU procedural fractal material declaration parser ----
 static bool R_ReadStrictLiteralFloatOnLine( idLexer& src, float& outVal )
@@ -872,6 +1008,7 @@ void idMaterial::ParseMaterial( idLexer& src )
 	pd->registersAreConstant = true;			// until shown otherwise
 	textureRepeat_t	trpDefault = TR_REPEAT;		// allow a global setting for repeat
 	bool			warnedForeignKeyword = false;	// qer_* / q3map_* skips warn once per material
+	bool			hasExplicitFxEdgeFeather = false; // WP-SFX4: fxSprite defaults edgeFeather to 0 unless explicitly set in fxBlend
 
 	while( 1 )
 	{
@@ -1540,7 +1677,15 @@ void idMaterial::ParseMaterial( idLexer& src )
 			continue;
 		}
 		// ---- END WP-BC7-SLOTS ----
-		// ---- WP-SPRITE-FX ( Stage 4 ): 2-slot FX sandwich & animated 2D sprite sheet ----
+		// ---- WP-SPRITE-FX ( Stage 4 ) + WP-SFX1 / WP-SFX4: 2-slot FX sandwich & animated 2D sprite sheet ----
+		else if( !token.Icmp( "spriteSheet" ) )
+		{
+			if( R_ParseSpriteSheetLine( src, GetName(), spriteSheetSpec ) )
+			{
+				pd->registersAreConstant = false;
+			}
+			continue;
+		}
 		else if( !token.Icmp( "fxSprite" ) )
 		{
 			R_ParseFxSpriteLine( src, GetName(), *R_EnsureFxVolumeSpec( fxVolumeSpec ) );
@@ -1558,7 +1703,7 @@ void idMaterial::ParseMaterial( idLexer& src )
 		}
 		else if( !token.Icmp( "fxBlend" ) )
 		{
-			R_ParseFxBlendLine( src, GetName(), *R_EnsureFxVolumeSpec( fxVolumeSpec ) );
+			R_ParseFxBlendLine( src, GetName(), *R_EnsureFxVolumeSpec( fxVolumeSpec ), hasExplicitFxEdgeFeather );
 			continue;
 		}
 		// ---- END WP-SPRITE-FX ----
@@ -1738,6 +1883,12 @@ void idMaterial::ParseMaterial( idLexer& src )
 		{
 			pd->hasEmissive = true;
 			pd->emissiveExprReg = ParseExpression( src );
+			continue;
+		}
+		// WP-EMISSIVE-LIGHTS: opt-out of Tier-1 shadow-casting emissive proxy lights (0 MF_* bits)
+		else if( !token.Icmp( "noEmissiveLight" ) )
+		{
+			noEmissiveLight = true;
 			continue;
 		}
 		// "emissiveMask <none|gloss|rough|spec> [strength]": which channel of the material's own specular map to modulate
@@ -1948,6 +2099,86 @@ void idMaterial::ParseMaterial( idLexer& src )
 		}
 		// ---- END WP-E1 ----
 		// ---- WP-DL0 ( Wave 3D ): One-pass Forward+ Dual-Layer Form (c) keywords ----
+		// (WP-RR10 keywords placed immediately before WP-DL0 for clarity)
+		else if( !token.Icmp( "flowMap" ) )
+		{
+			const idStr imgName = R_ParsePastImageProgram( src );
+			// Linear uncompressed RGBA8 so neutral (0.5, 0.5) never drifts under block compression
+			flowMapImage = globalImages->ImageFromFile( imgName, TF_DEFAULT, TR_REPEAT, TD_LOOKUP_TABLE_RGBA );
+			SetMaterialFlag( MF_FLOWMAP );
+			continue;
+		}
+		else if( !token.Icmp( "flowNoise" ) )
+		{
+			const idStr imgName = R_ParsePastImageProgram( src );
+			flowNoiseImage = globalImages->ImageFromFile( imgName, TF_DEFAULT, TR_REPEAT, TD_SPECULAR_PBR_RMAO );
+			continue;
+		}
+		else if( !token.Icmp( "sludgeMap" ) )
+		{
+			const idStr imgName = R_ParsePastImageProgram( src );
+			// TD_DIFFUSE_SLOT keeps sRGB albedo RGB + linear alpha depth/density channel
+			sludgeMapImage = globalImages->ImageFromFile( imgName, TF_DEFAULT, TR_REPEAT, TD_DIFFUSE_SLOT );
+			SetMaterialFlag( MF_SLUDGE );
+			continue;
+		}
+		else if( !token.Icmp( "flowParams" ) )
+		{
+			float speed = 0.15f;
+			float interval = 1.0f;
+			float uvScale = 1.0f;
+			float bumpScale = 1.0f;
+			if( ReadOptionalClampedFloatOnLine( src, GetName(), "flowParams", "speed", -16.0f, 16.0f, speed ) )
+			{
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "flowParams", "interval", 0.05f, 64.0f, interval ) )
+				{
+					if( ReadOptionalClampedFloatOnLine( src, GetName(), "flowParams", "uvScale", 0.01f, 64.0f, uvScale ) )
+					{
+						ReadOptionalClampedFloatOnLine( src, GetName(), "flowParams", "bumpScale", 0.0f, 8.0f, bumpScale );
+					}
+				}
+			}
+			flowParams.Set( speed, Max( interval, 0.05f ), uvScale, bumpScale );
+			DrainMaterialLineWarnTrailing( src, GetName(), "flowParams" );
+			continue;
+		}
+		else if( !token.Icmp( "sludgeParams" ) )
+		{
+			float scale = 1.0f;
+			float parallax = 0.05f;
+			float flowMult = 0.5f;
+			float roughness = 0.45f;
+			if( ReadOptionalClampedFloatOnLine( src, GetName(), "sludgeParams", "scale", 0.01f, 64.0f, scale ) )
+			{
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "sludgeParams", "parallax", 0.0f, 0.5f, parallax ) )
+				{
+					if( ReadOptionalClampedFloatOnLine( src, GetName(), "sludgeParams", "flowMult", -8.0f, 8.0f, flowMult ) )
+					{
+						ReadOptionalClampedFloatOnLine( src, GetName(), "sludgeParams", "roughness", 0.04f, 1.0f, roughness );
+					}
+				}
+			}
+			sludgeParams.Set( scale, parallax, flowMult, roughness );
+			DrainMaterialLineWarnTrailing( src, GetName(), "sludgeParams" );
+			continue;
+		}
+		else if( !token.Icmp( "retroEyeGlow" ) )
+		{
+			float strength = 2.5f;
+			ReadOptionalClampedFloatOnLine( src, GetName(), "retroEyeGlow", "strength", 0.0f, 16.0f, strength );
+			retroEyeGlow = strength;
+			if( strength > 0.0f )
+			{
+				SetMaterialFlag( MF_RETRO_EYE_GLOW );
+			}
+			else
+			{
+				ClearMaterialFlag( MF_RETRO_EYE_GLOW );
+			}
+			DrainMaterialLineWarnTrailing( src, GetName(), "retroEyeGlow" );
+			continue;
+		}
+		// ---- END WP-RR10 ----
 		else if( !token.Icmp( "bumpmap2" ) || !token.Icmp( "normalmap2" ) )
 		{
 			const idStr imgName = R_ParsePastImageProgram( src );
@@ -2183,6 +2414,78 @@ void idMaterial::ParseMaterial( idLexer& src )
 			src.SkipRestOfLine();
 			continue;
 		}
+		// ---- WP-RR9: GPU procedural wind sway keywords ----
+		else if( !token.Icmp( "windSway" ) )
+		{
+			auto readWindFloat = [&]( float defaultVal ) -> float
+			{
+				idToken t;
+				if( !src.ReadTokenOnLine( &t ) )
+				{
+					return defaultVal;
+				}
+				float sign = 1.0f;
+				if( t.type == TT_PUNCTUATION && ( t == "-" || t == "+" ) )
+				{
+					sign = ( t == "-" ) ? -1.0f : 1.0f;
+					if( !src.ReadTokenOnLine( &t ) )
+					{
+						return defaultVal;
+					}
+				}
+				if( t.type != TT_NUMBER )
+				{
+					src.UnreadToken( &t );
+					return defaultVal;
+				}
+				const float v = sign * t.GetFloatValue();
+				return ( v == v ) ? v : defaultVal;
+			};
+			const float trunkAmp = Max( 0.0f, readWindFloat( 4.0f ) );
+			const float branchAmp = Max( 0.0f, readWindFloat( 1.5f ) );
+			const float flutterAmp = Max( 0.0f, readWindFloat( 0.4f ) );
+			const float heightScale = Max( 1.0f, readWindFloat( 128.0f ) );
+			windSwayMode = 1;
+			windSwayParms.Set( trunkAmp, branchAmp, flutterAmp, heightScale );
+			SetMaterialFlag( MF_WIND_SWAY );
+			src.SkipRestOfLine();
+			continue;
+		}
+		else if( !token.Icmp( "windTarp" ) )
+		{
+			auto readWindFloat = [&]( float defaultVal ) -> float
+			{
+				idToken t;
+				if( !src.ReadTokenOnLine( &t ) )
+				{
+					return defaultVal;
+				}
+				float sign = 1.0f;
+				if( t.type == TT_PUNCTUATION && ( t == "-" || t == "+" ) )
+				{
+					sign = ( t == "-" ) ? -1.0f : 1.0f;
+					if( !src.ReadTokenOnLine( &t ) )
+					{
+						return defaultVal;
+					}
+				}
+				if( t.type != TT_NUMBER )
+				{
+					src.UnreadToken( &t );
+					return defaultVal;
+				}
+				const float v = sign * t.GetFloatValue();
+				return ( v == v ) ? v : defaultVal;
+			};
+			const float amp = Max( 0.0f, readWindFloat( 3.0f ) );
+			const float freq = Max( 0.01f, readWindFloat( 2.5f ) );
+			windSwayMode = 2;
+			windSwayParms.Set( amp, freq, 0.0f, 0.0f );
+			SetMaterialFlag( MF_WIND_SWAY );
+			src.SkipRestOfLine();
+			continue;
+		}
+		// ---- END WP-RR9 ----
 		else
 		{
 			common->Warning( "unknown general material parameter '%s' in '%s'", token.c_str(), GetName() );
@@ -2236,5 +2539,12 @@ void idMaterial::ParseMaterial( idLexer& src )
 				break;
 			}
 		}
+	}
+
+	// WP-SFX4 (R2 P2-7): default edgeFeather = 0.0f ONLY for pure-sprite fxSprite volumes (no bottom/top sandwich layers)
+	if( fxVolumeSpec != NULL && !hasExplicitFxEdgeFeather && fxVolumeSpec->spriteImage != NULL
+			&& fxVolumeSpec->bottom.type == FX_LAYER_NONE && fxVolumeSpec->top.type == FX_LAYER_NONE )
+	{
+		fxVolumeSpec->edgeFeather = 0.0f;
 	}
 }

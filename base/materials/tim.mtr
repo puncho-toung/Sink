@@ -127,6 +127,7 @@ lights/square_builduplight2
 
 textures/base_light/bulb_breakable
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	qer_editorimage textures/base_light/bulb.tga
@@ -211,6 +212,7 @@ lights/swinglight_breakable_off_1
 
 textures/base_light/extended_light
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_light/striplight2_ed.tga
 	{if ( parm7 == 0 )
@@ -329,6 +331,7 @@ textures/sfx/lab_glass_reflective
 
 textures/base_light/colored_strip
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/reactorlight1.tga
 	

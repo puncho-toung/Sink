@@ -221,7 +221,11 @@ void idRenderBackend::SetupGlassPbrViewParms( const viewDef_t* viewDef, const id
 	const idVec3 camFwd = axis[0];
 	const float projX = viewDef->projectionMatrix[0 * 4 + 0];
 	const float projY = viewDef->projectionMatrix[1 * 4 + 1];
-	const float projZOffset = viewDef->projectionMatrix[2 * 4 + 2];
+	const float obliqueX = ( fabsf( projX ) > 1e-6f ) ? ( viewDef->projectionMatrix[0 * 4 + 2] / projX ) : 0.0f;
+	const float obliqueY = ( fabsf( projY ) > 1e-6f ) ? ( viewDef->projectionMatrix[1 * 4 + 2] / projY ) : 0.0f;
+	const float projZOffset = viewDef->projectionMatrix[2 * 4 + 2]
+							  - obliqueX * viewDef->projectionMatrix[2 * 4 + 0]
+							  - obliqueY * viewDef->projectionMatrix[2 * 4 + 1];
 	const float projZScale = viewDef->projectionMatrix[3 * 4 + 2];
 
 	const idVec4 layerBBumpS( camRight.x, camRight.y, camRight.z, projX );
@@ -246,16 +250,27 @@ void idRenderBackend::SetupGlassPbrViewParms( const viewDef_t* viewDef, const id
 	const idVec4 avboitParm = ( avboitDistortionValid && avboitPass != NULL && avboitPass->HasAlphaThisView() ) ? avboitDistortionParms : vec4_zero;
 	SetFragmentParm( RENDERPARM_LAYERB_SPECULARMODIFIER, avboitParm.ToFloatPtr() );
 
-	// Probe parallax uniforms (WOBBLESKY_X/Y/Z match forward.ps.hlsl: mins, maxs, center)
-	outProbesActive = !isCaptureView && !viewDef->probeBoundsRel.IsCleared() && viewDef->radianceImages[0] != NULL;
-	const idVec4 probeMins( viewDef->probeBoundsRel[0][0], viewDef->probeBoundsRel[0][1], viewDef->probeBoundsRel[0][2], outProbesActive ? 1.0f : 0.0f );
-	const idVec4 probeMaxs( viewDef->probeBoundsRel[1][0], viewDef->probeBoundsRel[1][1], viewDef->probeBoundsRel[1][2], 0.0f );
-	const idVec3 center = viewDef->probeBoundsRel.GetCenter();
-	const idVec4 probeCenter( center.x, center.y, center.z, 0.0f );
+	// Probe parallax uniforms (WOBBLESKY_X/Y/Z match forward.ps.hlsl: mins, maxs, center; X.w = depth march valid, Z.w = contactFloor)
+	// WP-RR1 (R-16): decouple valid radiance/SH probes from depth-cube march eligibility, zeroing cleared idBounds (+/-1e30) when !canMarchDepth
+	const bool hasValidRadianceProbe = !isCaptureView && (
+		( viewDef->radianceImages[0] != NULL && viewDef->radianceImages[0] != globalImages->defaultUACRadianceCube ) ||
+		( viewDef->radianceImages[1] != NULL && viewDef->radianceImages[1] != globalImages->defaultUACRadianceCube ) ||
+		( viewDef->radianceImages[2] != NULL && viewDef->radianceImages[2] != globalImages->defaultUACRadianceCube ) );
+	const bool canMarchDepth = hasValidRadianceProbe && !viewDef->probeBoundsRel.IsCleared();
+	outProbesActive = hasValidRadianceProbe;
+	const float probeContactFloor = idMath::ClampFloat( 0.0f, 1.0f, r_probeContactFloor.GetFloat() );
+	const idVec4 probeMins = canMarchDepth
+							 ? idVec4( viewDef->probeBoundsRel[0][0], viewDef->probeBoundsRel[0][1], viewDef->probeBoundsRel[0][2], 1.0f )
+							 : idVec4( 0.0f, 0.0f, 0.0f, 0.0f );
+	const idVec4 probeMaxs = canMarchDepth
+							 ? idVec4( viewDef->probeBoundsRel[1][0], viewDef->probeBoundsRel[1][1], viewDef->probeBoundsRel[1][2], 0.0f )
+							 : idVec4( 0.0f, 0.0f, 0.0f, 0.0f );
+	const idVec3 center = canMarchDepth ? viewDef->probeBoundsRel.GetCenter() : vec3_origin;
+	const idVec4 probeCenter( center.x, center.y, center.z, probeContactFloor );
 	SetVertexParm( RENDERPARM_WOBBLESKY_X, probeMins.ToFloatPtr() );
 	SetVertexParm( RENDERPARM_WOBBLESKY_Y, probeMaxs.ToFloatPtr() );
 	SetVertexParm( RENDERPARM_WOBBLESKY_Z, probeCenter.ToFloatPtr() );
-	if( outProbesActive )
+	if( canMarchDepth )
 	{
 		SetVertexParm( RENDERPARM_TEXGEN_0_S, viewDef->probePositionsRel[0].ToFloatPtr() );
 		SetVertexParm( RENDERPARM_TEXGEN_0_T, viewDef->probePositionsRel[1].ToFloatPtr() );
@@ -347,7 +362,7 @@ void idRenderBackend::SetupGlassPbrViewParms( const viewDef_t* viewDef, const id
 			}
 		}
 		const float sunRows = ( llv->tables.numRecords > 0 ) ? ( float )llv->rowsOfRecord[0] : 0.0f;
-		const float shadowBias[4] = { R_SoftShadowBiasScale( r_shadowMapSunDepthBiasScale.GetFloat(), sunHalvings ), r_shadowMapRegularDepthBiasScale.GetFloat(), sunRows, sunFade };
+		const float shadowBias[4] = { R_SoftShadowBiasScale( r_shadowMapSunDepthBiasScale.GetFloat(), sunHalvings ), R_LocalShadowBiasScale(), sunRows, sunFade };
 		renderProgManager.SetUniformValue( RENDERPARM_SHADOWBIAS, shadowBias );
 
 		const float shadowFilter[4] =
@@ -387,8 +402,8 @@ void idRenderBackend::SetupGlassPbrViewParms( const viewDef_t* viewDef, const id
 		renderProgManager.SetUniformValue( RENDERPARM_RECORDCOUNTS, zbinZero );
 	}
 
-	// A-P4: pass frame index (0..63) in rpShadingTune.z for TAA-animated IGN jitter.
-	const idVec4 shadingTune( 0.0f, 0.0f, ( float )( tr.frameCount & 63 ), r_specularAA.GetBool() ? ( 0.15915494f * idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() ) ) : 0.0f );
+	// A-P4: pass frame index (0..63) in rpShadingTune.z for TAA-animated IGN jitter; WP-RR0 (T1.1): obliqueTerms in .xy.
+	const idVec4 shadingTune( obliqueX, obliqueY, ( float )( tr.frameCount & 63 ), r_specularAA.GetBool() ? ( 0.15915494f * idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() ) ) : 0.0f );
 	renderProgManager.SetUniformValue( RENDERPARM_SHADING_TUNE, shadingTune.ToFloatPtr() );
 
 	// Bind Set 2 textures with non-null, type-safe fallbacks (guarantee default cubes are loaded so TextureCube slots never get 2D images)
@@ -625,7 +640,8 @@ void idRenderBackend::DrawGlassPbrSurface( const drawSurf_t* surf, const int ste
 							 | ( gp.useVertexColor ? ( 1u << 13u ) : 0u )
 							 | ( hiZValidThisView ? ( 1u << 14u ) : 0u )
 							 | ( ssrAlreadyFogged ? ( 1u << 15u ) : 0u )
-							 | ( taaActiveForView ? ( 1u << 16u ) : 0u );
+							 | ( taaActiveForView ? ( 1u << 16u ) : 0u )
+							 | ( ( !viewDef->isSubview && !viewDef->isObliqueProjection ) ? ( 1u << 17u ) : 0u );
 	const int dbgMode = idMath::ClampInt( 0, 5, r_glassDebug.GetInteger() );
 	const float frostScale = Max( 0.0f, r_refractFrost.GetFloat() );
 	const float ssrFogScale = r_ssrFogAttenuate.GetBool() ? 1.0f : 0.0f;
@@ -785,7 +801,11 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 	const idVec3 camFwd = axis[0];
 	const float projX = viewDef->projectionMatrix[0 * 4 + 0];
 	const float projY = viewDef->projectionMatrix[1 * 4 + 1];
-	const float projZOffset = viewDef->projectionMatrix[2 * 4 + 2];
+	const float obliqueX = ( fabsf( projX ) > 1e-6f ) ? ( viewDef->projectionMatrix[0 * 4 + 2] / projX ) : 0.0f;
+	const float obliqueY = ( fabsf( projY ) > 1e-6f ) ? ( viewDef->projectionMatrix[1 * 4 + 2] / projY ) : 0.0f;
+	const float projZOffset = viewDef->projectionMatrix[2 * 4 + 2]
+							  - obliqueX * viewDef->projectionMatrix[2 * 4 + 0]
+							  - obliqueY * viewDef->projectionMatrix[2 * 4 + 1];
 	const float projZScale = viewDef->projectionMatrix[3 * 4 + 2];
 
 	const idVec4 layerBBumpS( camRight.x, camRight.y, camRight.z, projX );
@@ -801,6 +821,7 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 	const idVec4 ambientScene( timeSec, sceneMinU, sceneMaxU, sceneMaxV );
 	const idVec4 texGenFrost( frostMinUV.x, frostMinUV.y, frostMip0InvSize.x, frostMip0InvSize.y );
 	const idVec4 texGenSceneV( sceneMinV, frostUvScale.x, frostUvScale.y, 0.0f );
+	const idVec4 texGenOblique( obliqueX, obliqueY, 0.0f, 0.0f );
 
 	const float dispScale = Max( 0.0f, r_refractDispersion.GetFloat() );
 	const float frostScale = Max( 0.0f, r_refractFrost.GetFloat() );
@@ -951,15 +972,6 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 			}
 		}
 
-		const bool hasFrost = ( refractFrostTex != NULL );
-		const uint flagsMask = ( shader->IsRefractLiquid() ? 1u : 0u )
-							   | ( hasFrost ? 2u : 0u )
-							   | ( hasDstAlphaStage ? 4u : 0u )
-							   | ( hasPremultGlassSsr ? 8u : 0u )
-							   | ( debugMode << 4u );
-		const idVec4 slotParms( ( float )flagsMask, projZOffset, frostMaxUV.x, frostMaxUV.y );
-		SetFragmentParm( RENDERPARM_SLOT_PARMS, slotParms.ToFloatPtr() );
-
 		// Bump texture UV matrix and vertex color modifiers
 		idVec4 bumpS( 1.0f, 0.0f, 0.0f, 0.0f );
 		idVec4 bumpT( 0.0f, 1.0f, 0.0f, 0.0f );
@@ -991,10 +1003,75 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 		{
 			bumpImg = globalImages->flatNormalMap;
 		}
+
+		// WP-RR10: Dual-Phase FLOWMAP & Sludge textures on units 5..7 (t5..t7 in BINDING_LAYOUT_REFRACT*)
+		bool useFlowMap = r_flowMap.GetBool() && shader->HasFlowMap();
+		bool useSludgeMap = useFlowMap && shader->HasSludgeMap();
+		idImage* flowImg = useFlowMap ? shader->GetFlowMapImage() : NULL;
+		idImage* flowNoiseImg = useFlowMap ? shader->GetFlowNoiseImage() : NULL;
+		idImage* sludgeImg = useSludgeMap ? shader->GetSludgeMapImage() : NULL;
+		if( flowImg != NULL && !flowImg->IsLoaded() && !flowImg->IsDefaulted() )
+		{
+			flowImg->ActuallyLoadImage( true, commandList );
+			ResetGraphicsStateCache();
+		}
+		if( flowImg == NULL || flowImg->IsDefaulted() || flowImg->GetTextureHandle() == NULL )
+		{
+			useFlowMap = false;
+			useSludgeMap = false;
+			flowImg = globalImages->flatNormalMap;
+		}
+		if( flowNoiseImg != NULL && !flowNoiseImg->IsLoaded() && !flowNoiseImg->IsDefaulted() )
+		{
+			flowNoiseImg->ActuallyLoadImage( true, commandList );
+			ResetGraphicsStateCache();
+		}
+		if( flowNoiseImg == NULL || flowNoiseImg->IsDefaulted() || flowNoiseImg->GetTextureHandle() == NULL )
+		{
+			flowNoiseImg = globalImages->blueNoiseImage256;
+		}
+		if( sludgeImg != NULL && !sludgeImg->IsLoaded() && !sludgeImg->IsDefaulted() )
+		{
+			sludgeImg->ActuallyLoadImage( true, commandList );
+			ResetGraphicsStateCache();
+		}
+		if( !useSludgeMap || sludgeImg == NULL || sludgeImg->IsDefaulted() || sludgeImg->GetTextureHandle() == NULL )
+		{
+			useSludgeMap = false;
+			sludgeImg = globalImages->blackImage;
+		}
+
+		const bool sludgeLinearBC7 = useSludgeMap && R_IsHardwareSrgbFormat( sludgeImg->GetOpts().format );
+		const bool sludgeYCoCg = useSludgeMap && !sludgeLinearBC7 && ( sludgeImg->GetOpts().colorFormat == CFM_YCOCG_DXT5 );
+
+		const bool hasFrost = ( refractFrostTex != NULL );
+		const uint flagsMask = ( shader->IsRefractLiquid() ? 1u : 0u )
+							   | ( hasFrost ? 2u : 0u )
+							   | ( hasDstAlphaStage ? 4u : 0u )
+							   | ( hasPremultGlassSsr ? 8u : 0u )
+							   | ( debugMode << 4u )
+							   | ( useFlowMap ? 128u : 0u )
+							   | ( useSludgeMap ? 256u : 0u )
+							   | ( sludgeLinearBC7 ? 512u : 0u )
+							   | ( sludgeYCoCg ? 1024u : 0u );
+		const idVec4 slotParms( ( float )flagsMask, projZOffset, frostMaxUV.x, frostMaxUV.y );
+		SetFragmentParm( RENDERPARM_SLOT_PARMS, slotParms.ToFloatPtr() );
+		if( useFlowMap )
+		{
+			SetFragmentParm( RENDERPARM_DIFFUSE_SLOT_PARMS, shader->GetFlowParams().ToFloatPtr() );
+			SetFragmentParm( RENDERPARM_SPEC_G_PARMS, shader->GetSludgeParams().ToFloatPtr() );
+		}
+
 		GL_SelectTexture( 1 );
 		bumpImg->Bind();
 		GL_SelectTexture( 4 );
 		( ( useMirror && mirrorImg != NULL ) ? mirrorImg : globalImages->blackImage )->Bind();
+		GL_SelectTexture( 5 );
+		flowImg->Bind();
+		GL_SelectTexture( 6 );
+		flowNoiseImg->Bind();
+		GL_SelectTexture( 7 );
+		sludgeImg->Bind();
 
 		const uint64 cullMode = R_GetSurfaceCullBits( surf, shader );
 		uint64 refractState = ( surf->extraGLState & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_DEPTHFUNC_BITS | GLS_CULL_MASK ) )
@@ -1014,6 +1091,7 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 		SetFragmentParm( RENDERPARM_AMBIENT_COLOR, ambientScene.ToFloatPtr() );
 		SetFragmentParm( RENDERPARM_TEXGEN_0_S, texGenFrost.ToFloatPtr() );
 		SetFragmentParm( RENDERPARM_TEXGEN_0_T, texGenSceneV.ToFloatPtr() );
+		SetFragmentParm( RENDERPARM_TEXGEN_0_Q, texGenOblique.ToFloatPtr() );
 		renderProgManager.BindShader_Refract( surf->jointCache != 0, useMirror, froxelFogTranslucent );
 		if( surf->jointCache && renderProgManager.ShaderHasOptionalSkinning() )
 		{
@@ -1233,8 +1311,12 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 		return;
 	}
 	// every main 3D view counts a frame for the chain's link ( ColorValidFor ); one that cannot make the chain, a camera
-	// cut and a map load break the link ( Neon's review, 2 )
-	ssrFrameIndex++;
+	// cut and a map load break the link ( Neon's review, 2 ). WP-RR2: advance at most once per stereo frame pair.
+	if( _viewDef->renderView.viewEyeBuffer != 1 || ssrLastMainTrFrame != tr.frameCount )
+	{
+		ssrFrameIndex++;
+		ssrLastMainTrFrame = tr.frameCount;
+	}
 	const bool eligible = _viewDef->targetRender == NULL && !( _viewDef->renderView.rdflags & ( RDF_IRRADIANCE | RDF_NOAMBIENT ) )
 						  && R_UseHiZ() && r_renderMode.GetInteger() == RENDERMODE_DOOM;
 	if( !eligible || viewHistoryCut || _viewDef->invalidateHistory )
@@ -1306,8 +1388,13 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 	const bool ssrRaysView = SsrUsesAllRays( _viewDef );
 	const bool bloodChain = r_ssr.GetBool() && bloodView && ssrPass->ColorSupported();
 	const bool glassChain = r_ssr.GetBool() && glassView && ssrPass->ColorSupported();
+	const bool pprFallbackActive = pprOpaqueView && pprRaysView && ( pprFallbackWantPrevFrames > 0 );
+	if( pprFallbackWantPrevFrames > 0 )
+	{
+		pprFallbackWantPrevFrames--;
+	}
 	const bool needSsrDepthPyramid = ( ssrView && ( !ssrRaysView || ssrPass->DumpArmed() ) ) || ( pprOpaqueView && !pprRaysView );
-	pprWantPrevColor = pprOpaqueView && !pprRaysView;
+	pprWantPrevColor = pprOpaqueView && ( !pprRaysView || pprFallbackActive );
 	ssrWantColorChain = ( ssrView && !ssrRaysView ) || pprWantPrevColor || bloodChain || glassChain || ( ssrChainView && ssrPass->DumpArmed() );
 	if( _viewDef->invalidateHistory )
 	{
@@ -1573,7 +1660,9 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 	// Under r_pprRays > 0 with !ssrTraced, Resolve(forceRt=true) overwrites every view pixel cleanly; only clear if RT fails below
 	if( !ssrTraced && !pprRaysView )
 	{
-		const bool shouldClear = pprOpaqueView ? !ssrPass->ResolvedIsZero() : !( idleSkip && ssrPass->ResolvedIsZero() );
+		const bool shouldClear = pprOpaqueView
+								 ? ( ssrView ? !ssrPass->ResolvedIsZero() : ssrPass->ResolvedHasSsrPixels() )
+								 : !( idleSkip && ssrPass->ResolvedIsZero() );
 		if( shouldClear )
 		{
 			ssrPass->ClearResolved( commandList );
@@ -1605,17 +1694,37 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 	}
 	if( pprRaysView && !rtRan )
 	{
-		// the fill did not run ( its scene or its buffers were not ready ): clear resolved first if deferred, ensure _ssrDepth is built, then run planar without RT holes
-		if( !ssrTraced && !ssrPass->ResolvedIsZero() )
+		// WP-RR2: the fill did not run — latch prev-color capture for upcoming frames, skip wasted black dispatch if prev color isn't ready yet
+		pprFallbackWantPrevFrames = 2;
+		const bool prevReady = pprPass != NULL
+							   && pprPass->PrevColorValidFor( ssrFrameIndex, hiZDesc.width, hiZDesc.height )
+							   && ssrPass->ColorValidFor( ssrFrameIndex, hiZDesc.width, hiZDesc.height )
+							   && ssrPass->GetColor() != NULL;
+		if( !prevReady )
 		{
-			ssrPass->ClearResolved( commandList );
+			if( !ssrTraced && !ssrPass->ResolvedIsZero() )
+			{
+				ssrPass->ClearResolved( commandList );
+			}
+			pprOpaqueRan = false;
 		}
-		bool depthReady = ssrView && !ssrRaysView;
-		if( !depthReady )
+		else
 		{
-			depthReady = ssrPass->BuildDepth( commandList, hiZ, _viewDef->viewport, true, true, false, ssrFrameIndex, ssrWantColorChain );
+			if( !ssrTraced )
+			{
+				const bool needClear = ssrView ? !ssrPass->ResolvedIsZero() : ssrPass->ResolvedHasSsrPixels();
+				if( needClear )
+				{
+					ssrPass->ClearResolved( commandList );
+				}
+			}
+			bool depthReady = ssrView && !ssrRaysView;
+			if( !depthReady )
+			{
+				depthReady = ssrPass->BuildDepth( commandList, hiZ, _viewDef->viewport, true, true, false, ssrFrameIndex, ssrWantColorChain );
+			}
+			pprOpaqueRan = depthReady ? PprTraceOpaque( _viewDef, false ) : false;
 		}
-		pprOpaqueRan = depthReady ? PprTraceOpaque( _viewDef, false ) : false;
 	}
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock( MRB_SSR_TRACE );

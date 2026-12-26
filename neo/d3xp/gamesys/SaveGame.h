@@ -244,6 +244,7 @@ public:
 
 private:
 	idFile* 		file;
+	idFile* 		rawFile;		// WP-RR11: unwrapped savefile before streamTrace->Attach, for 0-touch EOF peek of optional trailing chunks
 	idFile* 		stringFile;
 	idList<idClass*, TAG_SAVEGAMES>		objects;
 	int						version;

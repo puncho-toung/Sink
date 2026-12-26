@@ -400,8 +400,10 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 
 	// Samplers matching raybake.inc.hlsl
 	{
+		const bool pixelated = R_UsePixelatedLook();
+		const float maxAniso = pixelated ? 1.0f : ( float )idMath::ClampInt( 1, 16, r_maxAnisotropicFiltering.GetInteger() );
 		nvrhi::SamplerDesc sd;
-		sd.setAllFilters( true ).setAllAddressModes( nvrhi::SamplerAddressMode::Repeat ).setMaxAnisotropy( 4.0f );
+		sd.setAllFilters( !pixelated ).setAllAddressModes( nvrhi::SamplerAddressMode::Repeat ).setMaxAnisotropy( maxAniso );
 		m_MaterialSampler = m_Device->createSampler( sd );
 		sd = nvrhi::SamplerDesc();
 		sd.setAllFilters( true ).setAllAddressModes( nvrhi::SamplerAddressMode::ClampToBorder ).setBorderColor( nvrhi::Color( 0.0f, 0.0f, 0.0f, 1.0f ) );
@@ -494,7 +496,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_ClassifyLayout };
 		pd.CS = m_ClassifyShader;
-		m_ClassifyPipeline = m_Device->createComputePipeline( pd );
+		m_ClassifyPipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 	{
 		nvrhi::BindingLayoutDesc desc;
@@ -514,7 +516,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_FinalizeLayout };
 		pd.CS = m_FinalizeShader;
-		m_FinalizePipeline = m_Device->createComputePipeline( pd );
+		m_FinalizePipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 	{
 		nvrhi::BindingLayoutDesc desc;
@@ -584,7 +586,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_MissLayout, m_TableLayout };
 		pd.CS = m_MissShader;
-		m_MissPipeline = m_Device->createComputePipeline( pd );
+		m_MissPipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 	{
 		nvrhi::BindingLayoutDesc desc;
@@ -607,7 +609,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_SkinLayout };
 		pd.CS = m_SkinShader;
-		m_SkinPipeline = m_Device->createComputePipeline( pd );
+		m_SkinPipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 
 	// Shared buffers
@@ -723,25 +725,25 @@ bool SsrRtPass::EnsurePipelines()
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_ClassifyLayout };
 		pd.CS = m_ClassifyShader;
-		m_ClassifyPipeline = m_Device->createComputePipeline( pd );
+		m_ClassifyPipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 	{
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_FinalizeLayout };
 		pd.CS = m_FinalizeShader;
-		m_FinalizePipeline = m_Device->createComputePipeline( pd );
+		m_FinalizePipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 	{
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_MissLayout, m_TableLayout };
 		pd.CS = m_MissShader;
-		m_MissPipeline = m_Device->createComputePipeline( pd );
+		m_MissPipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 	{
 		nvrhi::ComputePipelineDesc pd;
 		pd.bindingLayouts = { m_SkinLayout };
 		pd.CS = m_SkinShader;
-		m_SkinPipeline = m_Device->createComputePipeline( pd );
+		m_SkinPipeline = R_CreateComputePipelineTimed( m_Device, pd );
 	}
 
 	return m_ClassifyPipeline && m_FinalizePipeline && m_MissPipeline && m_SkinPipeline;
@@ -1116,7 +1118,9 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 				continue;
 			}
 			animEnt = FindAnimEntity( src.entityUniqueId );
-			if( animEnt == NULL || animEnt->activeSubSlot < 0 )
+			if( animEnt == NULL || animEnt->activeSubSlot < 0 ||
+				animEnt->modelId != src.modelId || animEnt->geomGen != src.geomGen ||
+				animEnt->customShader != src.customShader || animEnt->customSkin != src.customSkin )
 			{
 				continue;
 			}
@@ -1637,19 +1641,26 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		rtConst.decalBoundsMin.Zero();
 		rtConst.decalBoundsMax.Zero();
 	}
+	// WP-RR1 (R-16): plumb r_probeContactFloor unconditionally in unused decalBoundsMin.w
+	rtConst.decalBoundsMin.w = idMath::ClampFloat( 0.0f, 1.0f, r_probeContactFloor.GetFloat() );
 	VolumetricFogPass::FillRtFogFallback( viewDef, rtConst.fogFallback0, rtConst.fogFallback1 );
 
 	const float lightScale = R_LightScaleForView( viewDef );
-	const bool probesActive = !viewDef->probeBoundsRel.IsCleared() && viewDef->radianceImages[0] != NULL;
-	const float probeFarDist = probesActive ? ( viewDef->probeBoundsRel[1] - viewDef->probeBoundsRel.GetCenter() ).Length() : 0.0f;
+	// WP-RR1 (R-16): decouple valid radiance/SH probes from depth-cube march eligibility
+	const bool canMarchDepth = !viewDef->probeBoundsRel.IsCleared();
+	const bool hasProbes =
+		( viewDef->radianceImages[0] != NULL && viewDef->radianceImages[0] != globalImages->defaultUACRadianceCube ) ||
+		( viewDef->radianceImages[1] != NULL && viewDef->radianceImages[1] != globalImages->defaultUACRadianceCube ) ||
+		( viewDef->radianceImages[2] != NULL && viewDef->radianceImages[2] != globalImages->defaultUACRadianceCube );
+	const float probeFarDist = ( hasProbes && canMarchDepth ) ? ( viewDef->probeBoundsRel[1] - viewDef->probeBoundsRel.GetCenter() ).Length() : 0.0f;
 	float blend0 = 0.0f;
 	float blend1 = 0.0f;
 	float blend2 = 0.0f;
-	if( probesActive )
+	if( hasProbes )
 	{
-		blend0 = ( viewDef->radianceImages[0] != NULL ) ? Max( 0.0f, viewDef->radianceImageBlends.x ) : 0.0f;
-		blend1 = ( viewDef->radianceImages[1] != NULL ) ? Max( 0.0f, viewDef->radianceImageBlends.y ) : 0.0f;
-		blend2 = ( viewDef->radianceImages[2] != NULL ) ? Max( 0.0f, viewDef->radianceImageBlends.z ) : 0.0f;
+		blend0 = ( viewDef->radianceImages[0] != NULL && viewDef->radianceImages[0] != globalImages->defaultUACRadianceCube ) ? Max( 0.0f, viewDef->radianceImageBlends.x ) : 0.0f;
+		blend1 = ( viewDef->radianceImages[1] != NULL && viewDef->radianceImages[1] != globalImages->defaultUACRadianceCube ) ? Max( 0.0f, viewDef->radianceImageBlends.y ) : 0.0f;
+		blend2 = ( viewDef->radianceImages[2] != NULL && viewDef->radianceImages[2] != globalImages->defaultUACRadianceCube ) ? Max( 0.0f, viewDef->radianceImageBlends.z ) : 0.0f;
 		const float blendSum = blend0 + blend1 + blend2;
 		if( blendSum > 1e-4f )
 		{
@@ -1658,14 +1669,22 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			blend1 *= invSum;
 			blend2 *= invSum;
 		}
-		else
+		else if( viewDef->radianceImages[0] != NULL && viewDef->radianceImages[0] != globalImages->defaultUACRadianceCube )
 		{
 			blend0 = 1.0f;
-			blend1 = 0.0f;
-			blend2 = 0.0f;
+		}
+		else if( viewDef->radianceImages[1] != NULL && viewDef->radianceImages[1] != globalImages->defaultUACRadianceCube )
+		{
+			blend1 = 1.0f;
+		}
+		else
+		{
+			blend2 = 1.0f;
 		}
 	}
-	rtConst.probeParms0.Set( lightScale, blend0, blend1, blend2 );
+	const bool ssrWeightFix = r_ssrWeightFix.GetBool();
+	const float rtIblScale = ssrWeightFix ? Max( 0.0f, r_iblSpecularScale.GetFloat() ) : lightScale;
+	rtConst.probeParms0.Set( rtIblScale, blend0, blend1, blend2 );
 	rtConst.probeParms1.Set(
 		probeFarDist,
 		r_useLightGrid.GetBool() ? 1.0f : 0.0f,
@@ -1673,11 +1692,17 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		( r_ambientMultiBounce.GetInteger() > 0 ) ? 1.0f : 0.0f );
 	for( int i = 0; i < 3; i++ )
 	{
-		rtConst.probePos[i] = probesActive ? viewDef->probePositionsRel[i] : vec4_zero;
+		rtConst.probePos[i] = ( hasProbes && canMarchDepth ) ? viewDef->probePositionsRel[i] : vec4_zero;
+	}
+	bool hasProbeSh = hasProbes;
+	if( !hasProbeSh )
+	{
+		const idVec4& sh0 = viewDef->shIrradiance[0];
+		hasProbeSh = ( sh0.x * sh0.x + sh0.y * sh0.y + sh0.z * sh0.z ) > 0.0f;
 	}
 	for( int i = 0; i < 9; i++ )
 	{
-		rtConst.probeSh[i] = probesActive ? viewDef->shIrradiance[i] : vec4_zero;
+		rtConst.probeSh[i] = hasProbeSh ? viewDef->shIrradiance[i] : vec4_zero;
 	}
 	const float decalNormStrength = r_decalNormals.GetBool() ? Max( 0.0f, r_decalNormalsStrength.GetFloat() ) : 0.0f;
 	// TRACK K ( 2026-12-13 ): last frame's picture ( the reflections' colour chain ) gives a reflecting hit the reflection the
@@ -1685,13 +1710,16 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	// in a view whose screen-space trace ran ( the caller's chainWhole ); elsewhere the shader keeps the probe
 	nvrhi::ITexture* const chainColor = ssrPass->GetColor();
 	const bool useChain = chainWhole && chainColor != NULL && ScreenBounceEnabled();
-	const float shadeFlags = ( r_ssrRtEyeShade.GetBool() ? 1.0f : 0.0f ) + ( useChain ? 2.0f : 0.0f ) + ( shadowAtlasEnabled ? 4.0f : 0.0f );
+	const float shadeFlags = ( r_ssrRtEyeShade.GetBool() ? 1.0f : 0.0f )
+							 + ( useChain ? 2.0f : 0.0f )
+							 + ( shadowAtlasEnabled ? 4.0f : 0.0f )
+							 + ( ssrWeightFix ? 8.0f : 0.0f );
 	rtConst.shadeParms.Set( idMath::ClampFloat( 0.0f, 1.0f, r_aoMicroShadows.GetFloat() ), depthCubeValid ? 1.0f : 0.0f, decalNormStrength, shadeFlags );
 	const float invShadowAtlas = 1.0f / ( float )Max( 1u, shadowAtlasTex->getDesc().width );
 	const float invShadowCache = 1.0f / ( float )Max( 1u, shadowCacheAtlasTex->getDesc().width );
 	rtConst.shadowBias.Set(
 		R_SoftShadowBiasScale( r_shadowMapSunDepthBiasScale.GetFloat(), sunHalvings ),
-		r_shadowMapRegularDepthBiasScale.GetFloat(),
+		R_LocalShadowBiasScale(),
 		( shadowAtlasEnabled && numCascades > 0 ) ? ( float )numCascades : 0.0f,
 		sunFade );
 	rtConst.shadowFilter.Set(
@@ -1699,6 +1727,11 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		invShadowAtlas,
 		invShadowCache,
 		r_shadowMapJitterScale.GetFloat() );
+	rtConst.pbrScaleParms.Set(
+		Max( 0.0f, r_specularScale.GetFloat() ),
+		idMath::ClampFloat( 0.1f, 2.0f, r_roughnessScale.GetFloat() ),
+		0.0f,
+		0.0f );
 
 	commandList->writeBuffer( m_RtConstants, &rtConst, sizeof( rtConst ) );
 
@@ -1799,6 +1832,44 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	if( preSkinVertSrv == nullptr )
 	{
 		return false;
+	}
+	// 2B-P2-1: refresh m_MaterialSampler if pixelated/anisotropic settings changed since Init()
+	// (or after invalidation), retiring cached miss binding sets that hold the previous sampler.
+	{
+		const bool wantPixelated = R_UsePixelatedLook();
+		const float wantMaxAniso = wantPixelated ? 1.0f : ( float )idMath::ClampInt( 1, 16, r_maxAnisotropicFiltering.GetInteger() );
+		const bool wantLinear = !wantPixelated;
+		bool needSamplerRefresh = !m_MaterialSampler;
+		if( !needSamplerRefresh )
+		{
+			const nvrhi::SamplerDesc& curDesc = m_MaterialSampler->getDesc();
+			if( curDesc.minFilter != wantLinear || curDesc.magFilter != wantLinear || curDesc.mipFilter != wantLinear
+					|| curDesc.maxAnisotropy != wantMaxAniso )
+			{
+				needSamplerRefresh = true;
+			}
+		}
+		if( needSamplerRefresh )
+		{
+			nvrhi::SamplerDesc sd;
+			sd.setAllFilters( wantLinear ).setAllAddressModes( nvrhi::SamplerAddressMode::Repeat ).setMaxAnisotropy( wantMaxAniso );
+			nvrhi::SamplerHandle newSampler = m_Device->createSampler( sd );
+			if( newSampler )
+			{
+				m_MaterialSampler = newSampler;
+				for( int rs = 0; rs < SSR_RT_RING_SLOTS; rs++ )
+				{
+					for( int fs = 0; fs < SSR_RT_FOG_SLOTS; fs++ )
+					{
+						RetireBindingSet( slot, m_MissBindingSet[rs][fs] );
+						m_MissBindingSet[rs][fs] = nullptr;
+						m_MissSetPreSkinGen[rs][fs] = 0;
+						m_MissSetStamp[rs][fs] = 0;
+						memset( m_MissSetKeys[rs][fs], 0, sizeof( m_MissSetKeys[rs][fs] ) );
+					}
+				}
+			}
+		}
 	}
 	nvrhi::IBuffer* const animVertSrv = m_AnimVertBuf ? m_AnimVertBuf.Get() : m_VertBuf.Get();
 	void* keys[47] =

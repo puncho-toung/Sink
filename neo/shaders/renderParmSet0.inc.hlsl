@@ -44,8 +44,10 @@ struct renderParmSet0_t
 
 	float4 rpPSXDistortions;
 
-#if defined( USE_GPU_SKINNING ) && USE_GPU_SKINNING
-	float4 rpJointOffset;
+	float4 rpJointOffset;		// .x = asuint(jointVec4BaseOffset | baseInstance), .y = asuint(woundSlot), .z = asuint(pbrStatusRGBA8)
+#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+	float4 rpWindDirPhaseOS;
+	float4 rpWindAmpsAndTime;
 #endif
 };
 

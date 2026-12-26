@@ -1,5 +1,6 @@
 models/wipes/orb03
 {
+	emissive 1.5
 	noselfshadow
 	noshadows
 		{

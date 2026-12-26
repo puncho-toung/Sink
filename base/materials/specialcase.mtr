@@ -67,6 +67,7 @@ specialcase/delta1/square_blast
 
 specialcase/delta1/xiantex1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_wall/xiantex1.tga
 	bumpmap		textures/_baked_bump/xiantex1_local_cc43115b.png
@@ -94,6 +95,7 @@ specialcase/delta1/xiantex1
 
 specialcase/delta1/newlabtex2
 {
+	emissive 1.5
 	qer_editorimage 	textures/lab/newlabtex2.tga
 	bumpmap 		models/seneca/labtex/newlabtex2_local.tga
 	diffusemap		models/seneca/labtex/newlabtex2_d.tga
@@ -113,6 +115,7 @@ specialcase/delta1/newlabtex2
 
 specialcase/delta1/striplight_ed_noflare
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/striplight_ed_noflare.tga
 	{
@@ -147,6 +150,7 @@ specialcase/delta1/striplight_ed_noflare
 
 specialcase/delta1/labwall1d
 {
+	emissive 1.5
 	qer_editorimage 	textures/lab/labwall1d.tga
 	bumpmap 		models/seneca/labtex/labwall1d_local.tga
 	diffusemap		models/seneca/labtex/labwall1d_d.tga
@@ -166,6 +170,7 @@ specialcase/delta1/labwall1d
 
 specialcase/delta1/striplight2_ed
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/striplight2_ed.tga
 	bumpmap		textures/base_light/striplight2_local.tga
@@ -186,6 +191,7 @@ specialcase/delta1/striplight2_ed
 
 specialcase/delta1/striplight2_ed_noshadow
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	qer_editorimage	textures/base_light/striplight2_ed_noshadow.tga
@@ -207,6 +213,7 @@ specialcase/delta1/striplight2_ed_noshadow
 
 specialcase/delta1/newlabtex1a
 {
+	emissive 1.5
 	qer_editorimage 	textures/lab/newlabtex1a.tga
 	bumpmap 		models/seneca/labtex/newlabtex1_local.tga
 	diffusemap		models/seneca/labtex/newlabtex1a_d.tga
@@ -226,6 +233,7 @@ specialcase/delta1/newlabtex1a
 
 specialcase/delta1/labwall1e
 {
+	emissive 1.5
 	qer_editorimage 	textures/lab/labwall1e.tga
 	bumpmap 		models/seneca/labtex/labwall1e_local.tga
 	diffusemap		models/seneca/labtex/labwall1e_d.tga
@@ -244,6 +252,7 @@ specialcase/delta1/labwall1e
 
 specialcase/delta1/bluetex4a_ed
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/bluetex4a_ed.tga
 	bumpmap		textures/base_light/bluetex4a_local.tga
@@ -264,6 +273,7 @@ specialcase/delta1/bluetex4a_ed
 
 specialcase/delta1/reactorlight1
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/reactorlight1.tga
 	bumpmap		textures/base_light/reactorlight1_local.tga
@@ -284,6 +294,7 @@ specialcase/delta1/reactorlight1
 
 specialcase/delta1/trimlight
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_light/trimlight.tga
 

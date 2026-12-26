@@ -224,6 +224,7 @@ textures/object/windowpane1
 
 textures/object/touchpadx
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/object/touchpadx.tga
 	bumpmap		textures/object/touchpadx_local.tga
@@ -360,6 +361,7 @@ textures/object/elec_box3as
 
 textures/object/elec_box3a
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/object/elec_box3a.tga
 	bumpmap		textures/_baked_bump/elec_box3a_bmp_local_32b0367d.png
@@ -382,6 +384,7 @@ textures/object/elec_box3s
 
 textures/object/elec_box3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage	textures/object/elec_box3.tga
 	bumpmap		textures/_baked_bump/elec_box3_bmp_local_e463bcf1.png
@@ -430,6 +433,7 @@ textures/object/elec_box1s
 
 textures/object/elec_box1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage	textures/object/elec_box1.tga
 	bumpmap		textures/_baked_bump/elec_box1_bmp_local_3bf66861.png
@@ -479,6 +483,7 @@ textures/object/bluetex3f_ed
 
 textures/object/bluetex2_ed
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/object/bluetex2_ed.tga
 	bumpmap		textures/object/bluetex2_local.tga
@@ -495,6 +500,7 @@ textures/object/bluetex2_ed
 
 textures/object/bluetex3d_ed
 {
+	emissive 1.5
 	qer_editorimage	textures/object/bluetex3d_ed.tga
 	bumpmap		textures/object/bluetex3d_local.tga
 	diffusemap		textures/object/bluetex3ddif.tga
@@ -510,6 +516,7 @@ textures/object/bluetex3d_ed
 
 textures/object/shinymonitor2
 {
+	emissive 1.5
 	qer_editorimage		textures/object/shinymonitor2.tga
 	bumpmap			models/seneca/textures/shinymonitor2_local.tga
 	diffusemap			models/seneca/textures/shinymonitor2_d.tga
@@ -523,6 +530,7 @@ textures/object/shinymonitor2
 
 textures/object/shinymonitor1
 {
+	emissive 1.5
 	qer_editorimage		textures/object/shinymonitor1.tga
 	bumpmap				models/seneca/textures/shinymonitor1_local.tga
 	diffusemap			models/seneca/textures/shinymonitor1_d.tga
@@ -694,6 +702,7 @@ textures/object/camera_yellow
 
 textures/object/camera_state 
 {
+	emissive 1.5
 	qer_editorimage	textures/object/camera_green.tga
 	{
 		if ( parm7 == 0 )
@@ -847,6 +856,7 @@ guisurfs/hazard2
 
 textures/object/a_conpanel1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/a_conpanel1.tga
 	bumpmap			textures/object/a_conpanel1_local.tga
@@ -869,6 +879,7 @@ textures/object/a_conpanel1
 
 textures/object/a_conpanel2_01
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/object/a_conpanel2_01.tga
 	bumpmap		textures/object/a_conpanel2_local.tga
@@ -884,6 +895,7 @@ textures/object/a_conpanel2_01
 
 textures/object/a_conpanel3_01
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/object/a_conpanel3_01.tga
 	bumpmap		textures/object/a_conpanel3_local.tga
@@ -906,6 +918,7 @@ textures/object/a_conpanel3_01
 
 textures/object/a_conpanel4
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/a_conpanel4.tga
 	bumpmap			textures/object/a_conpanel4_local.tga
@@ -951,6 +964,7 @@ textures/object/a_conpanel5b_d
 
 textures/object/a_conpanel6
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/a_conpanel6.tga
 	bumpmap			textures/object/a_conpanel6_local.tga
@@ -992,6 +1006,7 @@ textures/object/a_conpanel8
 
 textures/object/a_conmonitorxl1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/a_conmonitorxl1.tga
 	bumpmap			textures/object/a_conmonitorxl1_local.tga
@@ -1015,6 +1030,7 @@ textures/object/a_conmonitorback
 
 textures/object/a_conpanel1blk
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/a_conpanel1blk.tga
 	bumpmap			textures/object/a_conpanel1_local.tga
@@ -1037,6 +1053,7 @@ textures/object/a_conpanel1blk
 
 textures/object/a_conpanel2blk_01
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/object/a_conpanel2blk_01.tga
 	bumpmap		textures/object/a_conpanel2_local.tga
@@ -1052,6 +1069,7 @@ textures/object/a_conpanel2blk_01
 
 textures/object/a_conpanel3blk_01
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/object/a_conpanel3blk_01.tga
 	bumpmap		textures/object/a_conpanel3_local.tga
@@ -1074,6 +1092,7 @@ textures/object/a_conpanel3blk_01
 
 textures/object/a_conpanel4blk
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/a_conpanel4blk.tga
 	bumpmap			textures/object/a_conpanel4_local.tga
@@ -1110,6 +1129,7 @@ textures/object/a_conpanel5blk
 
 textures/object/a_conpanel6blk
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/a_conpanel6blk.tga
 	bumpmap			textures/object/a_conpanel6_local.tga
@@ -1151,6 +1171,7 @@ textures/object/a_conpanel8blk
 
 textures/object/a_conmonitorxl1blk
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/object/a_conmonitorxl1blk.tga
 	bumpmap			textures/object/a_conmonitorxl1_local.tga

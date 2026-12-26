@@ -76,9 +76,10 @@ public:
 	idArray< idImage*, MAX_IMAGE_PARMS >	imageParms;
 	idScreenRect							scissor;		// set by GL_Scissor
 
-	void	operator=( NvrhiContext& other );
-	bool	operator==( NvrhiContext& other ) const;
-	bool	operator!=( NvrhiContext& other ) const;
+	void		operator=( NvrhiContext& other );
+	bool		operator==( NvrhiContext& other ) const;
+	bool		operator!=( NvrhiContext& other ) const;
+	uint32_t	DiffImageMask( const NvrhiContext& other ) const;
 };
 
 /*
@@ -99,35 +100,38 @@ void NvrhiContext::operator=( NvrhiContext& other )
 
 /*
 ==================
+NvrhiContext::DiffImageMask
+==================
+*/
+uint32_t NvrhiContext::DiffImageMask( const NvrhiContext& other ) const
+{
+	if( this == &other )
+	{
+		return 0u;
+	}
+
+	uint32_t mask = 0u;
+	for( int i = 0; i < imageParms.Num(); i++ )
+	{
+		if( imageParms[i] != other.imageParms[i] )
+		{
+			mask |= ( 1u << i );
+		}
+	}
+
+	return mask;
+}
+
+/*
+==================
 NvrhiContext::operator==
 ==================
 */
 bool NvrhiContext::operator==( NvrhiContext& other ) const
 {
-	if( this == &other )
-	{
-		return true;
-	}
-
-	if( currentImageParm != other.currentImageParm )
-	{
-		return false;
-	}
-
-	for( int i = 0; i < imageParms.Num(); i++ )
-	{
-		if( imageParms[i] != other.imageParms[i] )
-		{
-			return false;
-		}
-	}
-
-	if( scissor != other.scissor )
-	{
-		return false;
-	}
-
-	return true;
+	// WP-RR7 (R-13): compare bound image pointers only; currentImageParm is cursor state
+	// and scissor is already tracked dynamically via stateScissor.
+	return DiffImageMask( other ) == 0u;
 }
 
 /*
@@ -189,7 +193,7 @@ void idRenderBackend::Init()
 	}
 
 	// SRS - create deviceManager here to prevent allocation loop via R_SetNewMode( true )
-	nvrhi::GraphicsAPI api = nvrhi::GraphicsAPI::D3D12;
+	nvrhi::GraphicsAPI api = nvrhi::GraphicsAPI::VULKAN;
 	if( !idStr::Icmp( r_graphicsAPI.GetString(), "vulkan" ) )
 	{
 		api = nvrhi::GraphicsAPI::VULKAN;
@@ -211,7 +215,10 @@ void idRenderBackend::Init()
 	R_SetNewMode( true );
 
 	// input and sound systems need to be tied to the new window
-	Sys_InitInput();
+	if( deviceManager == nullptr || !deviceManager->IsHeadless() )
+	{
+		Sys_InitInput();
+	}
 
 	// clear NVRHI context
 	context.currentImageParm = 0;
@@ -235,6 +242,9 @@ void idRenderBackend::Init()
 	lightFroxelRows = nullptr;
 	lightFroxelAtlas = nullptr;
 	currentInteractionLightFroxelRow = 0;
+	worldSplatAtlasTex = nullptr;
+	worldSplatTileTableBuf = nullptr;
+	worldSplatActiveView = false;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
 	supersamplePass = nullptr;	// TRACK J ( WP-J32 ): GL_StartFrame makes it while the images are above the window's size
 	ssrRtPass = nullptr;
@@ -242,6 +252,10 @@ void idRenderBackend::Init()
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();
 	ObjMvClearCaches();
+	currentDepthInstanceBuffer = nullptr;
+	depthInstanceFrameSlot = 0;
+	depthInstanceFrameOffset = 0u;
+	lastWindSwayActive = false;
 	msaaLastSamples = 1;
 	msaaLastSeeded = false;
 	msaaLastDepthResolved = false;
@@ -249,6 +263,7 @@ void idRenderBackend::Init()
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
 	swapchainNeedsBlit = false;
 	hiZCleared = false;
 	hiZForceAllMips = false;
@@ -324,8 +339,16 @@ void idRenderBackend::Init()
 	sssDummyBuffer.Reset();
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-RR10 ----
+	entityWoundsBuffer.Reset();
+	entityWoundsDummyBuffer.Reset();
+	entityWoundsBufferCap = 0;
+	// ---- END WP-RR10 ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
+	ssrLastMainTrFrame = -1;
 	pprTranslucentView = false;
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
@@ -358,9 +381,32 @@ void idRenderBackend::Init()
 		commandList = deviceManager->GetDevice()->createCommandList( params );
 	}
 
-	// allocate the vertex array range or vertex objects
+	// allocate the vertex array range or vertex objects and eagerly populate dummy SSBOs outside any render pass
 	commandList->open();
 	vertexCache.Init( glConfig.uniformBufferOffsetAlignment, commandList );
+	{
+		nvrhi::BufferDesc sssDesc;
+		sssDesc.byteSize = sizeof( sssProfile_t );
+		sssDesc.structStride = sizeof( sssProfile_t );
+		sssDesc.debugName = "SssDummyProfile";
+		sssDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+		sssDesc.keepInitialState = true;
+		sssDummyBuffer = deviceManager->GetDevice()->createBuffer( sssDesc );
+		sssProfile_t zeroProf;
+		memset( &zeroProf, 0, sizeof( zeroProf ) );
+		commandList->writeBuffer( sssDummyBuffer, &zeroProf, sizeof( zeroProf ) );
+	}
+	{
+		nvrhi::BufferDesc woundDesc;
+		woundDesc.byteSize = sizeof( gpuWoundRecord_t );
+		woundDesc.structStride = sizeof( gpuWoundRecord_t );
+		woundDesc.debugName = "EntityWoundsDummy";
+		woundDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+		woundDesc.keepInitialState = true;
+		entityWoundsDummyBuffer = deviceManager->GetDevice()->createBuffer( woundDesc );
+		const gpuWoundRecord_t inactive = R_MakeInactiveWoundRecord();
+		commandList->writeBuffer( entityWoundsDummyBuffer, &inactive, sizeof( inactive ) );
+	}
 	commandList->close();
 	deviceManager->GetDevice()->executeCommandList( commandList );
 
@@ -396,6 +442,9 @@ void idRenderBackend::Init()
 	currentIndexFormat = nvrhi::Format::R16_UINT;
 	currentJointOffset = 0;
 	prevBindingLayoutType = -1;
+	prevBindingLayoutCount = 0;
+	memset( &lastPipelineKey, 0, sizeof( lastPipelineKey ) );
+	lastPipelineKeyValid = false;
 
 	deviceManager->GetDevice()->waitForIdle();
 	deviceManager->GetDevice()->runGarbageCollection();
@@ -415,6 +464,21 @@ void idRenderBackend::Shutdown()
 
 	// Clear all cached pipeline data
 	backEnd.ClearCaches();
+	idImage::ClearSubImageUploadCache();
+	ReleaseDepthInstanceBuffers();
+	depthInstanceStaging.Clear();
+	depthInstBatches.Clear();
+	depthInstMarked.Clear();
+	depthInstHashHeads.Clear();
+	depthInstNext.Clear();
+	depthInstBucketCount.Clear();
+	depthInstBucketRep.Clear();
+	depthInstCandidates.Clear();
+	for( int r = 0; r < 6; r++ )
+	{
+		shadowRectBuckets[r].Clear();
+	}
+	shadowAddBucket.Clear();
 	if( ssrRtPass )
 	{
 		delete ssrRtPass;
@@ -460,6 +524,13 @@ void idRenderBackend::Shutdown()
 	lightFroxelRows = nullptr;
 	lightFroxelAtlas = nullptr;
 	currentInteractionLightFroxelRow = 0;
+	// ---- WP-RR11 ----
+	worldSplatDummyAtlas.Reset();
+	worldSplatDummyTable.Reset();
+	worldSplatAtlasTex = nullptr;
+	worldSplatTileTableBuf = nullptr;
+	worldSplatActiveView = false;
+	// ---- END WP-RR11 ----
 
 	// ---- TRACK T ( WP-T1 ) ----
 	softParticleParms.Reset();
@@ -522,8 +593,16 @@ void idRenderBackend::Shutdown()
 	sssDummyBuffer.Reset();
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-RR10 ----
+	entityWoundsBuffer.Reset();
+	entityWoundsDummyBuffer.Reset();
+	entityWoundsBufferCap = 0;
+	// ---- END WP-RR10 ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
+	ssrLastMainTrFrame = -1;
 	pprTranslucentView = false;
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
@@ -687,10 +766,80 @@ bool idRenderBackend::ResolveJointBufferHandle( vertCacheHandle_t jointHandle, n
 
 /*
 =============
-idRenderBackend::DrawElementsWithCounters
+idRenderBackend::EnsureDepthInstanceBuffer / ReleaseDepthInstanceBuffers / UploadDepthInstances
+
+WP-RR9: per-frame NUM_FRAME_DATA-buffered GPU StructuredBuffer<depthInstance_t> ring (t11).
+=============
+*/
+bool idRenderBackend::EnsureDepthInstanceBuffer()
+{
+	if( deviceManager == nullptr || deviceManager->GetDevice() == nullptr )
+	{
+		return false;
+	}
+	const int slot = depthInstanceFrameSlot % NUM_FRAME_DATA;
+	if( !depthInstanceBuffers[slot] )
+	{
+		nvrhi::BufferDesc desc;
+		desc.byteSize = ( uint64_t )MAX_DEPTH_INSTANCES * sizeof( depthInstance_t );
+		desc.structStride = sizeof( depthInstance_t );
+		desc.cpuAccess = nvrhi::CpuAccessMode::None;
+		desc.initialState = nvrhi::ResourceStates::ShaderResource;
+		desc.keepInitialState = true;
+		desc.debugName = va( "DepthShadowInstances_%d", slot );
+		depthInstanceBuffers[slot] = deviceManager->GetDevice()->createBuffer( desc );
+	}
+	currentDepthInstanceBuffer = depthInstanceBuffers[slot].Get();
+	return ( currentDepthInstanceBuffer != nullptr );
+}
+
+void idRenderBackend::ReleaseDepthInstanceBuffers()
+{
+	for( int i = 0; i < NUM_FRAME_DATA; i++ )
+	{
+		if( depthInstanceBuffers[i] )
+		{
+			EraseBindingCacheReferencing( depthInstanceBuffers[i] );
+			depthInstanceBuffers[i].Reset();
+		}
+	}
+	currentDepthInstanceBuffer = nullptr;
+	depthInstanceFrameOffset = 0u;
+}
+
+void idRenderBackend::UploadDepthInstances( uint32_t baseInstance, const depthInstance_t* data, uint32_t count )
+{
+	if( count == 0u || data == nullptr || baseInstance > MAX_DEPTH_INSTANCES || count > MAX_DEPTH_INSTANCES - baseInstance || !EnsureDepthInstanceBuffer() )
+	{
+		return;
+	}
+	const int slot = depthInstanceFrameSlot % NUM_FRAME_DATA;
+	commandList->writeBuffer( depthInstanceBuffers[slot], data, ( size_t )count * sizeof( depthInstance_t ), ( size_t )baseInstance * sizeof( depthInstance_t ) );
+	commandList->setBufferState( depthInstanceBuffers[slot], nvrhi::ResourceStates::ShaderResource );
+	commandList->commitBarriers();
+	ResetGraphicsStateCache();
+}
+
+/*
+=============
+idRenderBackend::DrawElementsWithCounters / DrawElementsWithCountersInstanced
 =============
 */
 void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter )
+{
+	DrawElementsInternal( surf, shadowCounter, false, 0u, 1u );
+}
+
+void idRenderBackend::DrawElementsWithCountersInstanced( const drawSurf_t* surf, uint32_t baseInstance, uint32_t instanceCount, bool shadowCounter )
+{
+	if( instanceCount == 0u )
+	{
+		return;
+	}
+	DrawElementsInternal( surf, shadowCounter, true, baseInstance, instanceCount );
+}
+
+void idRenderBackend::DrawElementsInternal( const drawSurf_t* surf, bool shadowCounter, bool instanced, uint32_t baseInstance, uint32_t instanceCount )
 {
 	nvrhi::IBuffer* desiredVB = nullptr;
 	uint vertOffset = 0;
@@ -705,9 +854,11 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 
 	const int program = renderProgManager.CurrentProgram();
 	uint8 preSkinned = 0;
-	if( unlikely( ( surf->surfFlags & SURF_FLAG_PRESKINNED ) != 0 ) &&
+	if( !instanced &&
+		unlikely( ( surf->surfFlags & SURF_FLAG_PRESKINNED ) != 0 ) &&
 		preSkinManager.IsActive() &&
 		surf->space != NULL &&
+		!( r_woundCutouts.GetBool() && surf->space->woundSlot != 0u ) &&
 		renderProgManager.HasPreSkinnedVariant( program ) )
 	{
 		const int32 poolVertBase = preSkinManager.ResolveDrawSurfVertBase( surf->space->preSkinEntryIdx, surf->ambientCache );
@@ -812,19 +963,42 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 		currentJointBuffer = jointBuffer->GetAPIObject();
 		currentJointOffset = offset;
 
-		// F9: upload the joint-buffer vec4 base offset (raw uint32 bits in .x, decoded via asuint() in HLSL)
-		// Only set for skinned draws so unskinned transitions do not dirty unskinned layouts.
+		// F9 + WP-RR1 (T1.8 / RR-D6) + WP-RR10: upload joint-buffer vec4 base offset in .x, woundSlot in .y,
+		// and ephemeral PBR status RGBA8 in .z bitwise so SSE DAZ/FTZ cannot corrupt subnormal uint32 bits.
 		assert( ( currentJointOffset % sizeof( idVec4 ) ) == 0 );
 		const uint32_t jointVecOffset = static_cast<uint32_t>( currentJointOffset / sizeof( idVec4 ) );
-		idVec4 jointOffsetParm( 0.0f, 0.0f, 0.0f, 0.0f );
-		memcpy( &jointOffsetParm.x, &jointVecOffset, sizeof( jointVecOffset ) );
-		renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, jointOffsetParm.ToFloatPtr() );
+		const uint32_t wantWoundY = ( r_woundCutouts.GetBool() && surf->space != NULL ) ? static_cast<uint32_t>( surf->space->woundSlot ) : 0u;
+		const uint32_t wantStatusZ = ( r_pbrStatusOverrides.GetBool() && surf->space != NULL ) ? surf->space->pbrStatusPacked : 0u;
+		uint32_t curJointBits[4];
+		memcpy( curJointBits, renderProgManager.GetUniformValue( RENDERPARM_JOINT_OFFSET ), sizeof( curJointBits ) );
+		if( curJointBits[0] != jointVecOffset || curJointBits[1] != wantWoundY || curJointBits[2] != wantStatusZ )
+		{
+			curJointBits[0] = jointVecOffset;
+			curJointBits[1] = wantWoundY;
+			curJointBits[2] = wantStatusZ;
+			renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, reinterpret_cast<const float*>( curJointBits ) );
+		}
 	}
 	else
 	{
 		//puncho - preserve the unskinned assignment without forcing a state change.
 		currentJointBuffer = nullptr;
 		currentJointOffset = 0;
+
+		// WP-RR1 (T1.8 / RR-D6) + WP-RR9 + WP-RR10: update .x (baseInstance when instanced), .y (woundSlot),
+		// and .z (pbrStatusPacked) bitwise via SetRenderParm, preserving untouched lanes (.x when not instanced, .w).
+		const uint32_t wantWoundY = ( r_woundCutouts.GetBool() && surf->space != NULL ) ? static_cast<uint32_t>( surf->space->woundSlot ) : 0u;
+		const uint32_t wantStatusZ = ( r_pbrStatusOverrides.GetBool() && surf->space != NULL ) ? surf->space->pbrStatusPacked : 0u;
+		uint32_t curJointBits[4];
+		memcpy( curJointBits, renderProgManager.GetUniformValue( RENDERPARM_JOINT_OFFSET ), sizeof( curJointBits ) );
+		const uint32_t wantX = instanced ? baseInstance : curJointBits[0];
+		if( curJointBits[0] != wantX || curJointBits[1] != wantWoundY || curJointBits[2] != wantStatusZ )
+		{
+			curJointBits[0] = wantX;
+			curJointBits[1] = wantWoundY;
+			curJointBits[2] = wantStatusZ;
+			renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, reinterpret_cast<const float*>( curJointBits ) );
+		}
 	}
 
 	//
@@ -845,37 +1019,56 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 	}
 
 	idStaticList<nvrhi::BindingLayoutHandle, nvrhi::c_MaxBindingLayouts>* layouts
-		= renderProgManager.GetBindingLayout( bindingLayoutType );
+		= renderProgManager.GetCurrentBindingLayouts();
 
-	if( changeState || bindingLayoutType != prevBindingLayoutType || context != prevContext )
+	const bool bindingLayoutChanged = ( bindingLayoutType != prevBindingLayoutType || layouts->Num() != prevBindingLayoutCount );
+	const uint32_t changedImgMask = context.DiffImageMask( prevContext );
+	if( changeState || bindingLayoutChanged || changedImgMask != 0u )
 	{
-		GetCurrentBindingLayout( bindingLayoutType );
-
-		for( int i = 0; i < layouts->Num(); i++ )
+		if( !changeState && !bindingLayoutChanged && ( changedImgMask & ~0x7u ) == 0u
+				&& CanFastUpdateMaterialSet1( bindingLayoutType )
+				&& pendingBindingSetDescs[bindingLayoutType].Num() > 1
+				&& pendingBindingSetDescs[bindingLayoutType][1].bindings.size() >= 3
+				&& currentBindingSets[1] )
 		{
-			if( !currentBindingSets[i] || *currentBindingSets[i]->getDesc() != pendingBindingSetDescs[bindingLayoutType][i] || bindingLayoutType != prevBindingLayoutType )
+			// WP-RR7 (R-13): only material imageParms[0..2] changed; update and re-probe set 1 only.
+			UpdateMaterialBindingSet1( bindingLayoutType );
+			if( *currentBindingSets[1]->getDesc() != pendingBindingSetDescs[bindingLayoutType][1] )
 			{
-				if( i == 0 && unlikely( skinProfileMode > 0 ) && R_IsSkinnedBindingLayout( ( bindingLayoutType_t )bindingLayoutType ) )
+				currentBindingSets[1] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][1], ( *layouts )[1] );
+				changeState = true;
+			}
+		}
+		else
+		{
+			GetCurrentBindingLayout( bindingLayoutType );
+
+			for( int i = 0; i < layouts->Num(); i++ )
+			{
+				if( !currentBindingSets[i] || *currentBindingSets[i]->getDesc() != pendingBindingSetDescs[bindingLayoutType][i] || bindingLayoutChanged )
 				{
-					nvrhi::BindingSetHandle cachedSet = bindingCache.GetCachedBindingSet( pendingBindingSetDescs[bindingLayoutType][0], ( *layouts )[0] );
-					if( cachedSet )
+					if( i == 0 && unlikely( skinProfileMode > 0 ) && R_IsSkinnedBindingLayout( ( bindingLayoutType_t )bindingLayoutType ) )
 					{
-						currentBindingSets[0] = cachedSet;
+						nvrhi::BindingSetHandle cachedSet = bindingCache.GetCachedBindingSet( pendingBindingSetDescs[bindingLayoutType][0], ( *layouts )[0] );
+						if( cachedSet )
+						{
+							currentBindingSets[0] = cachedSet;
+						}
+						else
+						{
+							currentBindingSets[0] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][0], ( *layouts )[0] );
+							if( currentBindingSets[0] )
+							{
+								SkinProfileRecordBindSkinnedCreated();
+							}
+						}
 					}
 					else
 					{
-						currentBindingSets[0] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][0], ( *layouts )[0] );
-						if( currentBindingSets[0] )
-						{
-							SkinProfileRecordBindSkinnedCreated();
-						}
+						currentBindingSets[i] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][i], ( *layouts )[i] );
 					}
+					changeState = true;
 				}
-				else
-				{
-					currentBindingSets[i] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][i], ( *layouts )[i] );
-				}
-				changeState = true;
 			}
 		}
 	}
@@ -916,17 +1109,22 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 #endif
 	key.framebuffer = currentFrameBuffer;
 	key.preSkinned = preSkinned;
-	const auto pipeline = pipelineCache.GetOrCreatePipeline( key );
-	if( !pipeline )
+	if( !lastPipelineKeyValid || !r_useStateCaching.GetBool() || !( key == lastPipelineKey ) || !currentPipeline )
 	{
-		ResetGraphicsStateCache();
-		return;
-	}
+		const auto pipeline = pipelineCache.GetOrCreatePipeline( key );
+		if( !pipeline )
+		{
+			ResetGraphicsStateCache();
+			return;
+		}
+		lastPipelineKey = key;
+		lastPipelineKeyValid = true;
 
-	if( currentPipeline != pipeline )
-	{
-		currentPipeline = pipeline;
-		changeState = true;
+		if( currentPipeline != pipeline )
+		{
+			currentPipeline = pipeline;
+			changeState = true;
+		}
 	}
 
 	if( !currentViewport.Equals( stateViewport ) )
@@ -943,7 +1141,7 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 
 	// SRS - generate and commit a new volatile constant buffer if uniforms or binding layout type have changed
 	//     - for push constants return change status only, uniforms will be written after set graphics state
-	if( renderProgManager.CommitConstantBuffer( commandList, bindingLayoutType != prevBindingLayoutType ) )
+	if( renderProgManager.CommitConstantBuffer( commandList, bindingLayoutChanged ) )
 	{
 		if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
 		{
@@ -977,7 +1175,7 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 
 		state.indexBuffer = { currentIndexBuffer, currentIndexFormat, 0 };
 		state.vertexBuffers = { { currentVertexBuffer, 0, 0 } };
-		state.pipeline = pipeline;
+		state.pipeline = currentPipeline;
 		state.framebuffer = currentFrameBuffer->GetApiObject();
 
 		nvrhi::Viewport viewport{ ( float )currentViewport.x1,
@@ -1025,11 +1223,14 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 	args.startVertexLocation = currentVertexOffset / sizeof( idDrawVert );
 	args.startIndexLocation = currentIndexOffset / indexStride;
 	args.vertexCount = surf->numIndexes;
+	args.instanceCount = instanceCount;
+	args.startInstanceLocation = 0; // WP-RR9: ALWAYS 0 on both DX12 and Vulkan; baseInstance travels in rpJointOffset.x
 	commandList->drawIndexed( args );
 
 	// keep track of last context to avoid setting up the binding layout and binding set again.
 	prevContext = context;
 	prevBindingLayoutType = bindingLayoutType;
+	prevBindingLayoutCount = layouts->Num();
 
 	if( unlikely( skinProfileMode > 0 ) && jointHandle != 0 )
 	{
@@ -1039,12 +1240,12 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 	if( shadowCounter )
 	{
 		pc.c_shadowElements++;
-		pc.c_shadowIndexes += surf->numIndexes;
+		pc.c_shadowIndexes += surf->numIndexes * ( int )instanceCount;
 	}
 	else
 	{
 		pc.c_drawElements++;
-		pc.c_drawIndexes += surf->numIndexes;
+		pc.c_drawIndexes += surf->numIndexes * ( int )instanceCount;
 	}
 }
 
@@ -1082,18 +1283,32 @@ void idRenderBackend::PreSkinReadTimerQuery( int frameIndex )
 idRenderBackend::GL_StartFrame
 ==================
 */
-void idRenderBackend::GL_StartFrame()
+bool idRenderBackend::GL_StartFrame()
 {
 	OPTICK_EVENT( "StartFrame" );
 
 	// fetch GPU timer queries of last frame
 	renderLog.FetchGPUTimers( pc );
-	PreSkinReadTimerQuery( tr.frameCount );
 
 	deviceManager->BeginFrame();
 
+	if( deviceManager != nullptr && !deviceManager->HasAcquiredSwapChainImage() && !tr.takingEnvprobe && !deviceManager->IsHeadless() )
+	{
+		pc.gpuPreSkinMicroSec = 0;
+		if( nvrhi::IDevice* dev = deviceManager->GetDevice() )
+		{
+			dev->waitForIdle();
+			dev->runGarbageCollection();
+		}
+#if defined( USE_AMD_ALLOCATOR )
+		idImage::EmptyGarbage();
+#endif
+		return false;
+	}
+
 	extern idCVar r_ssr;
 	extern idCVar r_ppr;
+	PreSkinReadTimerQuery( tr.frameCount );
 	preSkinManager.BeginFrame( tr.frameCount );
 	SsrRtPass::BeginBackendFrame( ssrRtPass, tr.frameCount, ( r_ssr.GetBool() || r_ppr.GetBool() ) && r_ssrRtFallback.GetBool() );
 
@@ -1102,7 +1317,13 @@ void idRenderBackend::GL_StartFrame()
 #endif
 
 	commandList->open();
+	renderProgManager.StartFrame();
 	fhImmediateMode::StartFrame();	//puncho - Phase 2C K5 fix1: the frame's debug draws from the immediate buffer's start
+
+	// WP-RR9: rotate per-frame depth/shadow instance ring slot & reset cursor
+	depthInstanceFrameSlot = ( depthInstanceFrameSlot + 1 ) % NUM_FRAME_DATA;
+	depthInstanceFrameOffset = 0u;
+	currentDepthInstanceBuffer = depthInstanceBuffers[depthInstanceFrameSlot].Get();
 
 	renderLog.StartFrame( commandList );
 	renderLog.OpenMainBlock( MRB_GPU_TIME );
@@ -1428,7 +1649,76 @@ void idRenderBackend::GL_StartFrame()
 		lightFroxelAtlas = lightFroxelDummyAtlas.Get();
 	}
 
+	// ---- WP-RR11: 1x1x1 R8_UNORM 2D array + 32 B tile table dummy stand-ins bound when 0 splats active ----
+	if( !worldSplatDummyAtlas )
+	{
+		nvrhi::TextureDesc sd;
+		sd.dimension = nvrhi::TextureDimension::Texture2DArray;
+		sd.width = 1;
+		sd.height = 1;
+		sd.arraySize = 1;
+		sd.mipLevels = 1;
+		sd.format = nvrhi::Format::R8_UNORM;
+		sd.initialState = nvrhi::ResourceStates::ShaderResource;
+		sd.keepInitialState = true;
+		sd.debugName = "WorldSplatDummyAtlas";
+		worldSplatDummyAtlas = deviceManager->GetDevice()->createTexture( sd );
+		const byte zeroTexel = 0;
+		commandList->writeTexture( worldSplatDummyAtlas, 0, 0, &zeroTexel, 1 );
+	}
+	if( !worldSplatDummyTable )
+	{
+		nvrhi::BufferDesc td;
+		td.byteSize = 32;
+		td.structStride = 32;
+		td.initialState = nvrhi::ResourceStates::ShaderResource;
+		td.keepInitialState = true;
+		td.debugName = "WorldSplatDummyTable";
+		worldSplatDummyTable = deviceManager->GetDevice()->createBuffer( td );
+		const byte zeroEntry[32] = {};
+		commandList->writeBuffer( worldSplatDummyTable, zeroEntry, sizeof( zeroEntry ) );
+	}
+	if( !worldSplatAtlasTex )
+	{
+		worldSplatAtlasTex = worldSplatDummyAtlas.Get();
+	}
+	if( !worldSplatTileTableBuf )
+	{
+		worldSplatTileTableBuf = worldSplatDummyTable.Get();
+	}
+	// ---- END WP-RR11 ----
+
 	// S6: start each frame's command list with clean cached graphics state
+	ResetGraphicsStateCache();
+	return true;
+}
+
+/*
+==================
+idRenderBackend::InvalidateWorldSplatBindings
+WP-RR11: Evict cached binding sets referencing a resizing/destroyed world-splat GPU resource.
+==================
+*/
+void idRenderBackend::InvalidateWorldSplatBindings( nvrhi::IResource* res )
+{
+	if( res == nullptr )
+	{
+		return;
+	}
+	bindingCache.EraseReferencing( res );
+	for( int i = 0; i < currentBindingSets.Num(); i++ )
+	{
+		currentBindingSets[i].Reset();
+	}
+	if( worldSplatAtlasTex == res )
+	{
+		worldSplatAtlasTex = worldSplatDummyAtlas.Get();
+	}
+	if( worldSplatTileTableBuf == res )
+	{
+		worldSplatTileTableBuf = worldSplatDummyTable.Get();
+	}
+	prevBindingLayoutType = -1;
 	ResetGraphicsStateCache();
 }
 
@@ -1464,9 +1754,6 @@ void idRenderBackend::GL_EndFrame()
 	{
 		fractalMaterialPass->CommitSubmitted();
 	}
-
-	// update jitter for perspective matrix
-	taaPass->AdvanceFrame();
 
 	// ---- TRACK F ( F3 ): this frame's commits of the render parms, against their rings ----
 	renderProgManager.CheckFrameCommits();
@@ -1633,28 +1920,52 @@ void idRenderBackend::GL_Color( float r, float g, float b, float a )
 }
 
 /*
+====================
+idRenderBackend::GL_ColorLinear
+
+WP-EMISSIVE (SFX-D2): uploads a physical linear HDR stage color without LDR RGB clamping.
+====================
+*/
+void idRenderBackend::GL_ColorLinear( float r, float g, float b, float a )
+{
+	float parm[4];
+	parm[0] = idMath::ClampFloat( 0.0f, 1024.0f, r );
+	parm[1] = idMath::ClampFloat( 0.0f, 1024.0f, g );
+	parm[2] = idMath::ClampFloat( 0.0f, 1024.0f, b );
+	parm[3] = idMath::ClampFloat( 0.0f, 1.0f, a );
+	renderProgManager.SetRenderParm( RENDERPARM_COLOR, parm );
+}
+
+/*
 ========================
 idRenderBackend::GL_Clear
 ========================
 */
 void idRenderBackend::GL_Clear( bool color, bool depth, bool stencil, byte stencilValue, float r, float g, float b, float a, bool clearHDR, bool clearVR, const int stereoEye )
 {
-	nvrhi::IFramebuffer* framebuffer = Framebuffer::GetActiveFramebuffer()->GetApiObject();
+	Framebuffer* activeFB = Framebuffer::GetActiveFramebuffer();
+	nvrhi::IFramebuffer* framebuffer = ( activeFB != NULL ) ? activeFB->GetApiObject() : NULL;
 
 	nvrhi::Color colorValue( r, g, b, a );
 
-	if( color )
+	if( color && framebuffer != NULL )
 	{
 		nvrhi::utils::ClearColorAttachment( commandList, framebuffer, 0, colorValue );
 	}
 
 	if( clearHDR )
 	{
-		nvrhi::utils::ClearColorAttachment( commandList, globalFramebuffers.hdrFBO->GetApiObject(), 0, colorValue );
-		nvrhi::utils::ClearColorAttachment( commandList, globalFramebuffers.ldrFBO->GetApiObject(), 0, colorValue );
+		if( globalFramebuffers.hdrFBO != NULL && globalFramebuffers.hdrFBO->GetApiObject() != NULL )
+		{
+			nvrhi::utils::ClearColorAttachment( commandList, globalFramebuffers.hdrFBO->GetApiObject(), 0, colorValue );
+		}
+		if( globalFramebuffers.ldrFBO != NULL && globalFramebuffers.ldrFBO->GetApiObject() != NULL )
+		{
+			nvrhi::utils::ClearColorAttachment( commandList, globalFramebuffers.ldrFBO->GetApiObject(), 0, colorValue );
+		}
 	}
 
-	if( depth || stencil )
+	if( ( depth || stencil ) && framebuffer != NULL )
 	{
 		// make sure both depth and stencil are handled
 
@@ -1664,7 +1975,7 @@ void idRenderBackend::GL_Clear( bool color, bool depth, bool stencil, byte stenc
 #if ID_REVERSED_Z
 			// clear to the far plane of the attachment's own convention ( the shadow maps are
 			// cleared elsewhere, to 1.0 )
-			const float clearDepth = R_IsReversedDepth( Framebuffer::GetActiveFramebuffer() ) ? DEPTH_CONVENTION_CLEAR : 1.0f;
+			const float clearDepth = R_IsReversedDepth( activeFB ) ? DEPTH_CONVENTION_CLEAR : 1.0f;
 			assert( attDepth.texture->getDesc().format != nvrhi::Format::D24S8 );
 			assert( clearDepth == ( ( attDepth.texture->getDesc().format == nvrhi::Format::D32S8 ) ? 0.0f : 1.0f ) );
 			commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, depth, clearDepth, stencil, stencilValue );
@@ -1716,6 +2027,8 @@ void idRenderBackend::ResetGraphicsStateCache()
 {
 	currentPipeline = nullptr;
 	prevBindingLayoutType = -1;
+	prevBindingLayoutCount = 0;
+	lastPipelineKeyValid = false;
 }
 
 void idRenderBackend::InvalidateBoundImageSlot( int unit )
@@ -1725,10 +2038,19 @@ void idRenderBackend::InvalidateBoundImageSlot( int unit )
 		prevContext.imageParms[unit] = NULL;
 	}
 	prevBindingLayoutType = -1;
+	prevBindingLayoutCount = 0;
 }
 
 void idRenderBackend::SetCurrentImage( idImage* image )
 {
+	// Allow explicit NULL so RenderBackend_NVRHI_Bindings.cpp applies each slot's true
+	// semantic fallback (flatNormalMap, defaultRmaoImage, whiteImage, blueNoise, cubemap, etc.).
+	if( image == NULL )
+	{
+		context.imageParms[context.currentImageParm] = NULL;
+		return;
+	}
+
 	// load the image if necessary (FIXME: not SMP safe!)
 	// RB: don't try again if last time failed
 	if( !image->IsLoaded() && !image->IsDefaulted() )
@@ -1757,16 +2079,44 @@ void idRenderBackend::SetCurrentImage( idImage* image )
 	}
 	// ---- END TRACK J ----
 
+	if( image == NULL || image->GetTextureID() == NULL )
+	{
+		const cubeFiles_t cf = ( image != NULL ) ? image->GetCubeFiles() : CF_2D;
+		const bool isCube = ( image != NULL ) && ( image->GetOpts().textureType == DTT_CUBIC
+							|| cf == CF_NATIVE || cf == CF_CAMERA || cf == CF_SINGLE || cf == CF_QUAKE1 || cf == CF_NATIVE_HDR );
+		static int s_nullTexWarnCount = 0;
+		if( s_nullTexWarnCount < 16 )
+		{
+			s_nullTexWarnCount++;
+			common->Warning( "idRenderBackend::SetCurrentImage: null GPU texture on '%s' (unit %d, cube=%d); deferring to slot semantic fallback",
+							 ( image != NULL ) ? image->GetName() : "<null>", context.currentImageParm, isCube ? 1 : 0 );
+		}
+		if( isCube && globalImages->defaultUACRadianceCube != NULL && globalImages->defaultUACRadianceCube->GetTextureID() != NULL )
+		{
+			image = globalImages->defaultUACRadianceCube;
+		}
+		else
+		{
+			image = NULL;
+		}
+	}
+
 	context.imageParms[context.currentImageParm] = image;
 }
 
 idImage* idRenderBackend::GetCurrentImage()
 {
-	return context.imageParms[context.currentImageParm];
+	idImage* img = context.imageParms[context.currentImageParm];
+	return ( img != NULL && img->GetTextureID() != NULL ) ? img : NULL;
 }
 
 idImage* idRenderBackend::GetImageAt( int index )
 {
-	return context.imageParms[index];
+	if( index < 0 || index >= context.imageParms.Num() )
+	{
+		return NULL;
+	}
+	idImage* img = context.imageParms[index];
+	return ( img != NULL && img->GetTextureID() != NULL ) ? img : NULL;
 }
 

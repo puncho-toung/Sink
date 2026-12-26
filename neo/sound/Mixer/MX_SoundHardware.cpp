@@ -286,6 +286,10 @@ idSoundHardware_Mixer::idSoundHardware_Mixer() : gate( 1 ), inBlock( 0 ), pulls(
 	reverbRefusedSerial = ~0u;
 	vuMeterRMS = vuMeterPeak = NULL;
 	lastResetTime = streamChannels = 0;
+#if !defined( MX_NO_XAUDIO2 )
+	endpointNotifyPending = false;
+	endpointNotifyTime = 0;
+#endif
 	memset( blockTimes, 0, sizeof( blockTimes ) );
 	blockTimeIndex = lateBlocks = 0;
 	lastSequence = 0;
@@ -375,6 +379,10 @@ void idSoundHardware_Mixer::Init()
 {
 	assert( idLib::IsMainThread() );
 	assert( gate.load( std::memory_order_seq_cst ) != 0 );
+#if !defined( MX_NO_XAUDIO2 )
+	endpointNotifyPending = false;
+	endpointNotifyTime = 0;
+#endif
 	maxPublishWaitUs.store( 0, std::memory_order_relaxed ); //puncho - DR-318: a new reporting interval.
 	reportedMaxPublishWaitUs = 0;
 	cmdSystem->AddCommand( "listDevices", SoundSink_t::ListDevices, 0, "Lists the connected sound devices", NULL );
@@ -666,6 +674,10 @@ void idSoundHardware_Mixer::Shutdown()
 	// Destroy any cinematic audio streams before sink.Close() releases the output backend
 	CinematicAudio_Mixer_ShutdownAll();
 	sink.Close();
+#if !defined( MX_NO_XAUDIO2 )
+	endpointNotifyPending = false;
+	endpointNotifyTime = 0;
+#endif
 	lastMasterGain = -1.0f;
 	hudLatencyFrames = 0;
 	hudLatencyMs = -1000;
@@ -1216,10 +1228,20 @@ void idSoundHardware_Mixer::Update()
 	AssertOutsideSampleFree();
 #endif
 	assert( idLib::IsMainThread() );
+#if defined( MX_NO_XAUDIO2 )
 	if( sink.Lost() )
 	{
 		soundSystemLocal.SetNeedsRestart();
 	}
+#else
+	HRESULT criticalHr = S_OK;
+	if( sink.Lost( &criticalHr ) )
+	{
+		idLib::Warning( "sound sink: XAudio2 critical error (0x%08x); scheduling restart", ( unsigned int )criticalHr );
+		endpointNotifyPending = false;
+		soundSystemLocal.SetNeedsRestart();
+	}
+#endif
 	if( !sink.IsOpen() )
 	{
 		const int now = Sys_Milliseconds();
@@ -1230,6 +1252,21 @@ void idSoundHardware_Mixer::Update()
 		}
 		return;
 	}
+#if !defined( MX_NO_XAUDIO2 )
+	if( sink.ConsumeEndpointNotify() )
+	{
+		endpointNotifyPending = true;
+		endpointNotifyTime = Sys_Milliseconds();
+	}
+	if( endpointNotifyPending && ( ( unsigned int )Sys_Milliseconds() - ( unsigned int )endpointNotifyTime ) >= 250u )
+	{
+		endpointNotifyPending = false;
+		if( sink.ShouldRestartForEndpointChange() )
+		{
+			soundSystemLocal.SetNeedsRestart();
+		}
+	}
+#endif
 	float values[NUM_SETTINGS];
 	for( int i = 0; i < NUM_SETTINGS; i++ )
 	{

@@ -619,6 +619,7 @@ textures/mcity/mchangar10_gray
 
 textures/mcity/mchangar13_red
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar13_red
 	bumpmap				textures/mcity/mchangar13_local
@@ -634,6 +635,7 @@ textures/mcity/mchangar13_red
 
 textures/mcity/mchangar13_gray
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar13
 	bumpmap				textures/mcity/mchangar13_local

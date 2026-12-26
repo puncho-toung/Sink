@@ -34,9 +34,25 @@ If you have questions concerning this license or the applicable additional terms
 #include "Common_local.h"
 #include "Prefetch.h"
 #include "../renderer/Image.h"
+#include "../sys/DeviceManager.h"
 #include "../imgui/SystemOptionsPanel.h"
 #if defined( USE_SOUND_MIXER )
 #include "../tools/imgui/soundeditor/SoundEditor.h"	//puncho - DLE r3 (AXDLEBR-5, -8): the sound editor's frame boundary
+#endif
+#include <atomic>
+#include <math.h>
+#if defined(_WIN32)
+	#if defined(_MSC_VER)
+		#pragma warning( push )
+		#pragma warning( disable : 4091 )
+	#endif
+	#include <dbghelp.h>
+	#if defined(_MSC_VER)
+		#pragma warning( pop )
+	#endif
+#else
+	#include <errno.h>
+	#include <time.h>
 #endif
 
 // System Options panel ( 2026-11-26 ): the panel writes cvars from Draw, which runs in the game thread beside the
@@ -85,7 +101,627 @@ idCVar net_drawDebugHud( "net_drawDebugHud", "0", CVAR_SYSTEM | CVAR_INTEGER, "0
 
 idCVar timescale( "timescale", "1", CVAR_SYSTEM | CVAR_FLOAT, "Number of game frames to run per render frame", 0.001f, 100.0f );
 
+// WP-RR8 (T1.12): Always-armed per-frame hitch counter-delta autopsy threshold.
+idCVar com_hitchThresholdMs( "com_hitchThresholdMs", "40.0", CVAR_SYSTEM | CVAR_FLOAT | CVAR_NOCHEAT, "Log counter-delta autopsy whenever a frame exceeds this duration in ms (0 = off)" );
+
+extern idCVar r_vrrPacing;
+extern idCVar r_swapInterval;
+extern glconfig_t glConfig;
+extern DeviceManager* deviceManager;
+
 extern idCVar com_transitionOverlayMs;	// Common_load.cpp
+
+/*
+================================================================================================
+
+	WP-RR8 (T1.4): Sub-Millisecond High-Resolution Frame Pacer Timer
+
+================================================================================================
+*/
+
+static const double PACER_SPIN_LEAD_US = 600.0; // Sleep until deadline - 0.6 ms, then spin finish.
+
+#if defined(_WIN32)
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+	#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+static HANDLE	g_pacerWaitableTimer = NULL;
+static bool		g_pacerTimerInitialized = false;
+
+static HANDLE GetPacerWaitableTimer()
+{
+	if( !g_pacerTimerInitialized )
+	{
+		g_pacerTimerInitialized = true;
+		g_pacerWaitableTimer = CreateWaitableTimerExW( NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS );
+		if( g_pacerWaitableTimer == NULL )
+		{
+			g_pacerWaitableTimer = CreateWaitableTimerExW( NULL, NULL, 0, TIMER_ALL_ACCESS );
+		}
+	}
+	return g_pacerWaitableTimer;
+}
+
+void ShutdownFramePacer()
+{
+	if( g_pacerWaitableTimer != NULL )
+	{
+		CloseHandle( g_pacerWaitableTimer );
+		g_pacerWaitableTimer = NULL;
+	}
+	g_pacerTimerInitialized = false;
+}
+
+static void PacerSleepUntilUs( uint64 targetUs )
+{
+	const uint64 nowUs = Sys_Microseconds();
+	if( nowUs >= targetUs )
+	{
+		return;
+	}
+	const double remUs = ( double )( targetUs - nowUs );
+	if( remUs > PACER_SPIN_LEAD_US + 100.0 )
+	{
+		HANDLE timer = GetPacerWaitableTimer();
+		const double sleepUs = remUs - PACER_SPIN_LEAD_US;
+		if( timer != NULL )
+		{
+			LARGE_INTEGER dueTime;
+			dueTime.QuadPart = -( LONGLONG )( sleepUs * 10.0 );
+			if( dueTime.QuadPart < 0 && SetWaitableTimer( timer, &dueTime, 0, NULL, NULL, FALSE ) )
+			{
+				WaitForSingleObject( timer, INFINITE );
+			}
+		}
+		else if( sleepUs >= 1500.0 )
+		{
+			Sys_Sleep( ( int )( ( sleepUs - 1000.0 ) / 1000.0 ) );
+		}
+	}
+	while( Sys_Microseconds() < targetUs )
+	{
+		YieldProcessor();
+	}
+}
+#else
+void ShutdownFramePacer()
+{
+}
+
+static void PacerSleepUntilUs( uint64 targetUs )
+{
+	const uint64 nowUs = Sys_Microseconds();
+	if( nowUs >= targetUs )
+	{
+		return;
+	}
+	const double remUs = ( double )( targetUs - nowUs );
+	if( remUs > PACER_SPIN_LEAD_US + 100.0 )
+	{
+		const uint64 sleepUs = ( uint64 )( remUs - PACER_SPIN_LEAD_US );
+		struct timespec req;
+		req.tv_sec = ( time_t )( sleepUs / 1000000ULL );
+		req.tv_nsec = ( long )( ( sleepUs % 1000000ULL ) * 1000ULL );
+		struct timespec rem = {};
+		while( nanosleep( &req, &rem ) == -1 && errno == EINTR )
+		{
+			req = rem;
+		}
+	}
+	while( Sys_Microseconds() < targetUs )
+	{
+#if defined( __x86_64__ ) || defined( __i386__ )
+		__asm__ volatile( "pause" ::: "memory" );
+#elif defined( __aarch64__ ) || defined( __arm__ )
+		__asm__ volatile( "yield" ::: "memory" );
+#else
+		Sys_Yield();
+#endif
+	}
+}
+#endif
+
+/*
+================================================================================================
+
+	WP-RR8 (T1.12): Always-Armed Hitch Counter-Delta Autopsy & >5 s Render Stall Watchdog
+
+================================================================================================
+*/
+
+struct hitchFrameSnapshot_t
+{
+	uint64	frameEndUs;
+	uint64	pipelineCompiles;
+	uint64	pipelineCompileUs;
+	uint64	imageLoadBytes;
+	uint64	vmaAllocs;
+	uint64	gpuTexAllocs;
+	uint64	frontendJobWaitUs;
+	uint64	bakeCount;
+	bool	mapSpawned;
+	bool	activeApp;
+	int		graceFrames;
+	bool	valid;
+};
+
+static hitchFrameSnapshot_t g_hitchSnap = {};
+
+static std::atomic<int>		g_wdPhase( 0 );			// 0 = idle, 1 = SwapCommandBuffers/Present, 2 = RenderCommandBuffers/GPU
+static std::atomic<uint64>	g_wdEnterUs( 0 );
+static std::atomic<uint32>	g_wdHeartbeat( 0 );
+static std::atomic<bool>	g_wdStop( false );
+static std::atomic<bool>	g_wdReportReady( false );
+
+struct scopedRenderWatchdogPhase_t
+{
+	explicit scopedRenderWatchdogPhase_t( int phase )
+	{
+		g_wdEnterUs.store( Sys_Microseconds(), std::memory_order_relaxed );
+		g_wdHeartbeat.fetch_add( 1, std::memory_order_relaxed );
+		g_wdPhase.store( phase, std::memory_order_release );
+	}
+	~scopedRenderWatchdogPhase_t()
+	{
+		g_wdPhase.store( 0, std::memory_order_release );
+		g_wdHeartbeat.fetch_add( 1, std::memory_order_relaxed );
+	}
+};
+
+#if defined(_WIN32)
+static const uint64	RENDER_WATCHDOG_STALL_US = 5000000ULL;
+static const uint64	RENDER_WATCHDOG_REPEAT_US = 30000000ULL;
+static const int	RENDER_WATCHDOG_MAX_FRAMES = 32;
+
+static HANDLE		g_wdThread = NULL;
+static HANDLE		g_wdWakeEvent = NULL;
+static HANDLE		g_wdMainThread = NULL;
+static HANDLE		g_wdGameThread = NULL;
+static bool			g_wdStarted = false;
+static bool			g_wdSymInitialized = false;
+static char			g_wdReportBuf[4096];
+
+static const SIZE_T	RENDER_WATCHDOG_STACK_SNAP_BYTES = 16384;
+
+#if defined(_M_X64) || defined(_M_AMD64)
+static SIZE_T CopyStackSnapshotSafe( DWORD64 rsp, BYTE* dst, SIZE_T maxBytes )
+{
+	if( rsp < 0x10000ULL || dst == NULL || maxBytes == 0 )
+	{
+		return 0;
+	}
+	static const DWORD kReadableProtect = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY
+										  | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+	SIZE_T copied = 0;
+	PVOID stackAllocBase = NULL;
+	while( copied < maxBytes )
+	{
+		const DWORD64 addr = rsp + copied;
+		if( addr < rsp )
+		{
+			break;
+		}
+		MEMORY_BASIC_INFORMATION mbi = {};
+		if( VirtualQuery( reinterpret_cast<LPCVOID>( static_cast<uintptr_t>( addr ) ), &mbi, sizeof( mbi ) ) == 0 )
+		{
+			break;
+		}
+		if( copied == 0 )
+		{
+			stackAllocBase = mbi.AllocationBase;
+			if( stackAllocBase == NULL )
+			{
+				break;
+			}
+		}
+		else if( mbi.AllocationBase != stackAllocBase )
+		{
+			break;
+		}
+		if( mbi.State != MEM_COMMIT
+				|| ( mbi.Protect & ( PAGE_NOACCESS | PAGE_GUARD ) ) != 0
+				|| ( mbi.Protect & kReadableProtect ) == 0 )
+		{
+			break;
+		}
+		const DWORD64 regionBase = static_cast<DWORD64>( reinterpret_cast<uintptr_t>( mbi.BaseAddress ) );
+		const DWORD64 regionEnd = regionBase + static_cast<DWORD64>( mbi.RegionSize );
+		if( regionEnd <= addr )
+		{
+			break;
+		}
+		const DWORD64 avail = regionEnd - addr;
+		const SIZE_T rem = maxBytes - copied;
+		const SIZE_T chunk = ( avail < static_cast<DWORD64>( rem ) ) ? static_cast<SIZE_T>( avail ) : rem;
+		if( chunk == 0 )
+		{
+			break;
+		}
+		memcpy( dst + copied, reinterpret_cast<const void*>( static_cast<uintptr_t>( addr ) ), chunk );
+		copied += chunk;
+	}
+	return copied;
+}
+
+static void RemapContextStackPtrs( CONTEXT& ctx, DWORD64 rangeStart, DWORD64 rangeEnd, intptr_t delta )
+{
+	auto remap = [rangeStart, rangeEnd, delta]( DWORD64& reg )
+	{
+		if( reg >= rangeStart && reg <= rangeEnd )
+		{
+			reg = static_cast<DWORD64>( static_cast<intptr_t>( reg ) + delta );
+		}
+	};
+	remap( ctx.Rax );
+	remap( ctx.Rcx );
+	remap( ctx.Rdx );
+	remap( ctx.Rbx );
+	remap( ctx.Rsp );
+	remap( ctx.Rbp );
+	remap( ctx.Rsi );
+	remap( ctx.Rdi );
+	remap( ctx.R8 );
+	remap( ctx.R9 );
+	remap( ctx.R10 );
+	remap( ctx.R11 );
+	remap( ctx.R12 );
+	remap( ctx.R13 );
+	remap( ctx.R14 );
+	remap( ctx.R15 );
+}
+
+static int UnwindContextFromSnapshotX64( CONTEXT* ctx, const BYTE* stackBuf, SIZE_T copiedBytes, DWORD64 origRsp, DWORD64* outPcs, int maxFrames )
+{
+	int count = 0;
+	const DWORD64 snapStart = static_cast<DWORD64>( reinterpret_cast<uintptr_t>( stackBuf ) );
+	const DWORD64 snapEnd = snapStart + static_cast<DWORD64>( copiedBytes );
+	const intptr_t toSnapDelta = static_cast<intptr_t>( snapStart ) - static_cast<intptr_t>( origRsp );
+#if defined(_MSC_VER)
+	__try
+#endif
+	{
+		while( count < maxFrames && ctx->Rip != 0 )
+		{
+			outPcs[count++] = ctx->Rip;
+
+			const DWORD64 prevRip = ctx->Rip;
+			const DWORD64 prevRsp = ctx->Rsp;
+			if( copiedBytes < sizeof( DWORD64 ) || ctx->Rsp < origRsp || ctx->Rsp >= origRsp + copiedBytes )
+			{
+				break;
+			}
+
+			DWORD64 imageBase = 0;
+			PRUNTIME_FUNCTION func = RtlLookupFunctionEntry( ctx->Rip, &imageBase, NULL );
+			if( func != NULL )
+			{
+				CONTEXT stepCtx = *ctx;
+				RemapContextStackPtrs( stepCtx, origRsp, origRsp + copiedBytes, toSnapDelta );
+				const DWORD64 prevStepRsp = stepCtx.Rsp;
+
+				PVOID handlerData = NULL;
+				DWORD64 establisherFrame = 0;
+				RtlVirtualUnwind( UNW_FLAG_NHANDLER, imageBase, stepCtx.Rip, func, &stepCtx, &handlerData, &establisherFrame, NULL );
+
+				if( stepCtx.Rsp < prevStepRsp || stepCtx.Rsp > snapEnd )
+				{
+					break;
+				}
+				RemapContextStackPtrs( stepCtx, snapStart, snapEnd, -toSnapDelta );
+				*ctx = stepCtx;
+			}
+			else
+			{
+				if( ( ctx->Rsp & 0x7ULL ) != 0 || ctx->Rsp + sizeof( DWORD64 ) > origRsp + copiedBytes )
+				{
+					break;
+				}
+				DWORD64 retAddr = 0;
+				memcpy( &retAddr, stackBuf + static_cast<SIZE_T>( ctx->Rsp - origRsp ), sizeof( DWORD64 ) );
+				ctx->Rip = retAddr;
+				ctx->Rsp += sizeof( DWORD64 );
+			}
+
+			if( ctx->Rip == prevRip && ctx->Rsp == prevRsp )
+			{
+				break;
+			}
+		}
+	}
+#if defined(_MSC_VER)
+	__except( EXCEPTION_EXECUTE_HANDLER )
+	{
+	}
+#endif
+	return count;
+}
+#endif
+
+static int CaptureSuspendedThreadStack( HANDLE hThread, DWORD64* outPcs, int maxFrames )
+{
+	if( hThread == NULL || maxFrames <= 0 )
+	{
+		return 0;
+	}
+
+	// P0-3: While target thread is suspended, ONLY capture CONTEXT and a bounded raw stack
+	// snapshot, then ResumeThread() IMMEDIATELY so RtlLookupFunctionEntry / RtlVirtualUnwind
+	// never touch loader or symbol locks while any thread is suspended.
+	CONTEXT ctx = {};
+	ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+	bool gotContext = false;
+#if defined(_M_X64) || defined(_M_AMD64)
+	BYTE stackSnapshot[RENDER_WATCHDOG_STACK_SNAP_BYTES];
+	SIZE_T copiedBytes = 0;
+	DWORD64 origRsp = 0;
+#endif
+
+	if( SuspendThread( hThread ) != ( DWORD )-1 )
+	{
+		if( GetThreadContext( hThread, &ctx ) )
+		{
+			gotContext = true;
+#if defined(_M_X64) || defined(_M_AMD64)
+			origRsp = ctx.Rsp;
+			copiedBytes = CopyStackSnapshotSafe( origRsp, stackSnapshot, sizeof( stackSnapshot ) );
+#endif
+		}
+		ResumeThread( hThread );
+	}
+
+	if( !gotContext )
+	{
+		return 0;
+	}
+
+#if defined(_M_X64) || defined(_M_AMD64)
+	return UnwindContextFromSnapshotX64( &ctx, stackSnapshot, copiedBytes, origRsp, outPcs, maxFrames );
+#else
+	outPcs[0] = ( DWORD64 )ctx.Eip;
+	return 1;
+#endif
+}
+
+static void WatchdogAppendFmt( char* dst, int dstSize, int& used, const char* fmt, ... )
+{
+	if( dst == NULL || dstSize <= 1 || used < 0 || used >= dstSize - 1 )
+	{
+		return;
+	}
+	va_list args;
+	va_start( args, fmt );
+	const int written = vsnprintf( dst + used, static_cast<size_t>( dstSize - used ), fmt, args );
+	va_end( args );
+	if( written > 0 )
+	{
+		if( written >= dstSize - used )
+		{
+			used = dstSize - 1;
+		}
+		else
+		{
+			used += written;
+		}
+	}
+	dst[dstSize - 1] = '\0';
+}
+
+static void AppendSymbolizedStack( char* dst, int dstSize, int& used, const char* label, const DWORD64* pcs, int count )
+{
+	if( used >= dstSize - 1 )
+	{
+		return;
+	}
+	WatchdogAppendFmt( dst, dstSize, used, "  [%s stack (%d frames)]\n", label, count );
+
+	HANDLE proc = GetCurrentProcess();
+	BYTE symStorage[sizeof( SYMBOL_INFO ) + 256];
+	SYMBOL_INFO* sym = reinterpret_cast< SYMBOL_INFO* >( symStorage );
+
+	for( int i = 0; i < count && used < dstSize - 1; i++ )
+	{
+		memset( sym, 0, sizeof( SYMBOL_INFO ) );
+		sym->SizeOfStruct = sizeof( SYMBOL_INFO );
+		sym->MaxNameLen = 255;
+
+		DWORD64 disp = 0;
+		const char* symName = "<unknown>";
+		if( g_wdSymInitialized && SymFromAddr( proc, pcs[i], &disp, sym ) )
+		{
+			symName = sym->Name;
+		}
+
+		IMAGEHLP_LINE64 line = {};
+		line.SizeOfStruct = sizeof( IMAGEHLP_LINE64 );
+		DWORD lineDisp = 0;
+		if( g_wdSymInitialized && SymGetLineFromAddr64( proc, pcs[i], &lineDisp, &line ) && line.FileName != NULL )
+		{
+			WatchdogAppendFmt( dst, dstSize, used, "    #%02d 0x%016llx %s+0x%llx (%s:%lu)\n",
+							   i, ( unsigned long long )pcs[i], symName, ( unsigned long long )disp, line.FileName, ( unsigned long )line.LineNumber );
+		}
+		else
+		{
+			WatchdogAppendFmt( dst, dstSize, used, "    #%02d 0x%016llx %s+0x%llx\n",
+							   i, ( unsigned long long )pcs[i], symName, ( unsigned long long )disp );
+		}
+	}
+}
+
+static DWORD WINAPI RenderWatchdogThreadProc( LPVOID )
+{
+	uint32 lastReportedHb = 0;
+	uint64 lastReportUs = 0;
+
+	while( !g_wdStop.load( std::memory_order_acquire ) )
+	{
+		WaitForSingleObject( g_wdWakeEvent, 500 );
+		if( g_wdStop.load( std::memory_order_acquire ) )
+		{
+			break;
+		}
+		if( IsDebuggerPresent() )
+		{
+			continue;
+		}
+
+		const int phase = g_wdPhase.load( std::memory_order_acquire );
+		if( phase == 0 )
+		{
+			lastReportedHb = 0;
+			lastReportUs = 0;
+			continue;
+		}
+
+		const uint32 hb = g_wdHeartbeat.load( std::memory_order_acquire );
+		const uint64 enterUs = g_wdEnterUs.load( std::memory_order_relaxed );
+		const uint64 nowUs = Sys_Microseconds();
+		if( enterUs == 0 || nowUs <= enterUs || ( nowUs - enterUs ) < RENDER_WATCHDOG_STALL_US )
+		{
+			continue;
+		}
+
+		// Re-check phase/heartbeat to avoid capturing a call that already exited.
+		if( g_wdPhase.load( std::memory_order_acquire ) != phase || g_wdHeartbeat.load( std::memory_order_acquire ) != hb )
+		{
+			continue;
+		}
+
+		if( hb == lastReportedHb && lastReportUs != 0 && ( nowUs - lastReportUs ) < RENDER_WATCHDOG_REPEAT_US )
+		{
+			continue;
+		}
+
+		// Step 1: Capture CONTEXT + raw stack snapshot while suspended, then unwind AFTER ResumeThread.
+		DWORD64 mainPcs[RENDER_WATCHDOG_MAX_FRAMES] = {};
+		DWORD64 gamePcs[RENDER_WATCHDOG_MAX_FRAMES] = {};
+		const int mainCount = CaptureSuspendedThreadStack( g_wdMainThread, mainPcs, RENDER_WATCHDOG_MAX_FRAMES );
+		const int gameCount = CaptureSuspendedThreadStack( g_wdGameThread, gamePcs, RENDER_WATCHDOG_MAX_FRAMES );
+
+		// Step 2: Symbolize AFTER all threads have resumed.
+		if( !g_wdSymInitialized )
+		{
+			SymSetOptions( SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES );
+			g_wdSymInitialized = ( SymInitialize( GetCurrentProcess(), NULL, TRUE ) != FALSE );
+		}
+
+		char localReport[4096];
+		localReport[0] = '\0';
+		const char* phaseName = ( phase == 1 ) ? "SwapCommandBuffers/Present" : "RenderCommandBuffers/GPU";
+		const double stallSec = ( double )( nowUs - enterUs ) * 1e-6;
+		int used = 0;
+		WatchdogAppendFmt( localReport, ( int )sizeof( localReport ), used,
+						   "RENDER WATCHDOG: Main/Render thread stalled %.2fs in %s (frame=%d)\n",
+						   stallSec, phaseName, idLib::frameNumber );
+		AppendSymbolizedStack( localReport, ( int )sizeof( localReport ), used, "Main/Render", mainPcs, mainCount );
+		if( gameCount > 0 )
+		{
+			AppendSymbolizedStack( localReport, ( int )sizeof( localReport ), used, "Game/Draw", gamePcs, gameCount );
+		}
+
+		OutputDebugStringA( localReport );
+		fputs( localReport, stderr );
+		fflush( stderr );
+
+		if( !g_wdReportReady.load( std::memory_order_acquire ) )
+		{
+			const size_t copyLen = ( used > 0 && ( size_t )used < sizeof( g_wdReportBuf ) ) ? ( size_t )used : ( sizeof( g_wdReportBuf ) - 1 );
+			memcpy( g_wdReportBuf, localReport, copyLen );
+			g_wdReportBuf[copyLen] = '\0';
+			g_wdReportReady.store( true, std::memory_order_release );
+		}
+
+		lastReportedHb = hb;
+		lastReportUs = nowUs;
+	}
+	return 0;
+}
+
+static void EnsureRenderWatchdogStarted( uintptr_t gameThreadHandle )
+{
+	if( g_wdStarted )
+	{
+		return;
+	}
+	g_wdStarted = true;
+	g_wdStop.store( false, std::memory_order_release );
+	g_wdWakeEvent = CreateEvent( NULL, TRUE, FALSE, NULL );
+	if( g_wdWakeEvent == NULL )
+	{
+		g_wdStarted = false;
+		return;
+	}
+	HANDLE proc = GetCurrentProcess();
+	const DWORD access = THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION;
+	DuplicateHandle( proc, GetCurrentThread(), proc, &g_wdMainThread, access, FALSE, 0 );
+	if( gameThreadHandle != 0 )
+	{
+		DuplicateHandle( proc, ( HANDLE )gameThreadHandle, proc, &g_wdGameThread, access, FALSE, 0 );
+	}
+	// P0-3: Use standard 1 MB stack so dbghelp.dll SymInitialize/SymFromAddr and stack snapshots never overflow.
+	g_wdThread = CreateThread( NULL, 0, RenderWatchdogThreadProc, NULL, 0, NULL );
+}
+
+static void FlushRenderWatchdogReport()
+{
+	if( g_wdReportReady.load( std::memory_order_acquire ) )
+	{
+		common->Warning( "%s", g_wdReportBuf );
+		g_wdReportReady.store( false, std::memory_order_release );
+	}
+}
+
+void ShutdownRenderWatchdog()
+{
+	if( !g_wdStarted )
+	{
+		return;
+	}
+	g_wdPhase.store( 0, std::memory_order_release );
+	g_wdStop.store( true, std::memory_order_release );
+	if( g_wdWakeEvent != NULL )
+	{
+		SetEvent( g_wdWakeEvent );
+	}
+	if( g_wdThread != NULL )
+	{
+		const DWORD waitRes = WaitForSingleObject( g_wdThread, 5000 );
+		if( waitRes != WAIT_OBJECT_0 )
+		{
+			// P0-3: Watchdog thread did not exit in time; keep handles and dbghelp state alive to avoid UAF.
+			g_wdStarted = false;
+			return;
+		}
+		CloseHandle( g_wdThread );
+		g_wdThread = NULL;
+	}
+	if( g_wdWakeEvent != NULL )
+	{
+		CloseHandle( g_wdWakeEvent );
+		g_wdWakeEvent = NULL;
+	}
+	if( g_wdMainThread != NULL )
+	{
+		CloseHandle( g_wdMainThread );
+		g_wdMainThread = NULL;
+	}
+	if( g_wdGameThread != NULL )
+	{
+		CloseHandle( g_wdGameThread );
+		g_wdGameThread = NULL;
+	}
+	if( g_wdSymInitialized )
+	{
+		SymCleanup( GetCurrentProcess() );
+		g_wdSymInitialized = false;
+	}
+	g_wdStarted = false;
+}
+#else
+static void EnsureRenderWatchdogStarted( uintptr_t ) {}
+static void FlushRenderWatchdogReport() {}
+void ShutdownRenderWatchdog() {}
+#endif
 
 
 //puncho - P2b.0.1g: NOCHEAT, as a cvar without it is a cheat that every multiplayer map load resets
@@ -802,6 +1438,18 @@ idCommonLocal::Draw
 */
 void idCommonLocal::Draw()
 {
+	// P1-PACER-HUD: When TakeScreenshot() calls Draw() out-of-sequence inside RunEventLoop(),
+	// suppress false views=0 hitch autopsy logs for the screenshot & settling frames and ensure
+	// finishSyncTime is not stale relative to mainFrameTiming.
+	if( renderSystem != NULL && renderSystem->IsTakingScreenshot() )
+	{
+		g_hitchSnap.graceFrames = Max( g_hitchSnap.graceFrames, 3 );
+		if( frameTiming.finishSyncTime < mainFrameTiming.finishSyncTime_EndFrame )
+		{
+			frameTiming.finishSyncTime = Sys_Microseconds();
+		}
+	}
+
 	// debugging tool to test frame dropping behavior
 	if( com_sleepDraw.GetInteger() )
 	{
@@ -1046,6 +1694,12 @@ void idCommonLocal::UpdateScreen( bool captureToImage, bool releaseMouse )
 	materialBakeSoundLevel = -1.0f;
 	// ---- END TRACK J ----
 
+	// P1-PACER-HUD: Update finishSyncTime BEFORE Draw() so out-of-sequence UpdateScreen() calls
+	// (e.g. console commands / screenshots inside RunEventLoop before Frame's SwapCommandBuffers)
+	// never leave frameTiming.finishSyncTime older than mainFrameTiming and produce negative HUD Sync/Total.
+	frameTiming.finishSyncTime = Sys_Microseconds();
+	g_hitchSnap.graceFrames = Max( g_hitchSnap.graceFrames, 3 );
+
 	// build all the draw commands without running a new game tic
 	Draw();
 	frameTiming.finishDrawTime = Sys_Microseconds();    // SRS - Added frame timing for out-of-sequence updates (e.g. used in timedemo "twice" mode)
@@ -1174,6 +1828,11 @@ void idCommonLocal::Frame()
 
 		// This is the only place this is incremented
 		idLib::frameNumber++;
+
+		// WP-RR8 (T1.4 & T1.12): Sync VRR/display pacing state and pump render stall watchdog.
+		Sys_SyncDisplayPacingState();
+		EnsureRenderWatchdogStarted( gameThread.GetThreadHandle() );
+		FlushRenderWatchdogReport();
 
 		//OPTICK_TAG( "N", idLib::frameNumber );
 
@@ -1320,6 +1979,7 @@ void idCommonLocal::Frame()
 		frameSynchronous = !com_smp.GetBool() || com_editors != 0 || SystemOptions::IsOpen();
 		if( !frameSynchronous )
 		{
+			scopedRenderWatchdogPhase_t wdScope( 1 );
 			renderCommands = renderSystem->SwapCommandBuffers( &time_frontend, &time_backend, &time_moc, &time_gpu, &stats_backend, &stats_frontend );
 		}
 		else
@@ -1329,6 +1989,7 @@ void idCommonLocal::Frame()
 			//puncho - E-R43-18 (2R R4.3 follow-up): the first frame after com_smp goes from 1 to 0 finds the game thread's
 			// frame still waiting, and the game's draw below would go into the same frame memory: it is drawn first
 			DrawPendingFrame();
+			scopedRenderWatchdogPhase_t wdScope( 1 );
 			renderSystem->SwapCommandBuffers_FinishRendering( &time_frontend, &time_backend, &time_moc, &time_gpu, &stats_backend, &stats_frontend );
 		}
 		frameTiming.finishSyncTime = Sys_Microseconds();
@@ -1389,95 +2050,347 @@ void idCommonLocal::Frame()
 
 			OPTICK_CATEGORY( "Wait for Frame", Optick::Category::Wait );
 
-			for( ;; )
+			static bool		s_wasSubMsPacer = false;
+			static uint64	s_lastPacerMicroSec = 0;
+			static uint64	s_pacerOriginUs = 0;
+			static double	s_pacerDeadlineRelUs = 0.0;
+			static double	s_gameTimeResidualUs = 0.0;
+			static double	s_vsyncSimDebtUs = 0.0;
+			static bool		s_hwVsyncBypassDisabled = false;
+			static int		s_lastVsyncInterval = -1;
+			static double	s_lastDisplayHz = 0.0;
+			static bool		s_lastActiveApp = false;
+			static int		s_lastVrrPacing = -1;
+
+			if( r_vrrPacing.GetInteger() != 0 )
 			{
-				const int thisFrameTime = Sys_Milliseconds();
-				static int lastFrameTime = thisFrameTime;	// initialized only the first time
-				const int deltaMilliseconds = thisFrameTime - lastFrameTime;
-				lastFrameTime = thisFrameTime;
+				// WP-RR8 (T1.4): Sub-ms QPC frame pacer with high-res waitable timer (deadline - 0.6 ms)
+				// + spin finish, drift-free rational refresh divisor lock on fixed panels, and overrun reset.
+				double targetHz = Max( 1.0, ( double )com_engineHz_latched );
+				double displayHz = 0.0;
+				if( glConfig.displayRefreshNumerator > 0 && glConfig.displayRefreshDenominator > 0 )
+				{
+					displayHz = ( double )glConfig.displayRefreshNumerator / ( double )glConfig.displayRefreshDenominator;
+				}
+				else if( glConfig.displayFrequency > 0 )
+				{
+					displayHz = ( double )glConfig.displayFrequency;
+				}
 
-				// if there was a large gap in time since the last frame, or the frame
-				// rate is very very low, limit the number of frames we will run
-				const int clampedDeltaMilliseconds = Min( deltaMilliseconds, com_deltaTimeClamp.GetInteger() );
+				const int curVsyncInterval = r_swapInterval.GetInteger();
+				const int curVrrPacing = r_vrrPacing.GetInteger();
+				const bool curActiveApp = com_activeApp.GetBool();
+				if( curVsyncInterval != s_lastVsyncInterval
+						|| fabs( displayHz - s_lastDisplayHz ) > 0.05
+						|| curVrrPacing != s_lastVrrPacing
+						|| ( curActiveApp && !s_lastActiveApp ) )
+				{
+					s_vsyncSimDebtUs = 0.0;
+					s_hwVsyncBypassDisabled = false;
+				}
+				s_lastVsyncInterval = curVsyncInterval;
+				s_lastDisplayHz = displayHz;
+				s_lastVrrPacing = curVrrPacing;
+				s_lastActiveApp = curActiveApp;
 
-				gameTimeResidual += clampedDeltaMilliseconds * timescale.GetFloat();
+				const double ts = Max( 0.001, ( double )timescale.GetFloat() );
+				if( !IsMultiplayer() && !glConfig.displayIsVRR && displayHz >= 24.0 && curActiveApp && fabs( ts - 1.0 ) < 1e-4 )
+				{
+					const double ratio = displayHz / targetHz;
+					const double nearestDiv = floor( ratio + 0.5 );
+					if( nearestDiv >= 1.0 && fabs( ratio - nearestDiv ) / nearestDiv < 0.015 )
+					{
+						targetHz = displayHz / nearestDiv;
+					}
+				}
 
-				// InputReplay bench mode: uncapped 1:1 tic-to-render-frame without pacing sleep
+				const double periodUs = 1000000.0 / targetHz;
+				const double maxClampUs = ( double )Max( 1, com_deltaTimeClamp.GetInteger() ) * 1000.0;
+
+				const uint64 entryUs = Sys_Microseconds();
+				const bool isFirstPacerSample = ( !s_wasSubMsPacer || s_lastPacerMicroSec == 0 || entryUs < s_lastPacerMicroSec );
+				if( isFirstPacerSample )
+				{
+					s_wasSubMsPacer = true;
+					s_lastPacerMicroSec = entryUs;
+					s_pacerOriginUs = entryUs;
+					s_pacerDeadlineRelUs = 0.0;
+					s_gameTimeResidualUs = ( double )gameTimeResidual * 1000.0;
+				}
+
+				const bool hwVsyncPaced = !s_hwVsyncBypassDisabled
+										  && ( deviceManager != NULL )
+										  && ( ( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12
+												 && cvarSystem->GetCVarInteger( "r_dxMaxFrameLatency" ) > 0 )
+											   || deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN );
+
 				if( InputReplay_IsPlaying() && mapSpawned && !pauseGame && InputReplay_IsBenchUncapped() )
 				{
+					// InputReplay bench mode: uncapped 1:1 tic-to-render-frame without pacing sleep
 					numGameFrames = 1;
 					gameFrame += 1;
 					gameTimeResidual = 0;
-					break;
+					s_gameTimeResidualUs = 0.0;
+					s_lastPacerMicroSec = entryUs;
+					s_pacerOriginUs = entryUs;
+					s_pacerDeadlineRelUs = 0.0;
+					s_vsyncSimDebtUs = 0.0;
 				}
-
-				// don't run any frames when paused
-				/*
-				RB moved down
-
-				if( pauseGame )
-				{
-					gameFrame++;
-					gameTimeResidual = 0;
-					break;
-				}
-				*/
-
-				// debug cvar to force multiple game tics
-				if( com_fixedTic.GetInteger() > 0 )
+				else if( com_fixedTic.GetInteger() > 0 )
 				{
 					numGameFrames = com_fixedTic.GetInteger();
 					gameFrame += numGameFrames;
 					gameTimeResidual = 0;
-					break;
+					s_gameTimeResidualUs = 0.0;
+					s_lastPacerMicroSec = entryUs;
+					s_pacerOriginUs = entryUs;
+					s_pacerDeadlineRelUs = 0.0;
+					s_vsyncSimDebtUs = 0.0;
 				}
-
-				if( syncNextGameFrame )
+				else if( syncNextGameFrame )
 				{
-					// don't sleep at all
 					syncNextGameFrame = false;
 					gameFrame++;
 					numGameFrames++;
 					gameTimeResidual = 0;
-					break;
+					s_gameTimeResidualUs = 0.0;
+					s_lastPacerMicroSec = entryUs;
+					s_pacerOriginUs = entryUs;
+					s_pacerDeadlineRelUs = 0.0;
+					s_vsyncSimDebtUs = 0.0;
 				}
+				else if( hwVsyncPaced
+						 && !IsMultiplayer()
+						 && curVsyncInterval == 2 && !glConfig.displayIsVRR && curActiveApp
+						 && displayHz >= 24.0 && fabs( targetHz - displayHz ) < 0.5 && fabs( ts - 1.0 ) < 1e-4 )
+				{
+					// Hardware VSync (DX12 waitable swapchain or Vulkan eFifo with r_swapInterval 2) at native
+					// fixed-refresh rate already paces presentation to VBlank inside SwapCommandBuffers/Present;
+					// skip CPU sleep to avoid phase-ratcheting, while tracking sim-time conservation debt to
+					// catch driver-forced VSync off / Fast Sync / non-blocking Present.
+					const double deltaUs = ( entryUs >= s_lastPacerMicroSec ) ? ( double )( entryUs - s_lastPacerMicroSec ) : 0.0;
+					s_lastPacerMicroSec = entryUs;
+					const double clampedDeltaUs = Min( deltaUs, maxClampUs );
+					s_gameTimeResidualUs += clampedDeltaUs * ts;
+					const double preSnapResidualUs = s_gameTimeResidualUs;
 
+					if( s_gameTimeResidualUs >= periodUs * 0.90 && s_gameTimeResidualUs <= periodUs * 1.10 )
+					{
+						// Healthy single-VBlank cadence (within +/-10% jitter): emit exactly 1 tic with zero drift.
+						numGameFrames = 1;
+						gameFrame++;
+						s_gameTimeResidualUs = 0.0;
+					}
+					else
+					{
+						while( s_gameTimeResidualUs >= periodUs )
+						{
+							s_gameTimeResidualUs -= periodUs;
+							gameFrame++;
+							numGameFrames++;
+						}
+						if( numGameFrames > 0 && s_gameTimeResidualUs >= periodUs * 0.95 )
+						{
+							// Multi-VBlank frame waking slightly shy of an integer multiple of periodUs: complete the tic.
+							s_gameTimeResidualUs = 0.0;
+							gameFrame++;
+							numGameFrames++;
+						}
+						else if( numGameFrames == 0 )
+						{
+							// Early VBlank wake / swapchain FIFO refill: emit 1 tic without sleeping in-branch so
+							// the hardware swapchain FIFO fills naturally; sim-time debt below catches broken VSync.
+							numGameFrames = 1;
+							gameFrame++;
+							s_gameTimeResidualUs = 0.0;
+						}
+					}
+
+					if( !isFirstPacerSample )
+					{
+						const double errUs = ( ( double )numGameFrames * periodUs + s_gameTimeResidualUs ) - preSnapResidualUs;
+						s_vsyncSimDebtUs = Max( 0.0, s_vsyncSimDebtUs + errUs - periodUs * 0.005 );
+						if( s_vsyncSimDebtUs > periodUs * 4.5 )
+						{
+							s_hwVsyncBypassDisabled = true;
+						}
+					}
+
+					gameTimeResidual = ( int )( s_gameTimeResidualUs * 0.001 );
+					s_pacerOriginUs = entryUs;
+					s_pacerDeadlineRelUs = 0.0;
+				}
+				else
+				{
+					const double realStepUs = periodUs / ts;
+					bool waitedForDeadline = false;
+
+					if( !com_noSleep.GetBool() )
+					{
+						// Couple the sleep deadline to the accumulated game-time residual so residual
+						// carryover cannot drift independently of s_pacerDeadlineRelUs and cause 2-tic spikes.
+						const double elapsedSinceLastUs = ( entryUs >= s_lastPacerMicroSec ) ? ( double )( entryUs - s_lastPacerMicroSec ) : 0.0;
+						const double projResUs = s_gameTimeResidualUs + Min( elapsedSinceLastUs, maxClampUs ) * ts;
+						if( projResUs >= periodUs )
+						{
+							// A full game tic is already due: do not sleep; re-anchor phase cleanly.
+							s_pacerOriginUs = entryUs;
+							s_pacerDeadlineRelUs = 0.0;
+							waitedForDeadline = false;
+						}
+						else
+						{
+							const double neededFromEntryUs = ( periodUs - projResUs ) / ts;
+							s_pacerDeadlineRelUs += realStepUs;
+							const double nowRelUs = ( entryUs >= s_pacerOriginUs ) ? ( double )( entryUs - s_pacerOriginUs ) : 0.0;
+							const double coupledDeadlineRelUs = nowRelUs + neededFromEntryUs;
+							if( nowRelUs >= s_pacerDeadlineRelUs )
+							{
+								s_pacerOriginUs = entryUs;
+								s_pacerDeadlineRelUs = neededFromEntryUs;
+							}
+							else if( s_pacerDeadlineRelUs > coupledDeadlineRelUs )
+							{
+								s_pacerDeadlineRelUs = coupledDeadlineRelUs;
+							}
+							const uint64 targetUs = s_pacerOriginUs + ( uint64 )llround( s_pacerDeadlineRelUs );
+							PacerSleepUntilUs( targetUs );
+							waitedForDeadline = true;
+						}
+					}
+
+					for( ;; )
+					{
+						const uint64 wakeUs = Sys_Microseconds();
+						const double deltaUs = ( wakeUs >= s_lastPacerMicroSec ) ? ( double )( wakeUs - s_lastPacerMicroSec ) : 0.0;
+						s_lastPacerMicroSec = wakeUs;
+
+						const double clampedDeltaUs = Min( deltaUs, maxClampUs );
+						s_gameTimeResidualUs += clampedDeltaUs * ts;
+
+						if( waitedForDeadline && s_gameTimeResidualUs < periodUs && s_gameTimeResidualUs >= periodUs * 0.90 )
+						{
+							s_gameTimeResidualUs = periodUs;
+						}
+						waitedForDeadline = false;
+
+						while( s_gameTimeResidualUs >= periodUs )
+						{
+							s_gameTimeResidualUs -= periodUs;
+							gameFrame++;
+							numGameFrames++;
+						}
+
+						if( numGameFrames > 0 )
+						{
+							break;
+						}
+
+						if( com_noSleep.GetBool() )
+						{
+							numGameFrames = 1;
+							gameFrame += numGameFrames;
+							s_gameTimeResidualUs = 0.0;
+							s_pacerOriginUs = wakeUs;
+							s_pacerDeadlineRelUs = 0.0;
+							break;
+						}
+
+						const double needUs = Max( 100.0, ( periodUs - s_gameTimeResidualUs ) / ts );
+						const uint64 targetUs = wakeUs + ( uint64 )llround( needUs );
+						PacerSleepUntilUs( targetUs );
+						s_pacerOriginUs = targetUs;
+						s_pacerDeadlineRelUs = 0.0;
+						waitedForDeadline = true;
+					}
+
+					gameTimeResidual = ( int )( s_gameTimeResidualUs * 0.001 );
+				}
+			}
+			else
+			{
+				s_wasSubMsPacer = false;
+				s_vsyncSimDebtUs = 0.0;
+				s_hwVsyncBypassDisabled = false;
+				s_lastVrrPacing = 0;
 				for( ;; )
 				{
-					// How much time to wait before running the next frame,
-					// based on com_engineHz
-					const int frameDelay = FRAME_TO_MSEC( gameFrame + 1 ) - FRAME_TO_MSEC( gameFrame );
-					if( gameTimeResidual < frameDelay )
+					const int thisFrameTime = Sys_Milliseconds();
+					static int lastFrameTime = thisFrameTime;	// initialized only the first time
+					const int deltaMilliseconds = thisFrameTime - lastFrameTime;
+					lastFrameTime = thisFrameTime;
+
+					// if there was a large gap in time since the last frame, or the frame
+					// rate is very very low, limit the number of frames we will run
+					const int clampedDeltaMilliseconds = Min( deltaMilliseconds, com_deltaTimeClamp.GetInteger() );
+
+					gameTimeResidual += clampedDeltaMilliseconds * timescale.GetFloat();
+
+					// InputReplay bench mode: uncapped 1:1 tic-to-render-frame without pacing sleep
+					if( InputReplay_IsPlaying() && mapSpawned && !pauseGame && InputReplay_IsBenchUncapped() )
 					{
+						numGameFrames = 1;
+						gameFrame += 1;
+						gameTimeResidual = 0;
 						break;
 					}
-					gameTimeResidual -= frameDelay;
-					gameFrame++;
-					numGameFrames++;
-					// if there is enough residual left, we may run additional frames
-				}
 
-				if( numGameFrames > 0 )
-				{
-					// ready to actually run them
-					break;
-				}
+					// debug cvar to force multiple game tics
+					if( com_fixedTic.GetInteger() > 0 )
+					{
+						numGameFrames = com_fixedTic.GetInteger();
+						gameFrame += numGameFrames;
+						gameTimeResidual = 0;
+						break;
+					}
 
-				// if we are vsyncing, we always want to run at least one game
-				// frame and never sleep, which might happen due to scheduling issues
-				// if we were just looking at real time.
-				if( com_noSleep.GetBool() )
-				{
-					numGameFrames = 1;
-					gameFrame += numGameFrames;
-					gameTimeResidual = 0;
-					break;
-				}
+					if( syncNextGameFrame )
+					{
+						// don't sleep at all
+						syncNextGameFrame = false;
+						gameFrame++;
+						numGameFrames++;
+						gameTimeResidual = 0;
+						break;
+					}
 
-				// not enough time has passed to run a frame, as might happen if
-				// we don't have vsync on, or the monitor is running at 120hz while
-				// com_engineHz is 60, so sleep a bit and check again
-				Sys_Sleep( 0 );
+					for( ;; )
+					{
+						// How much time to wait before running the next frame,
+						// based on com_engineHz
+						const int frameDelay = FRAME_TO_MSEC( gameFrame + 1 ) - FRAME_TO_MSEC( gameFrame );
+						if( gameTimeResidual < frameDelay )
+						{
+							break;
+						}
+						gameTimeResidual -= frameDelay;
+						gameFrame++;
+						numGameFrames++;
+						// if there is enough residual left, we may run additional frames
+					}
+
+					if( numGameFrames > 0 )
+					{
+						// ready to actually run them
+						break;
+					}
+
+					// if we are vsyncing, we always want to run at least one game
+					// frame and never sleep, which might happen due to scheduling issues
+					// if we were just looking at real time.
+					if( com_noSleep.GetBool() )
+					{
+						numGameFrames = 1;
+						gameFrame += numGameFrames;
+						gameTimeResidual = 0;
+						break;
+					}
+
+					// not enough time has passed to run a frame, as might happen if
+					// we don't have vsync on, or the monitor is running at 120hz while
+					// com_engineHz is 60, so sleep a bit and check again
+					Sys_Sleep( 0 );
+				}
 			}
 		}
 
@@ -1560,6 +2473,10 @@ void idCommonLocal::Frame()
 
 		// get the previous usercmd for bypassed head tracking transform
 		const usercmd_t	previousCmd = usercmdGen->GetCurrentUsercmd();
+
+		// WP-RR8 (T1.2): Just-in-time pre-frontend RawInput drain right before building the usercmd
+		// so the latest raw mouse reports feed GameTic -> R_RenderView without any post-frontend rotation.
+		Sys_DrainRawMouseInput();
 
 		// build a new usercmd
 		int deviceNum = session->GetSignInManager().GetMasterInputDevice();
@@ -1676,7 +2593,10 @@ void idCommonLocal::Frame()
 		// Run the render back end, getting the GPU busy with new commands
 		// ASAP to minimize the pipeline bubble.
 		//----------------------------------------
-		renderSystem->RenderCommandBuffers( renderCommands );
+		{
+			scopedRenderWatchdogPhase_t wdScope( 2 );
+			renderSystem->RenderCommandBuffers( renderCommands );
+		}
 		if( com_sleepRender.GetInteger() > 0 )
 		{
 			// debug tool to test frame adaption
@@ -1795,6 +2715,73 @@ void idCommonLocal::Frame()
 		mapMainAllocations = Mem_GetAllocationCount() - frameAllocStart;
 		LogMapRows( numGameFrames, concurrencyStats ); //puncho - P0
 		LogGateTiming( numGameFrames );
+
+		// WP-RR8 (T1.12): Always-armed per-frame counter-delta hitch autopsy.
+		{
+			const uint64 hitchNowUs = Sys_Microseconds();
+			renderHitchCounters_t curRenderCounters = {};
+			R_GetHitchCounters( curRenderCounters );
+			const uint64 curFeWaitUs = ParallelJob_GetFrontendWaitMicroSec();
+			const uint64 curBakeCount = R_GetBakeCount();
+			const bool activeAppNow = com_activeApp.GetBool();
+			const float thresholdMs = com_hitchThresholdMs.GetFloat();
+			const bool loadingOrPaused = pauseGame || !mapSpawned || loadTransition != 0 || insideExecuteMapChange
+										 || loadGUI != NULL || LoadPacifierRunning() || loadPacifierBinarizeActive || !activeAppNow
+										 || R_IsTakingEnvprobe() || R_IsBaking() || R_IsPipelineWarmUpActive() || renderSystem->IsTakingScreenshot();
+
+			if( !g_hitchSnap.valid || g_hitchSnap.mapSpawned != mapSpawned || g_hitchSnap.activeApp != activeAppNow
+					|| g_hitchSnap.bakeCount != curBakeCount || loadingOrPaused )
+			{
+				g_hitchSnap.graceFrames = 3;
+			}
+			else if( g_hitchSnap.graceFrames > 0 )
+			{
+				g_hitchSnap.graceFrames--;
+			}
+			else if( thresholdMs > 0.0f && hitchNowUs > g_hitchSnap.frameEndUs )
+			{
+				const double frameMs = ( double )( hitchNowUs - g_hitchSnap.frameEndUs ) * 0.001;
+				const double expectedPeriodMs = ( com_engineHz_latched > 1.0f ) ? ( 1000.0 / ( double )com_engineHz_latched ) : 16.67;
+				if( frameMs > ( double )thresholdMs && frameMs > expectedPeriodMs + 10.0 )
+				{
+					const uint64 dPso = curRenderCounters.pipelineCompiles - g_hitchSnap.pipelineCompiles;
+					const uint64 dPsoUs = curRenderCounters.pipelineCompileUs - g_hitchSnap.pipelineCompileUs;
+					const uint64 dImgBytes = curRenderCounters.imageLoadBytes - g_hitchSnap.imageLoadBytes;
+					const uint64 dVma = curRenderCounters.vmaAllocs - g_hitchSnap.vmaAllocs;
+					const uint64 dTex = curRenderCounters.gpuTexAllocs - g_hitchSnap.gpuTexAllocs;
+					const uint64 dFeWaitUs = curFeWaitUs - g_hitchSnap.frontendJobWaitUs;
+					const uint64 syncBlockUs = ( frameTiming.finishSyncTime >= frameTiming.startSyncTime ) ? ( frameTiming.finishSyncTime - frameTiming.startSyncTime ) : 0;
+					const uint64 renderCpuUs = ( frameTiming.finishRenderTime >= frameTiming.startRenderTime ) ? ( frameTiming.finishRenderTime - frameTiming.startRenderTime ) : 0;
+					const int subViews = Max( 0, stats_frontend.c_numViews - 1 );
+
+					Printf( "HITCH frame=%d total=%.2fms (thr=%.1fms) | syncBlock=%.2fms feWait=%.2fms prevFe=%.2fms prevRb=%.2fms prevGpu=%.2fms renderCpu=%.2fms game=%dms | pso=%llu(%.2fms) imgLoad=%lluKB vma=%llu tex=%llu | views=%d(sub=%d) shViews=%d shCache(reused=%d,patched=%d,rebuilt=%d,uncached=%d)\n",
+							idLib::frameNumber, frameMs, thresholdMs,
+							( double )syncBlockUs * 0.001, ( double )dFeWaitUs * 0.001,
+							( double )time_frontend * 0.001, ( double )time_backend * 0.001,
+							( double )time_gpu * 0.001, ( double )renderCpuUs * 0.001,
+							gameThread.GetThreadGameTime(),
+							( unsigned long long )dPso, ( double )dPsoUs * 0.001,
+							( unsigned long long )( dImgBytes / 1024ULL ),
+							( unsigned long long )dVma, ( unsigned long long )dTex,
+							stats_frontend.c_numViews, subViews, stats_backend.c_shadowViews,
+							stats_frontend.c_shadowCacheUnitsReused, stats_frontend.c_shadowCacheUnitsPatched,
+							stats_frontend.c_shadowCacheUnitsRebuilt, stats_frontend.c_shadowCacheUnitsUncached );
+				}
+			}
+
+			g_hitchSnap.frameEndUs = hitchNowUs;
+			g_hitchSnap.pipelineCompiles = curRenderCounters.pipelineCompiles;
+			g_hitchSnap.pipelineCompileUs = curRenderCounters.pipelineCompileUs;
+			g_hitchSnap.imageLoadBytes = curRenderCounters.imageLoadBytes;
+			g_hitchSnap.vmaAllocs = curRenderCounters.vmaAllocs;
+			g_hitchSnap.gpuTexAllocs = curRenderCounters.gpuTexAllocs;
+			g_hitchSnap.frontendJobWaitUs = curFeWaitUs;
+			g_hitchSnap.bakeCount = curBakeCount;
+			g_hitchSnap.mapSpawned = mapSpawned;
+			g_hitchSnap.activeApp = activeAppNow;
+			g_hitchSnap.valid = true;
+		}
+
 		mainFrameTiming = frameTiming;
 
 		session->GetSaveGameManager().Pump();

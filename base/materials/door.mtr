@@ -4,6 +4,7 @@
 
 textures/base_door/light_panel1
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_door/stedoorframe2.tga
 	bumpmap		textures/base_door/stedoorframe2_local.tga

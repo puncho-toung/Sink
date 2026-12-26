@@ -125,6 +125,7 @@ void ClearWorldLightGrids( idRenderWorldLocal* world )
 		return;
 	}
 	R_LightSetsFree( world );
+	world->lightGridEmissiveProxiesBaked = false;
 	world->loadedLightGridHasMapCRC = false;
 	world->loadedLightGridMapCRC = 0;
 	world->loadedLightGridSourceVersion = 0;
@@ -328,6 +329,7 @@ bool BuildBlgrPayload( const idRenderWorldLocal* world,
 					   uint32_t sourceVersion,
 					   bool hasMapCRC,
 					   uint32_t mapCRC,
+					   bool emissiveProxiesBaked,
 					   blgrPayloadBuild_t& out,
 					   idStr* outError )
 {
@@ -460,6 +462,10 @@ bool BuildBlgrPayload( const idRenderWorldLocal* world,
 #if STORE_LIGHTGRID_SHDATA
 	assetFlags |= BLGR_ASSET_FLAG_HAS_SH_DATA;
 #endif
+	if( emissiveProxiesBaked )
+	{
+		assetFlags |= BLGR_ASSET_FLAG_EMISSIVE_PROXIES;
+	}
 
 	uint32_t numLightSets = 0u;
 	uint32_t tableCRC = 0u;
@@ -882,6 +888,12 @@ bool CompareWorldLightGrids( const idRenderWorldLocal* a, const idRenderWorldLoc
 		outDiff.Format( "numPortalAreas mismatch (%d vs %d)", a->numPortalAreas, b->numPortalAreas );
 		return false;
 	}
+	if( a->lightGridEmissiveProxiesBaked != b->lightGridEmissiveProxiesBaked )
+	{
+		outDiff.Format( "lightGridEmissiveProxiesBaked mismatch (%d vs %d)",
+						a->lightGridEmissiveProxiesBaked ? 1 : 0, b->lightGridEmissiveProxiesBaked ? 1 : 0 );
+		return false;
+	}
 	for( int areaIdx = 0; areaIdx < a->numPortalAreas; ++areaIdx )
 	{
 		const LightGrid& ga = a->portalAreas[ areaIdx ].lightGrid;
@@ -1093,11 +1105,13 @@ bool BuildSyntheticBlgrWorldAndBuffer( scopedTempLightGridWorld_t& outWorld,
 		return false;
 	}
 
+	outWorld.world.lightGridEmissiveProxiesBaked = true;
 	const uint32_t mapCRC = R_LightGridMapCRC( outWorld.world.numPortalAreas, outWorld.world.portalAreas );
 	if( !addExtraRequiredSection )
 	{
 		idFile_Memory mem( "synth.blgr" );
-		if( !WriteUbcLightGridToMemory( &outWorld.world, &mem, 7u, true, mapCRC, false, 0, 0 ) )
+		if( !WriteUbcLightGridToMemory( &outWorld.world, &mem, 7u, true, mapCRC,
+										outWorld.world.lightGridEmissiveProxiesBaked, false, 0, 0 ) )
 		{
 			return false;
 		}
@@ -1107,7 +1121,8 @@ bool BuildSyntheticBlgrWorldAndBuffer( scopedTempLightGridWorld_t& outWorld,
 	}
 
 	blgrPayloadBuild_t payload;
-	if( !BuildBlgrPayload( &outWorld.world, 7u, true, mapCRC, payload, NULL ) )
+	if( !BuildBlgrPayload( &outWorld.world, 7u, true, mapCRC,
+						   outWorld.world.lightGridEmissiveProxiesBaked, payload, NULL ) )
 	{
 		return false;
 	}
@@ -1322,6 +1337,7 @@ bool WriteUbcLightGridToMemory( const idRenderWorldLocal* world,
 								uint32_t sourceVersion,
 								bool hasMapCRC,
 								uint32_t mapCRC,
+								bool emissiveProxiesBaked,
 								bool fromSourceCache,
 								int64_t sourceTimestamp,
 								uint64_t sourceLength,
@@ -1337,7 +1353,7 @@ bool WriteUbcLightGridToMemory( const idRenderWorldLocal* world,
 	}
 
 	blgrPayloadBuild_t payload;
-	if( !BuildBlgrPayload( world, sourceVersion, hasMapCRC, mapCRC, payload, outError ) )
+	if( !BuildBlgrPayload( world, sourceVersion, hasMapCRC, mapCRC, emissiveProxiesBaked, payload, outError ) )
 	{
 		return false;
 	}
@@ -1378,6 +1394,7 @@ bool WriteUbcLightGridAtomic( const char* relPath,
 							  uint32_t sourceVersion,
 							  bool hasMapCRC,
 							  uint32_t mapCRC,
+							  bool emissiveProxiesBaked,
 							  bool fromSourceCache,
 							  int64_t sourceTimestamp,
 							  uint64_t sourceLength,
@@ -1385,7 +1402,7 @@ bool WriteUbcLightGridAtomic( const char* relPath,
 							  idStr* outError )
 {
 	blgrPayloadBuild_t payload;
-	if( !BuildBlgrPayload( world, sourceVersion, hasMapCRC, mapCRC, payload, outError ) )
+	if( !BuildBlgrPayload( world, sourceVersion, hasMapCRC, mapCRC, emissiveProxiesBaked, payload, outError ) )
 	{
 		return false;
 	}
@@ -1865,6 +1882,7 @@ bool LoadUbcLightGridFromFile( idRenderWorldLocal* world,
 	world->loadedLightGridHasMapCRC = ( head.flags & BLGR_ASSET_FLAG_HAS_MAP_CRC ) != 0u;
 	world->loadedLightGridMapCRC = world->loadedLightGridHasMapCRC ? hdr.sourceCRC : 0u;
 	world->loadedLightGridSourceVersion = head.sourceVersion;
+	world->lightGridEmissiveProxiesBaked = ( head.flags & BLGR_ASSET_FLAG_EMISSIVE_PROXIES ) != 0u;
 	return true;
 }
 
@@ -2224,7 +2242,8 @@ void R_LightGridVerify_f( const idCmdArgs& args )
 
 		idFile_Memory mem( "lightgrid_verify.blgr" );
 		idStr err;
-		bool ok = WriteUbcLightGridToMemory( world, &mem, sourceVersion, true, mapCRC, false, 0, 0, &err );
+		bool ok = WriteUbcLightGridToMemory( world, &mem, sourceVersion, true, mapCRC,
+											 world->lightGridEmissiveProxiesBaked, false, 0, 0, &err );
 
 		if( ok )
 		{
@@ -2305,7 +2324,19 @@ void R_LightGridVerify_f( const idCmdArgs& args )
 			return LoadUbcLightGridFromFile( &tmp.world, &mf, "blgr_fuzz" );
 		};
 
-		const bool synthLoads = synthBuilt && tryLoadBuf( synthValidBuf );
+		bool synthLoads = false;
+		if( synthBuilt )
+		{
+			scopedTempLightGridWorld_t checkWorld;
+			idStr synthDiff;
+			if( checkWorld.CloneLayoutFrom( &synthTemplate.world, false, false ) )
+			{
+				idFile_Memory mf( "blgr_synth_check", reinterpret_cast<const char*>( synthValidBuf.data() ), ( int )synthValidBuf.size() );
+				mf.MakeReadOnly();
+				synthLoads = LoadUbcLightGridFromFile( &checkWorld.world, &mf, "blgr_synth_check" ) &&
+							 CompareWorldLightGrids( &synthTemplate.world, &checkWorld.world, synthDiff );
+			}
+		}
 		int fuzzTotal = 0;
 		int fuzzPassed = 0;
 		idStr firstFail;
@@ -2569,6 +2600,24 @@ void R_LightGridVerify_f( const idCmdArgs& args )
 				}
 				runFuzz( "probeSize_gt_max_edge", b );
 			}
+			// F20: Unknown assetFlags bit (1u << 5)
+			{
+				std::vector<byte> b = synthValidBuf;
+				ubcHeader_t ch;
+				std::memcpy( &ch, b.data(), sizeof( ch ) );
+				ch.assetFlags |= ( 1u << 5 );
+				std::memcpy( b.data(), &ch, sizeof( ch ) );
+				ubcSectionEntry_t sec;
+				if( FindRawUbcSection( b, BLGR_SEC_HEAD, sec ) )
+				{
+					blgrHead_t h;
+					std::memcpy( &h, b.data() + ( size_t )sec.offset, sizeof( h ) );
+					h.flags |= ( 1u << 5 );
+					std::memcpy( b.data() + ( size_t )sec.offset, &h, sizeof( h ) );
+				}
+				RecomputeUbcCRCs( b );
+				runFuzz( "unknown_assetFlags_bit5", b );
+			}
 		}
 
 		const bool fuzzOk = synthLoads && ( fuzzPassed == fuzzTotal ) && ( fuzzTotal >= 10 );
@@ -2660,6 +2709,7 @@ void R_LightGridTranscode_f( const idCmdArgs& args )
 	idFile_Memory mem( targetPath.c_str() );
 	idStr err;
 	if( !WriteUbcLightGridToMemory( world, &mem, sourceVersion, hasMapCRC, mapCRC,
+									world->lightGridEmissiveProxiesBaked,
 									isDerivedCache, ( int64_t )srcTs, srcLen, &err ) )
 	{
 		common->Warning( "lightGridTranscode: build failed (%s)", err.c_str() );

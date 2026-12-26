@@ -162,6 +162,7 @@ class idRenderBackend
 {
 	friend class Framebuffer;
 	friend class fhImmediateMode;
+	friend class BindingCache;
 
 public:
 	idRenderBackend();
@@ -177,10 +178,7 @@ public:
 	void				CheckCVars();
 
 	void				ClearCaches( bool keepPipelines = false );
-	void				WarmUpPipelines()
-	{
-		pipelineCache.WarmUp();
-	}
+	void				WarmUpPipelines();
 	static int			GetNumRenderPrograms();
 	static idStr		GetRenderProgramId( int index );
 
@@ -199,8 +197,10 @@ public:
 		return !viewHistoryCut && prevViewsValid;
 	}
 	void				DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter = false );
+	void				DrawElementsWithCountersInstanced( const drawSurf_t* surf, uint32_t baseInstance, uint32_t instanceCount, bool shadowCounter = false );
 	void				ResetGraphicsStateCache();
 	void				DropBindingSets();
+	void				EraseBindingCacheReferencing( nvrhi::IResource* resource );
 	void				InvalidateBoundImageSlot( int unit );
 	bool				CurrentProgramIsBuiltInHeatHaze() const;
 
@@ -210,6 +210,8 @@ private:
 	void				DrawFlickerBox();
 
 	void				GetCurrentBindingLayout( int bindingLayoutType );
+	bool				CanFastUpdateMaterialSet1( int bindingLayoutType ) const;
+	void				UpdateMaterialBindingSet1( int bindingLayoutType );
 	void				ResizeImages();
 
 	void				DrawViewInternal( const viewDef_t* viewDef, const int stereoEye );
@@ -217,13 +219,15 @@ private:
 	void				CopyRender( const void* data );
 
 	void				BindVariableStageImage( const textureStage_t* texture, const float* shaderRegisters, nvrhi::ICommandList* commandList );
-	void				PrepareStageTexturing( const shaderStage_t* pStage, const drawSurf_t* surf, int fogKind = -1 );	// V5e: fogKind, the stage's blend kind for a fog twin ( rpTexGen0Enabled.y )
+	void				PrepareStageTexturing( const shaderStage_t* pStage, const drawSurf_t* surf, int fogKind = -1, uint32 extraStageFlags = 0u, bool softActive = false, int softBlendRule = 0, int softDebugMode = 0 );	// V5e + WP-SFX1/WP-SFX2: centralized Set 4 upload
 	void				FinishStageTexturing( const shaderStage_t* pStage, const drawSurf_t* surf );
 
 	void				ResetViewportAndScissorToDefaultCamera( const viewDef_t* _viewDef );
 
 	void				FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs, int numDrawSurfs );
-	void				FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSurfs );
+	void				FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSurfs, bool reuseInstBatches = false );
+	void				FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int numDrawSurfs );
+	bool				GbufferOpaqueWillDraw( const drawSurf_t* surf, const idVec4& diffuseColor, const idVec4& specularColor );
 
 	void				T_BlendLight( const drawSurf_t* drawSurfs, const viewLight_t* vLight );
 	void				BlendLight( const drawSurf_t* drawSurfs, const drawSurf_t* drawSurfs2, const viewLight_t* vLight );
@@ -272,9 +276,9 @@ private:
 	// RB
 	void				AmbientPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool fillGbuffer,
 									 const int stereoEye = 0, const refractFilter_t refractFilter = REFRACT_FILTER_NONE,
-									 const bool openMainBlock = true );
+									 const bool openMainBlock = true, const bool mergeDepthWrite = false, const bool clearNormals = true );
 	bool				IsComplementVertexBlend( const idMaterial* mat, const float* regs, const idVec4& diffuseColor, const idVec4& specularColor );
-	void				SetGBufferInteractionState( const drawInteraction_t& din, bool gbufNormalFix, bool hasComplementBlend, int& gbufInteractionNum );
+	void				SetGBufferInteractionState( const drawInteraction_t& din, bool gbufNormalFix, bool hasComplementBlend, int& gbufInteractionNum, bool mergeDepthWrite = false, bool dualLayerSurf = false );
 
 	// ---- X0: renderer upgrade seams ----
 	bool				ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent,
@@ -284,6 +288,8 @@ private:
 
 	void				SetupShadowMapMatrices( viewLight_t* vLight, int side, idRenderMatrix& lightProjectionRenderMatrix, idRenderMatrix& lightViewRenderMatrix );
 	void				ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_t* vLight, int side, bool atlas, const byte* casterBits = NULL, int casterMask = 0, int casterWant = 0, const struct shadowCacheOp_t* cacheOp = NULL, Framebuffer* cacheTarget = NULL, const struct shadowCacheToroidalRect_t* cachePiece = NULL );
+	void				ShadowMapPassFastArray( const drawSurf_t* const* drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, bool atlas, const struct shadowCacheOp_t* cacheOp = NULL, Framebuffer* cacheTarget = NULL, const struct shadowCacheToroidalRect_t* cachePiece = NULL );
+	void				DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, const idRenderMatrix& lightProjectionRenderMatrix, const idRenderMatrix& lightViewRenderMatrix );
 	void				ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, const idRenderMatrix& lightProjectionRenderMatrix, const idRenderMatrix& lightViewRenderMatrix );
 	void				ShadowMapsForLightNoAtlas( const viewLight_t* vLight, Framebuffer* previousFramebuffer );
 
@@ -311,7 +317,7 @@ private:
 	void				CRTPostProcess();
 
 private:
-	void				GL_StartFrame();
+	bool				GL_StartFrame();
 	void				GL_EndFrame();
 
 public:
@@ -380,6 +386,11 @@ private:
 	ID_INLINE void		GL_Color( const idVec4& color )
 	{
 		GL_Color( color[0], color[1], color[2], color[3] );
+	}
+	void				GL_ColorLinear( float r, float g, float b, float a );
+	ID_INLINE void		GL_ColorLinear( const idVec4& color )
+	{
+		GL_ColorLinear( color[0], color[1], color[2], color[3] );
 	}
 
 //	void				GL_Color( float* color );
@@ -503,6 +514,8 @@ private:
 	nvrhi::IBuffer*					currentJointBuffer;
 	uint							currentJointOffset;
 	nvrhi::GraphicsPipelineHandle	currentPipeline;
+	PipelineKey						lastPipelineKey;
+	bool							lastPipelineKeyValid;
 
 	idStaticList<nvrhi::BindingSetHandle, nvrhi::c_MaxBindingLayouts> currentBindingSets;
 	idStaticList<idStaticList<nvrhi::BindingSetDesc, nvrhi::c_MaxBindingLayouts>, NUM_BINDING_LAYOUTS> pendingBindingSetDescs;
@@ -512,6 +525,9 @@ private:
 	// stack. Num() is the list's capacity: it grows by doubling and never shrinks. The two passes never run inside each
 	// other, and each has used the array before it returns
 	idList<const drawSurf_t*, TAG_RENDER>	perforatedScratch;
+	idList<const drawSurf_t*, TAG_RENDER>	gbufOpaqueScratch;
+	idList<const drawSurf_t*, TAG_RENDER>	nonGbufOpaqueScratch;
+	idList<const drawSurf_t*, TAG_RENDER>	nonGbufPerforatedScratch;
 
 	Framebuffer*					currentFrameBuffer;
 	Framebuffer*					lastFrameBuffer;
@@ -589,6 +605,7 @@ private:
 	idRenderMatrix					bloodPrevClipFromView;
 	idVec4							bloodChainParms;
 	int								ssrFrameIndex;			// the back end's count of main views that ran the pass's frame logic
+	int								ssrLastMainTrFrame;		// WP-RR2: prevents stereo eye 2 from double-incrementing ssrFrameIndex in the same tr.frameCount
 	void							SsrViewBegin( const viewDef_t* _viewDef, bool is3D );
 	void							SsrViewEnd( const viewDef_t* _viewDef );
 	bool							SsrUsesPlanarRays( const viewDef_t* _viewDef ) const;
@@ -606,6 +623,7 @@ private:
 	friend class PprPass;
 	bool							pprOpaqueView;			// WP-PPR1: main view has >= 1 planar opaque MF_PPR plane
 	bool							pprWantPrevColor;		// true when _pprPrevColor may be read by PprTraceOpaque
+	int								pprFallbackWantPrevFrames;	// WP-RR2: sticky frames to capture _pprPrevColor after pprRaysView && !rtRan
 	bool							pprTranslucentView;		// WP-PPR2: main view has >= 1 planar translucent MF_PPR plane
 	bool							pprTranslucentReady;	// WP-PPR2: CaptureSceneColorForRefractPpr + ExecuteTranslucent succeeded
 	nvrhi::ITexture*				pprCapturedSceneColor;	// H3: shared scene-color capture for translucent PPR & future refraction
@@ -642,7 +660,7 @@ private:
 	// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes & post-Forward+ distortion pass ----
 	FxVolumePass*					fxVolumePass;
 	friend class FxVolumePass;
-	void							DrawFxVolumePass( const viewDef_t* _viewDef, bool hiZBuiltThisView );
+	void							DrawFxVolumePass( const viewDef_t* _viewDef, bool hiZBuiltThisView, bool fxSoftDepthValid );
 	// ---- END WP-SPRITE-FX ----
 	// ---- GX6: 5-mip GPU fractal material pass ----
 	FractalMaterialPass*			fractalMaterialPass;
@@ -691,6 +709,7 @@ private:
 	// draws take it into their state ( FillDepthBufferFast, FillDepthBufferGeneric )
 	uint64							depthFillMask;
 	bool							msaaDepthOnlyEligible;
+	bool							hdrDepthOnlyEligible;
 	bool							swapchainNeedsBlit;
 	// an in-place subview ( a mirror or portal of sort SS_SUBVIEW ) drew its picture into _currentRenderHDR since the last
 	// main view: the next multisampled main view seeds its colour from it, inside msaaSubviewRect ( window pixels, the union
@@ -796,14 +815,18 @@ private:
 	bool							shadowCacheDirectSampleView;
 	nvrhi::ITexture*				shadowCacheAtlasViewTex;
 	nvrhi::ITexture*				shadowAtlasClearedTex;
+	// WP-RR6 (R-15b): persistent single-walk per-rect caster buckets for ShadowCacheDrawStaticMaps (6 == SHADOWCACHE_MAX_RECTS)
+	idList<const drawSurf_t*, TAG_RENDER>	shadowRectBuckets[6];
+	idList<const drawSurf_t*, TAG_RENDER>	shadowAddBucket;
 
-	void				ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targetKind, nvrhi::ITexture* source, const struct shadowCacheCopyConstants_t& constants, const struct shadowCacheRect_t* clearRect = NULL );
+	bool				ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targetKind, nvrhi::ITexture* source, const struct shadowCacheCopyConstants_t& constants, const struct shadowCacheRect_t* clearRect = NULL );
 	void				ShadowCacheUploadCopyInstances( const struct shadowCacheCopyConstants_t* instances, int count );
 	void				ShadowCacheCopyInstancedDraw( nvrhi::IFramebuffer* target, int atlasSize, nvrhi::ITexture* source, uint32 baseInstance, uint32 instanceCount );
-	void				ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0, int x1, int y0, int y1 );
+	bool				ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0, int x1, int y0, int y1 );
 	Framebuffer*		ShadowCacheTarget( int which, bool* recreated );		// which: -1 the cache atlas, 0..4 a cascade map
 	void				ShadowCacheDrawStaticMaps();
 	void				ShadowCacheClearCaches();
+	void				ShadowCacheWarmUpPipelines();
 	// ---- END TRACK S ----
 	// ---- TRACK F: light lists ----
 	void							R_BuildShadowRows( const viewDef_t* viewDef );
@@ -866,7 +889,17 @@ private:
 	nvrhi::IBuffer*					lightFroxelRows;
 	nvrhi::ITexture*				lightFroxelAtlas;
 	int								currentInteractionLightFroxelRow;
+	idVec4							baseInteractionLfParms;
+	bool							interactionLfParmsModified;
+	idVec4							fastPathSpecMod;
 	// ---- END TRACK L ----
+	// ---- WP-RR11: Decoupled sparse world-space splat atlas dummy stand-ins & active view bindings ----
+	nvrhi::TextureHandle			worldSplatDummyAtlas;
+	nvrhi::BufferHandle				worldSplatDummyTable;
+	nvrhi::ITexture*				worldSplatAtlasTex;
+	nvrhi::IBuffer*					worldSplatTileTableBuf;
+	bool							worldSplatActiveView;
+	// ---- END WP-RR11 ----
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): Kulla-Conty SSS profile table (64 B x 64 max, lazy, 0 B idle) ----
 	static const int				MAX_SSS_PROFILES = 64;
 	nvrhi::BufferHandle				sssProfilesBuffer;
@@ -875,6 +908,14 @@ private:
 	nvrhi::IBuffer*					GetSssProfileBuffer();
 	void							RB_UploadSssProfiles( const viewDef_t* viewDef );
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-RR10 ( RR-D6 ): per-view entity ellipsoid gore cutout SSBO (t37) & opaque flowmap parms ----
+	nvrhi::BufferHandle				entityWoundsBuffer;
+	nvrhi::BufferHandle				entityWoundsDummyBuffer;
+	int								entityWoundsBufferCap;
+	nvrhi::IBuffer*					GetEntityWoundsBuffer();
+	void							RB_UploadEntityWounds( const viewDef_t* viewDef );
+	void							SetupFlowMapParms( const drawInteraction_t* din, bool useSsr );
+	// ---- END WP-RR10 ----
 	// ---- TRACK T ( WP-T1 ) ----
 	// the volatile buffer holds only per-VIEW values, written once in every 3D view whose depth soft particles may read ( r_softParticles 1, any particle or none ); the per-stage
 	// values ride the spare lanes of the per-draw render parm rpAlphaTest ( y invDistance, z blendRule, w debug )
@@ -888,7 +929,7 @@ private:
 	bool							softParticleDepthValid;
 	bool							alphaTestExtParmsDirty;		// Track T + WP-E1: a stage set rpAlphaTest's .yzw lanes this DrawShaderPasses; reset per stage and at exit
 	void							WriteSoftParticleViewParms();
-	void							SetSoftParticleStageParms( const idMaterial* shader, int blendRule, int debugMode );
+	void							SetSoftParticleStageParms( const idMaterial* shader, int blendRule, int debugMode, float uniformSpriteFrame = 0.0f );
 	bool							ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, int numDrawSurfs ) const;
 	// ---- END TRACK T ----
 	// ---- MS ( S-b1 EXT ) ----
@@ -913,7 +954,8 @@ private:
 	// was cleared and holds what passes the gate ( the bloom reads it ). Both are set where the view binds _hdr ----
 	bool							glowGateView;
 	bool							glowMaskWritten;
-	bool							glowMaskCleared;		// Wave 4 (H7): pre-cleared once before MRB_DRAW_SHADER_PASSES
+	bool							msaaGlowMaskCleared;	// WP-EMISSIVE (P1-4): pre-cleared MSAA _msaaGlow mask
+	bool							glowMaskCleared;		// WP-EMISSIVE (P1-4): pre-cleared single-sampled _glowMask
 	idScreenRect					glowMaskRect;			// Wave 5B (M7): union of emitting stages' scissors (top-down pixels)
 	int								prevFillGbufferSvc;		// Wave 4 (H5): last vertexColor sent during fillGbuffer
 	bool							GlowStagePasses( const idMaterial* shader, const shaderStage_t* pStage, const drawSurf_t* surf, uint64 stageGLState ) const;
@@ -949,11 +991,56 @@ private:
 	nvrhi::ShaderHandle             vertexShader;
 	nvrhi::ShaderHandle             pixelShader;
 
+	void				DrawElementsInternal( const drawSurf_t* surf, bool shadowCounter, bool instanced, uint32_t baseInstance, uint32_t instanceCount );
+	// ---- WP-RR9: DX12/Vulkan-safe cross-entity depth/shadow instancing & wind sway ----
+	struct depthInstance_t
+	{
+		idVec4			mvpX;
+		idVec4			mvpY;
+		idVec4			mvpZ;
+		idVec4			mvpW;
+		idVec4			windDirPhaseOS;
+	};
+	compile_time_assert( sizeof( depthInstance_t ) == 80 );
+	static const uint32_t MAX_DEPTH_INSTANCES = 16384u;
+
+	struct depthInstBatch_t
+	{
+		const drawSurf_t* repSurf;
+		uint32_t		baseInstance;
+		uint32_t		count;
+		bool			hasWindSway;
+	};
+
+	nvrhi::BufferHandle			depthInstanceBuffers[NUM_FRAME_DATA];
+	nvrhi::IBuffer*				currentDepthInstanceBuffer;
+	int							depthInstanceFrameSlot;
+	uint32_t					depthInstanceFrameOffset;
+	idList<depthInstance_t>		depthInstanceStaging;
+	idList<depthInstBatch_t>	depthInstBatches;
+	idList<byte>				depthInstMarked;
+	idList<int>					depthInstHashHeads;
+	idList<int>					depthInstNext;
+	idList<int>					depthInstBucketCount;
+	idList<int>					depthInstBucketRep;
+	idList<const drawSurf_t*>	depthInstCandidates;
+	bool						lastWindSwayActive;
+
+	bool				EnsureDepthInstanceBuffer();
+	void				ReleaseDepthInstanceBuffers();
+	void				UploadDepthInstances( uint32_t baseInstance, const depthInstance_t* data, uint32_t count );
+	static float		RB_ComputeWindWorldBaseZ( const drawSurf_t* surf );
+	void				RB_SetWindSwayParms( const drawSurf_t* surf, const idMaterial* material );
+	static void			RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewEntity_t* space, idVec4& outDirPhase, bool useWorldBaseZ = false, float worldBaseZ = 0.0f );
+	static void			RB_ComputeWindAmpsTime( const viewDef_t* vd, const idMaterial* material, idVec4& outAmpsTime );
+	// ---- END WP-RR9 ----
 	int								prevBindingLayoutType;
+	int								prevBindingLayoutCount;
 
 public:
 
 	void				ResetPipelineCache();
+	void				InvalidateWorldSplatBindings( nvrhi::IResource* res );	// WP-RR11
 	void				SsrRtInvalidateWorld( const idRenderWorldLocal* world = NULL );
 	void				SsrRtInvalidateImages();
 	void				SsrRtInvalidateModel( uint64 modelId, uint32 geomGen );
@@ -984,6 +1071,42 @@ public:
 	{
 		return preSkinManager;
 	}
+	struct BridgeFrameCaptureState
+	{
+		bool						active = false;
+		bool						wantDepth = false;
+		bool						capturedThisFrame = false;
+		uint32_t					width = 0;
+		uint32_t					height = 0;
+		float						effectiveZNear = 1.0f;
+		float						jitterPx[2] = { 0.0f, 0.0f };
+		uint32_t					numLights = 0;
+		uint32_t					numDraws = 0;
+		nvrhi::IStagingTexture*		colorStaging = nullptr;
+		nvrhi::IStagingTexture*		depthStaging = nullptr;
+	};
+
+	void				SetBridgeFrameCapture( BridgeFrameCaptureState* state )
+	{
+		bridgeCapture = state;
+	}
+	nvrhi::ICommandList* GetCommandList() const
+	{
+		return commandList;
+	}
+
+	void				SetFastPathSpecMod( const idVec4& specMod )
+	{
+		fastPathSpecMod = specMod;
+	}
+
+private:
+	BridgeFrameCaptureState*		bridgeCapture = nullptr;
 };
+
+ID_INLINE bool R_IsWorldBrushSpace( const viewDef_t* vd, const viewEntity_t* space )
+{
+	return ( space != NULL ) && ( ( vd != NULL && space == &vd->worldSpace ) || space->isStaticWorldModel );
+}
 
 #endif

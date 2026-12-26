@@ -168,9 +168,9 @@ static bool RL_ParseCurve( idLexer& src, relightCurve_t& curve )
 		return false;
 	}
 	curve.falloff = token;
-	if( curve.falloff != "linear" && curve.falloff != "smooth" && curve.falloff != "exponential" && curve.falloff != "invsquare_clamped" )
+	if( curve.falloff != "linear" && curve.falloff != "smooth" && curve.falloff != "exponential" && curve.falloff != "invsquare_clamped" && curve.falloff != "invsquare" )
 	{
-		src.Warning( "relight table: curve '%s' is not linear, smooth, exponential or invsquare_clamped", token.c_str() );
+		src.Warning( "relight table: curve '%s' is not linear, smooth, exponential, invsquare_clamped or invsquare", token.c_str() );
 		return false;
 	}
 	curve.k = src.ParseFloat();
@@ -560,6 +560,7 @@ static int RL_ColourMode( const idMaterial* material, const idDict& args, const 
 static void RL_WriteCurve( idDict& out, const relightCurve_t& curve, float range )
 {
 	out.Set( "emit_falloff", curve.falloff );
+	out.Set( "emit_clamp", ( curve.falloff == "invsquare" ) ? "0" : "1" );
 	out.Set( "emit_size", RL_Number( ( curve.k > 0.0f ) ? Max( range / curve.k, 1.0f ) : Max( range, 1.0f ) ) );
 	out.Set( "emit_start", "0" );
 	out.Set( "emit_auto_range", "0" );
@@ -657,7 +658,6 @@ static int RL_ConvertLight( const relightTable_t& table, const idDict& args, con
 				common->Warning( "relightMap: light '%s': %s animates but has no copy %s in materials/relight.mtr; its colour stays steady", args.GetString( "name" ), material->GetName(), copy.c_str() );
 			}
 		}
-		const relightCurve_t& curve = RL_Curve( table, firstImage, -1 );
 		out.Set( "emitter", "1" );
 		out.Set( "emit_shape", "omni" );
 		if( mode != 0 )
@@ -667,10 +667,15 @@ static int RL_ConvertLight( const relightTable_t& table, const idDict& args, con
 		const idVec3 glareRadius( Max( light.lightRadius.x, 1.0f ), Max( light.lightRadius.y, 1.0f ), Max( light.lightRadius.z, 1.0f ) );
 		out.Set( "light_center", "0 0 0" );
 		out.Set( "light_radius", RL_Vector( glareRadius ) );
-		RL_WriteCurve( out, curve, EM_Range( glareRadius ) );
+		// Keep glare/ambient fill boxes soft and clamped so walking through their center never explodes viewmodels to 64x.
+		out.Set( "emit_falloff", "invsquare_clamped" );
+		out.Set( "emit_clamp", "1" );
+		out.Set( "emit_size", RL_Number( Max( EM_Range( glareRadius ), 1.0f ) ) );
+		out.Set( "emit_start", "0" );
+		out.Set( "emit_auto_range", "0" );
 		out.Set( "noshadows", "1" );
 		out.Set( "nospecular", "1" );
-		RL_WriteColour( out, args, light, curve.factor * RL_MaterialFactor( table, material->GetName() ) );
+		RL_WriteColour( out, args, light, RL_MaterialFactor( table, material->GetName() ) );
 		return form;
 	}
 
@@ -772,9 +777,10 @@ static int RL_ConvertLight( const relightTable_t& table, const idDict& args, con
 			out.Set( "light_rotation", rotation );
 			out.Set( "light_radius", RL_Vector( idVec3( range, range, range ) ) );
 			out.Set( "emit_cone", idStr( RL_Number( idMath::ClampFloat( 1.0f, 120.0f, spot.coneH ) ) ) + " " + RL_Number( idMath::ClampFloat( 1.0f, 120.0f, spot.coneV ) ) );
-			out.Set( "emit_falloff", "smooth" );
-			out.Set( "emit_size", RL_Number( range ) );
-			out.Set( "emit_start", RL_Number( range * table.spotStart ) );
+			out.Set( "emit_falloff", "invsquare" );
+			out.Set( "emit_clamp", "0" );
+			out.Set( "emit_size", RL_Number( Max( range * 0.25f, 1.0f ) ) );
+			out.Set( "emit_start", "0" );
 			out.Set( "emit_auto_range", "0" );
 			RL_WriteColour( out, args, light, table.spotFactor );
 			return RF_SPOT;

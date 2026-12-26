@@ -273,6 +273,7 @@ textures/researchoutpost/blueglass_frost
 */
 textures/researchoutpost/cavsolarmap
 {
+	emissive 1.5
 	qer_editorimage	textures/researchoutpost/cavpentagram_d.tga
 	bumpmap	addnormals (textures/caves/cavsolarmap_local.tga, heightmap (textures/researchoutpost/cavpentagram_bmp.tga, 3 ))
 	diffusemap	textures/researchoutpost/cavpentagram_d.tga
@@ -455,6 +456,7 @@ models/weapons/blood_orb/blood_orb3c
 */
 textures/researchoutpost/tem_seal1
 {
+	emissive 1.5
 	qer_editorimage	textures/researchoutpost/temseal1_d.tga
 	bumpmap	heightmap (textures/researchoutpost/temseal1_h.tga, 4)
 	diffusemap	textures/researchoutpost/temseal1_d.tga
@@ -688,6 +690,7 @@ textures/dirty/sflpanel6_dirty
 */
 models/mapobjects/cargo_lift/cargo_lift
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 512 512 -aa 1   models/mapobjects/cargo_lift/cargo_lift_local.tga models/mapobjects/cargo_lift/cargo_lift_hi.lwo
@@ -976,6 +979,7 @@ models/monsters/hunter_invul/invul_2
 */
 models/mapobjects/phobos/reactor_arm
 {
+	emissive 2.5
 	{
 		name	"Stage 1"
 		map	models/mapobjects/phobos/alphaarm_d.tga
@@ -1013,6 +1017,7 @@ models/mapobjects/phobos/reactor_center
 */
 models/viewmodels/helmet_breather
 {
+	emissive 1.5
 	noSelfShadow
 	bumpmap	models\viewmodels\helmet\breather_local.tga
 	diffusemap	models\viewmodels\helmet\breather_d.tga
@@ -1151,6 +1156,7 @@ models/mapobjects/phobos/powercellhandle
 */
 models/monsters/evil_sentry/evil_sentry
 {
+	emissive 1.5
 	noSelfShadow
 	renderbump	-size 1024 1024 -trace 0.07 -colorMap -aa 2  models/monsters/sentry/sentry_local.tga models/monsters/sentry/sentry_hi.lwo
 	unsmoothedTangents
@@ -1249,6 +1255,7 @@ models/characters/npc_cloud2
 */
 models/mapobjects/phobos/reactor/reactor_new
 {
+	emissive 2.5
 	renderbump	-size 1024 1024 -aa 1   models\mapobjects\phobos\room_generator\basegen_brandnew_local.tga  models\mapobjects\phobos\room_generator\basegen_brandnew_hi.lwo
 	bumpmap	models/mapobjects/phobos/room_generator/basegen_brandnew_local.tga
 	diffusemap	models/mapobjects/phobos/room_generator/basegen_brandnew_d.tga
@@ -1279,6 +1286,7 @@ models/mapobjects/phobos/reactor/reactor_spinner
 */
 models/monsters/demon/frosty_imp/frosty_imps
 {
+	emissive 1.5
 	noSelfShadow
 	forceOverlays
 	renderbump	-size 512 512 -aa 3 models/monsters/imp/imp_local.tga models/monsters/imp/work/imp_hp.lwo
@@ -1383,6 +1391,7 @@ models/monsters/zombie/hellgrowthzombie/hellgrowthzombie
 */
 models/mapobjects/gon_light_half/gon_light_half
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 256 256 -aa 1   models/mapobjects/phobos/ta_gon_light_half_local.tga models/mapobjects/phobos/ta_gon_light_half_hi.lwo
@@ -1436,6 +1445,7 @@ models/mapobjects/not_a_keg/not_a_keg
 */
 models/weapons/ta_grabber1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
 	noSelfShadow
@@ -1628,6 +1638,7 @@ models/items/mp_haste
 */
 models/mapobjects/dead_sentry/dead_sentry
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 1024 1024 -trace 0.07 -colorMap -aa 2  models/monsters/sentry/sentry_local.tga models/monsters/sentry/sentry_hi.lwo
@@ -1649,6 +1660,7 @@ models/mapobjects/dead_sentry/dead_sentry
 */
 models/items/mp_invuln
 {
+	emissive 1.5
 	twoSided
 	noSelfShadow
 	renderbump	-size 256 256 -aa 1   models/items/MP_invuln/mp_invulnerability_local.tga models/items/MP_invuln/mp_invulnerability_hi.lwo
@@ -1762,6 +1774,7 @@ models/mapobjects/bot_tech_bag/bot_tech_bag
 */
 models/mapobjects/reactor/reactor_ta
 {
+	emissive 2.5
 	noSelfShadow
 	renderbump	-size 512 512 -trace .5 -aa 1   models/mapobjects/reactor/reactor_ta_local.tga models/mapobjects/reactor/reactor_ta_hi.lwo
 	bumpmap	addnormals( models/mapobjects/reactor/reactor_ta_local.tga, heightmap( models/mapobjects/reactor/reactor_ta_h.tga, 8 ) )
@@ -2075,6 +2088,7 @@ models/mapobjects/broken_soda/broken_add2
 */
 models/mapobjects/broken_soda/broken_base
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	bumpmap	textures/_baked_bump/broken_machine_local_313db1ab.png
@@ -2110,6 +2124,7 @@ models/mapobjects/broken_soda/broken_add
 */
 models/mapobjects/broken_soda/broken_base2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	bumpmap	models/mapobjects/dietsoda/broken_machine_local.tga
@@ -2332,6 +2347,7 @@ models/characters/male_npc/cloud/cloud_labcoat
 */
 textures/caves/temdoor_hunters
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/caves/tembrick2_local.tga
 	bumpmap	addnormals (textures/caves/tembrick2_local.tga, heightmap (textures/caves/temdoorhunter_bmp.tga, 3 ))
@@ -2884,6 +2900,7 @@ models/weapons/artifact/artifact3rd_petrified
 */
 models/weapons/artifact/artifact_petrified_fx1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	{
@@ -3020,6 +3037,7 @@ models/mapobjects/shotgunplaque/shotgunplaque
 */
 models/weapons/artifact/artifact_petrified_fx2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	{
@@ -3083,6 +3101,7 @@ models/weapons/artifact/artifact_petrified_fx2
 */
 models/weapons/artifact/artifact_petrified_fx3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	{
@@ -3148,6 +3167,7 @@ models/weapons/artifact/artifact_petrified_fx3
 */
 models/weapons/artifact/artifact_fx2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	diffusemap	models/weapons/artifact/artifact3rd_d.tga
@@ -3167,6 +3187,7 @@ models/weapons/artifact/artifact_fx2
 */
 models/weapons/artifact/artifact_fx3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	diffusemap	models/weapons/artifact/artifact3rd_d.tga
@@ -3185,6 +3206,7 @@ models/weapons/artifact/artifact_fx3
 */
 models/monsters/maledict_burning/maledict_burning
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 2048 2048 -trace 0.01 -colorMap -aa 1  models/monsters/maledict/maledict_local.tga models/monsters/maledict/maledict_hi.lwo

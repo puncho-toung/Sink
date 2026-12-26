@@ -1052,6 +1052,8 @@ void LightEditor::UndoCheckpoint()
 // S6: F in both directions, and RMB out of easy mode (NONE, or AUTO after its deselect)
 void LightEditor::SwitchMode()
 {
+	gizmoState.Reset();
+
 	if( easyMode )
 	{
 		if( easyState == EASY_MODAL )

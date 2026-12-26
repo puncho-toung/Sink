@@ -28,11 +28,27 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "global_inc.hlsl"
 #include "renderParmSet0.inc.hlsl"
+#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+#include "wind_sway.inc.hlsl"
+#endif
+#if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
+#include "wound_cutout.inc.hlsl"
+#endif
 
 
 // *INDENT-OFF*
 #if USE_GPU_SKINNING && !( defined( USE_PRESKINNED ) && USE_PRESKINNED )
 StructuredBuffer<float4> matrices : register(t11);
+#elif defined( USE_INSTANCING ) && USE_INSTANCING
+struct depthInstance_t
+{
+	float4 mvpX;
+	float4 mvpY;
+	float4 mvpZ;
+	float4 mvpW;
+	float4 windDirPhaseOS;
+};
+StructuredBuffer<depthInstance_t> t_DepthInstances : register(t11);
 #endif
 
 struct VS_IN
@@ -53,13 +69,36 @@ struct VS_IN
 
 struct VS_OUT
 {
-	float4 position : SV_Position;
+	precise float4 position : SV_Position;
+#if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
+	float3 woundPos0 : TEXCOORD10;
+	float3 woundPos1 : TEXCOORD11;
+#endif
 };
 // *INDENT-ON*
 
-void main( VS_IN vertex, out VS_OUT result )
+void main( VS_IN vertex,
+#if defined( USE_INSTANCING ) && USE_INSTANCING
+	uint instanceId : SV_InstanceID,
+#endif
+	out VS_OUT result )
 {
-#if USE_GPU_SKINNING && !( defined( USE_PRESKINNED ) && USE_PRESKINNED )
+#if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
+	#if defined( USE_PRESKINNED ) && USE_PRESKINNED
+	result.woundPos0 = float3( 1e6, 0.0, 0.0 );
+	result.woundPos1 = float3( 1e6, 0.0, 0.0 );
+	#else
+	WoundEvalVertex( vertex.position.xyz, asuint( pc.rpJointOffset.y ), result.woundPos0, result.woundPos1 );
+	#endif
+#endif
+
+#if defined( USE_PRESKINNED ) && USE_PRESKINNED
+	const float4 modelPosition = vertex.position;
+	result.position.x = dot4( modelPosition, pc.rpMVPmatrixX );
+	result.position.y = dot4( modelPosition, pc.rpMVPmatrixY );
+	result.position.z = dot4( modelPosition, pc.rpMVPmatrixZ );
+	result.position.w = dot4( modelPosition, pc.rpMVPmatrixW );
+#elif USE_GPU_SKINNING
 	float4 matX, matY, matZ;	// must be float4 for vec4
 	const uint jointBase = asuint( pc.rpJointOffset.x );
 #if defined( USE_SKIN_VS_OPT ) && USE_SKIN_VS_OPT
@@ -140,11 +179,25 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.position.y = dot4( modelPosition, pc.rpMVPmatrixY );
 	result.position.z = dot4( modelPosition, pc.rpMVPmatrixZ );
 	result.position.w = dot4( modelPosition, pc.rpMVPmatrixW );
+#elif defined( USE_INSTANCING ) && USE_INSTANCING
+	float4 modelPosition = vertex.position;
+	const depthInstance_t inst = t_DepthInstances[ asuint( pc.rpJointOffset.x ) + instanceId ];
+	#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+	modelPosition = float4( ApplyWindSwayOS( modelPosition.xyz, vertex.normal.xyz * 2.0 - 1.0, vertex.color, inst.windDirPhaseOS, pc.rpWindAmpsAndTime ), 1.0 );
+	#endif
+	result.position.x = dot4( modelPosition, inst.mvpX );
+	result.position.y = dot4( modelPosition, inst.mvpY );
+	result.position.z = dot4( modelPosition, inst.mvpZ );
+	result.position.w = dot4( modelPosition, inst.mvpW );
 #else
-	result.position.x = dot4( vertex.position, pc.rpMVPmatrixX );
-	result.position.y = dot4( vertex.position, pc.rpMVPmatrixY );
-	result.position.z = dot4( vertex.position, pc.rpMVPmatrixZ );
-	result.position.w = dot4( vertex.position, pc.rpMVPmatrixW );
+	float4 modelPosition = vertex.position;
+	#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+	modelPosition = float4( ApplyWindSwayOS( modelPosition.xyz, vertex.normal.xyz * 2.0 - 1.0, vertex.color, pc.rpWindDirPhaseOS, pc.rpWindAmpsAndTime ), 1.0 );
+	#endif
+	result.position.x = dot4( modelPosition, pc.rpMVPmatrixX );
+	result.position.y = dot4( modelPosition, pc.rpMVPmatrixY );
+	result.position.z = dot4( modelPosition, pc.rpMVPmatrixZ );
+	result.position.w = dot4( modelPosition, pc.rpMVPmatrixW );
 #endif
 
 	result.position.xyz = psxVertexJitter( pc.rpPSXDistortions, pc.rpProjectionMatrixW, result.position );

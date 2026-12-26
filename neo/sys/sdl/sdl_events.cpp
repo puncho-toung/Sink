@@ -925,6 +925,19 @@ int Sys_PollMouseInputEvents( int mouseEvents[MAX_MOUSE_EVENTS][2] )
 	return numEvents;
 }
 
+void Sys_DrainRawMouseInput()
+{
+}
+
+void Sys_SyncDisplayPacingState()
+{
+}
+
+uint64 Sys_GetLastVBlankMicroSec()
+{
+	return 0;
+}
+
 const char* Sys_GetKeyName( keyNum_t keynum )
 {
 	// unfortunately, in SDL1.2 there is no way to get the keycode for a scancode, so this doesn't work there.

@@ -167,12 +167,13 @@ static void R_ShadowCacheEmitOps( viewDef_t* viewDef )
 
 		// the changes this record has not seen: one whose old bounds touch the light makes its maps stale
 		int begin, end;
-		bool touched = !R_ShadowCacheChangesSince( s.changes, rec->changesSeen, begin, end );
-		if( touched && rec->valid && rec->epoch == s.epoch && rec->size != 0 )
+		const bool lostHistory = !R_ShadowCacheChangesSince( s.changes, rec->changesSeen, begin, end );
+		bool touched = false;
+		if( lostHistory && rec->valid && rec->epoch == s.epoch && rec->size != 0 )
 		{
 			s.lost++;		// S5: what changed is not known: the maps are drawn again ( a record without maps lost nothing )
 		}
-		for( int n = begin; n < end && !touched; n++ )
+		for( int n = begin; n < end && !lostHistory && !touched; n++ )
 		{
 			touched = light->globalLightBounds.IntersectsBounds( s.changes.oldBounds[n & ( SHADOWCACHE_MAX_CHANGES - 1 )] );
 		}
@@ -184,6 +185,11 @@ static void R_ShadowCacheEmitOps( viewDef_t* viewDef )
 		{
 			rec->valid = false;
 			rec->repair = true;
+		}
+		else if( built && lostHistory )
+		{
+			// WP-RR3 (F-18): lost ring history invalidates cached maps without bypassing r_shadowCacheBudget
+			rec->valid = false;
 		}
 		const bool good = built && rec->valid;
 		if( !good && !rec->repair )
@@ -584,6 +590,15 @@ static void R_ShadowCacheEmitOps( viewDef_t* viewDef )
 		shadowCacheLightRec_t& rec = *pick.rec;
 		if( ( pick.decision != SCD_REBUILD && pick.decision != SCD_REUSE ) || rec.size == 0 )
 		{
+			// WP-EMISSIVE-LIGHTS (P1-3): when the shadow cache atlas has no room for a proxy (retry backoff),
+			// degrade the proxy to unshadowed instead of burning uncached per-frame shadow draws.
+			if( rec.isProxy && tr.frameCount < rec.retryFrame )
+			{
+				if( pick.vLight != NULL )
+				{
+					pick.vLight->shadowLOD = -1;
+				}
+			}
 			// drawn without the cache ( also a light of this view that gave its place up in pass 2 ). A light
 			// that is changing shape was counted as moving in pass 1: do not count a light twice
 			if( !reuse || tr.frameCount - rec.shapeFrame >= staticFrames )

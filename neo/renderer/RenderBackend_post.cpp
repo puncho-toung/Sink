@@ -53,12 +53,13 @@ bool idRenderBackend::MotionVectorsWanted() const
 	}
 
 	// TRACK J ( WP-J32 ): in a scaled view TAA is what the frame decided ( R_SupersampleViewTaa ), not the cvar of now
-	if( !R_SupersampleViewTaa( viewDef ) && r_motionBlur.GetInteger() <= 0 )
+	// WP-RR4 (F-15c): MotionBlur() is #if 0 (RR-D5); TAA is the sole MV consumer
+	if( !R_SupersampleViewTaa( viewDef ) )
 	{
 		return false;
 	}
 
-	if( viewDef->isSubview )
+	if( viewDef->isSubview || !viewDef->isMainView )
 	{
 		return false;
 	}
@@ -70,7 +71,7 @@ bool idRenderBackend::MotionVectorsWanted() const
 	}
 	// ---- END TRACK J ----
 
-	if( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) )
+	if( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE | RDF_PORTALSKY ) )
 	{
 		return false;
 	}
@@ -136,7 +137,8 @@ void idRenderBackend::DrawMotionVectorMask()
 	{
 		const drawSurf_t* surf = drawSurfs[ surfNum ];
 
-		if( !surf->space->weaponDepthHack && !( surf->space->skipMotionBlur && !R_ClothHasObjectMotionVectors( surf, viewDef ) ) && !surf->material->HasSubview() )//&& !surf->space->isGuiSurface )
+		// WP-RR4 (R-17b): do not mask skipMotionBlur movers — carried lifts/platforms need exact per-object MVs under TAA
+		if( !surf->space->weaponDepthHack && !surf->material->HasSubview() )//&& !surf->space->isGuiSurface )
 		{
 			// don't apply TAA to this object
 			continue;
@@ -157,9 +159,15 @@ void idRenderBackend::DrawMotionVectorMask()
 		}
 
 		// this could just be a color, but we don't have a skinned color-only prog
+		const bool useWind = !R_SurfaceIsWounded( surf ) && !surf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
+		RB_SetWindSwayParms( surf, useWind ? shader : NULL );
 		if( surf->jointCache )
 		{
 			renderProgManager.BindShader_TextureVertexColorSkinned();
+		}
+		else if( useWind )
+		{
+			renderProgManager.BindShader_TextureVertexColorWindSway();
 		}
 		else
 		{
@@ -197,13 +205,6 @@ void idRenderBackend::DrawMotionVectors()
 
 	renderLog.OpenMainBlock( MRB_MOTION_VECTORS );
 	renderLog.OpenBlock( "Render_MotionVectors" );
-
-	DrawMotionVectorMask();
-
-	globalFramebuffers.taaMotionVectorsFBO->Bind();
-
-	commandList->clearTextureFloat( globalImages->taaMotionVectorsImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.f ) );
-	ResetGraphicsStateCache();
 
 	// in stereo rendering, each eye needs to get a separate previous frame mvp
 	int mvpIndex = ( viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
@@ -258,6 +259,18 @@ void idRenderBackend::DrawMotionVectors()
 		}
 	}
 
+	// WP-RR4 (F-15d): only paint currentRenderHDRImage.a mask (while hdrFBO is still bound!) when camera MVs will actually run
+	const bool needCameraMVs = r_taaMotionVectors.GetBool() && prevViewsValid && cameraMoved;
+	if( needCameraMVs )
+	{
+		DrawMotionVectorMask();
+	}
+
+	globalFramebuffers.taaMotionVectorsFBO->Bind();
+
+	commandList->clearTextureFloat( globalImages->taaMotionVectorsImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.f ) );
+	ResetGraphicsStateCache();
+
 	// make sure rpWindowCoord is set even without post processing surfaces in the view
 	int x = viewDef->viewport.x1;
 	int y = viewDef->viewport.y1;
@@ -285,7 +298,7 @@ void idRenderBackend::DrawMotionVectors()
 	screenCorrectionParm[3] = jitterShiftY / float( h );
 	SetFragmentParm( RENDERPARM_SCREENCORRECTIONFACTOR, screenCorrectionParm ); // rpScreenCorrectionFactor
 
-	if( r_taaMotionVectors.GetBool() && prevViewsValid && cameraMoved )
+	if( needCameraMVs )
 	{
 		RB_SetMVP( motionMatrix );
 
@@ -451,12 +464,26 @@ bool idRenderBackend::ObjMvEnsureMode( int mode )
 
 	if( mode == 0 )
 	{
-		static const nvrhi::VertexAttributeDesc rigidAttr = nvrhi::VertexAttributeDesc()
-			.setName( "POSITION" )
-			.setFormat( nvrhi::Format::RGB32_FLOAT )
-			.setOffset( offsetof( idDrawVert, xyz ) )
-			.setElementStride( sizeof( idDrawVert ) );
-		objMvInputLayout[0] = device->createInputLayout( &rigidAttr, 1, objMvVS[0] );
+		// WP-RR9: include NORMAL and COLOR0 in MV_MODE=0 so windSway & windTarp match prepass bit-identically
+		static const nvrhi::VertexAttributeDesc rigidAttrs[3] =
+		{
+			nvrhi::VertexAttributeDesc()
+				.setName( "POSITION" )
+				.setFormat( nvrhi::Format::RGB32_FLOAT )
+				.setOffset( offsetof( idDrawVert, xyz ) )
+				.setElementStride( sizeof( idDrawVert ) ),
+			nvrhi::VertexAttributeDesc()
+				.setName( "NORMAL" )
+				.setFormat( nvrhi::Format::RGBA8_UNORM )
+				.setOffset( offsetof( idDrawVert, normal ) )
+				.setElementStride( sizeof( idDrawVert ) ),
+			nvrhi::VertexAttributeDesc()
+				.setName( "COLOR" )
+				.setFormat( nvrhi::Format::RGBA8_UNORM )
+				.setOffset( offsetof( idDrawVert, color ) )
+				.setElementStride( sizeof( idDrawVert ) )
+		};
+		objMvInputLayout[0] = device->createInputLayout( rigidAttrs, 3, objMvVS[0] );
 	}
 	else if( mode == 1 )
 	{
@@ -758,7 +785,7 @@ nvrhi::IGraphicsPipeline* idRenderBackend::ObjMvGetPipeline( int mode, int cullI
 	blendTarget.setColorWriteMask( nvrhi::ColorMask::All );
 	desc.renderState.blendState.setRenderTarget( 0, blendTarget );
 
-	objMvPipelines[mode][cullIdx] = deviceManager->GetDevice()->createGraphicsPipeline( desc, target->GetApiObject() );
+	objMvPipelines[mode][cullIdx] = R_CreateGraphicsPipelineTimed( deviceManager->GetDevice(), desc, target->GetApiObject() );
 	if( objMvPipelines[mode][cullIdx] == nullptr )
 	{
 		objMvPipelineFailed[mode][cullIdx] = true;
@@ -769,11 +796,19 @@ nvrhi::IGraphicsPipeline* idRenderBackend::ObjMvGetPipeline( int mode, int cullI
 
 static bool R_IsEligibleMotionSurf( const drawSurf_t* surf, const viewDef_t* viewDef, int* outMode = NULL )
 {
-	if( surf == NULL || viewDef == NULL || surf->space == NULL || surf->space == &viewDef->worldSpace || surf->space->isGuiSurface )
+	if( surf == NULL || viewDef == NULL || surf->space == NULL || surf->space->isGuiSurface )
 	{
 		return false;
 	}
-	if( !surf->space->hasPrevModelMatrix )
+	const idMaterial* shader = surf->material;
+	if( shader == NULL )
+	{
+		return false;
+	}
+	const bool windSwaySurf = !R_SurfaceIsWounded( surf ) && r_windSway.GetBool() && shader->HasWindSway()
+							  && surf->jointCache == 0 && surf->gxBufferHandle == 0
+							  && viewDef->windIntensity > 0.0f;
+	if( !windSwaySurf && ( surf->space == &viewDef->worldSpace || !surf->space->hasPrevModelMatrix ) )
 	{
 		return false;
 	}
@@ -781,17 +816,9 @@ static bool R_IsEligibleMotionSurf( const drawSurf_t* surf, const viewDef_t* vie
 	{
 		return false;
 	}
+	// WP-RR4 (R-17b): allow skipMotionBlur movers to emit per-object MVs for TAA
 	const bool clothHasMv = R_ClothHasObjectMotionVectors( surf, viewDef );
-	if( surf->space->skipMotionBlur && !clothHasMv )
-	{
-		return false;
-	}
 	if( ( surf->surfFlags & SURF_FLAG_PARTICLE_QUAD ) != 0 || surf->softParticle != 0 || surf->numIndexes <= 0 )
-	{
-		return false;
-	}
-	const idMaterial* shader = surf->material;
-	if( shader == NULL )
 	{
 		return false;
 	}
@@ -828,7 +855,7 @@ static bool R_IsEligibleMotionSurf( const drawSurf_t* surf, const viewDef_t* vie
 	}
 	else
 	{
-		if( !surf->space->rigidMotionChanged )
+		if( !surf->space->rigidMotionChanged && !windSwaySurf )
 		{
 			return false;
 		}
@@ -902,6 +929,8 @@ void idRenderBackend::DrawObjectMotionVectors()
 	uint32_t cbWrites = 0;
 	const viewEntity_t* lastSpace = NULL;
 	int lastCbMode = -1;
+	uint64 lastWindKey = 0ull;
+	float lastWorldBaseZ = 0.0f;
 	vertCacheHandle_t lastCurrJointCache = 0;
 	vertCacheHandle_t lastPrevJointCache = 0;
 	nvrhi::IGraphicsPipeline* lastPipeline = nullptr;
@@ -1008,7 +1037,8 @@ void idRenderBackend::DrawObjectMotionVectors()
 		// Stream 1 (staticVB @ vertOffset) with startVertexLocation = 0 so SV_Position matches
 		// depth.vs.hlsl (USE_PRESKINNED=1) bit-for-bit under ComparisonFunc::Equal.
 		nvrhi::IGraphicsPipeline* pipeline = nullptr;
-		if( mode == 1 && ( surf->surfFlags & SURF_FLAG_PRESKINNED ) != 0 && preSkinManager.IsActive() )
+		if( mode == 1 && ( surf->surfFlags & SURF_FLAG_PRESKINNED ) != 0 && preSkinManager.IsActive()
+			&& !( r_woundCutouts.GetBool() && surf->space->woundSlot != 0u ) )
 		{
 			const int32 poolVertBase = preSkinManager.ResolveDrawSurfVertBase( surf->space->preSkinEntryIdx, surf->ambientCache );
 			nvrhi::IBuffer* const poolBuf = ( poolVertBase >= 0 ) ? preSkinManager.GetPreSkinPoolBuffer() : nullptr;
@@ -1041,12 +1071,21 @@ void idRenderBackend::DrawObjectMotionVectors()
 			continue;
 		}
 
+		const uint64 surfWindKey = ( mode == 0 && !R_SurfaceIsWounded( surf ) && r_windSway.GetBool() && surf->material->HasWindSway() && viewDef->windIntensity > 0.0f )
+								   ? surf->material->GetWindSwayKey() : 0ull;
+		const bool worldBrushMode1 = ( surfWindKey != 0ull && R_IsWorldBrushSpace( viewDef, surf->space ) && surf->material->GetWindSwayMode() == 1 );
+		const float surfWorldBaseZ = worldBrushMode1 ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f;
 		const bool lastWasSkinnedMode = ( lastCbMode == 1 || lastCbMode == 3 );
 		const bool needCbUpdate = ( surf->space != lastSpace )
+								  || ( mode == 0 && ( lastCbMode != 0 || surfWindKey != lastWindKey || ( worldBrushMode1 && surfWorldBaseZ != lastWorldBaseZ ) ) )
 								  || ( isSkinnedMode && ( !lastWasSkinnedMode || surf->jointCache != lastCurrJointCache || surf->space->prevJointCache != lastPrevJointCache ) );
-		if( needCbUpdate && cbWrites >= OBJ_MV_MAX_CB_VERSIONS )
+		// A-P2-19: Reserve the last 512 CB slots exclusively for real rigid/skinned/cloth movers and
+		// continue instead of breaking so surfaces reusing the cached CB still draw with zero extra writes.
+		const bool isWindOnlyMover = ( mode == 0 && surfWindKey != 0ull && !surf->space->rigidMotionChanged );
+		const uint32_t cbLimit = isWindOnlyMover ? ( OBJ_MV_MAX_CB_VERSIONS - 512u ) : OBJ_MV_MAX_CB_VERSIONS;
+		if( needCbUpdate && cbWrites >= cbLimit )
 		{
-			break;
+			continue;
 		}
 
 		if( !passStarted )
@@ -1061,7 +1100,22 @@ void idRenderBackend::DrawObjectMotionVectors()
 		{
 			const viewEntity_t* space = surf->space;
 			float prevModelRel[16];
-			memcpy( prevModelRel, space->prevModelMatrix, sizeof( prevModelRel ) );
+			if( space == &viewDef->worldSpace )
+			{
+				memset( prevModelRel, 0, sizeof( prevModelRel ) );
+				prevModelRel[0] = prevModelRel[5] = prevModelRel[10] = prevModelRel[15] = 1.0f;
+			}
+			else if( space->hasPrevModelMatrix )
+			{
+				memcpy( prevModelRel, space->prevModelMatrix, sizeof( prevModelRel ) );
+			}
+			else
+			{
+				memcpy( prevModelRel, space->modelMatrixAbs, sizeof( prevModelRel ) );
+			}
+			const float prevAbsX = prevModelRel[12];
+			const float prevAbsY = prevModelRel[13];
+			const float prevAbsZ = prevModelRel[14];
 			if( !prevRenderOrigin[mvpIndex].IsZero() )
 			{
 				prevModelRel[3 * 4 + 0] = float( double( prevModelRel[3 * 4 + 0] ) - prevRenderOrigin[mvpIndex].x );
@@ -1085,6 +1139,49 @@ void idRenderBackend::DrawObjectMotionVectors()
 				lastCurrJointCache = surf->jointCache;
 				lastPrevJointCache = space->prevJointCache;
 			}
+			else if( mode == 0 && surfWindKey != 0ull )
+			{
+				// WP-RR9 + A-P2-18 + R1-F1: pack curr windDirPhaseOS (pad[0]), curr windAmpsAndTime (pad[1]),
+				// prev windDirOS + prevWindTime (pad[2]), and prevWindPhase (viewportSize.z) for exact TAA motion vectors.
+				RB_ComputeWindDirPhaseOS( viewDef, space, cb.pad[0], worldBrushMode1, surfWorldBaseZ );
+				RB_ComputeWindAmpsTime( viewDef, surf->material, cb.pad[1] );
+				if( worldBrushMode1 )
+				{
+					uint32_t packedZ = 0u;
+					memcpy( &packedZ, &cb.pad[1].z, sizeof( packedZ ) );
+					packedZ |= 0x00008000u;
+					memcpy( &cb.pad[1].z, &packedZ, sizeof( packedZ ) );
+				}
+				idVec3 prevLocalDir;
+				float prevPhase = 0.0f;
+				if( space == &viewDef->worldSpace )
+				{
+					prevLocalDir = viewDef->windDirWorld * viewDef->windIntensity;
+					prevPhase = worldBrushMode1 ? surfWorldBaseZ : 0.0f;
+				}
+				else
+				{
+					const idVec3& wd = viewDef->windDirWorld;
+					prevLocalDir.Set(
+						wd.x * prevModelRel[0] + wd.y * prevModelRel[1] + wd.z * prevModelRel[2],
+						wd.x * prevModelRel[4] + wd.y * prevModelRel[5] + wd.z * prevModelRel[6],
+						wd.x * prevModelRel[8] + wd.y * prevModelRel[9] + wd.z * prevModelRel[10] );
+					const float pLen = prevLocalDir.Length();
+					if( pLen > 1e-6f )
+					{
+						prevLocalDir *= ( viewDef->windIntensity / pLen );
+					}
+					else
+					{
+						prevLocalDir = wd * viewDef->windIntensity;
+					}
+					prevPhase = worldBrushMode1 ? surfWorldBaseZ : ( prevAbsX * 0.037f + prevAbsY * 0.053f + prevAbsZ * 0.029f );
+				}
+				cb.viewportSize.z = prevPhase;
+				cb.pad[2].Set( prevLocalDir.x, prevLocalDir.y, prevLocalDir.z, viewDef->prevWindTime );
+				lastCurrJointCache = 0;
+				lastPrevJointCache = 0;
+			}
 			else
 			{
 				lastCurrJointCache = 0;
@@ -1095,6 +1192,8 @@ void idRenderBackend::DrawObjectMotionVectors()
 			cbWrites++;
 			lastSpace = space;
 			lastCbMode = mode;
+			lastWindKey = surfWindKey;
+			lastWorldBaseZ = surfWorldBaseZ;
 		}
 
 		if( needCbUpdate || pipeline != lastPipeline || bindingSet != lastBindingSet || vb != lastVB || vbOffset != lastVBOffset
@@ -1164,7 +1263,8 @@ void idRenderBackend::TemporalAAPass( const viewDef_t* _viewDef )
 		return;
 	}
 
-	if( viewDef->isSubview )
+	// WP-RR4 (R-17c): only the main view resolves into and validates TAA history
+	if( viewDef->isSubview || !viewDef->isMainView )
 	{
 		return;
 	}
@@ -1524,9 +1624,15 @@ bool idRenderBackend::DrawGtaoMask( const viewDef_t* _viewDef )
 		GL_Color( ( bits & 1 ) ? 1.0f : 0.0f, ( bits & 2 ) ? 1.0f : 0.0f, 0.0f, 1.0f );
 
 		// a colour alone would do, but there is no skinned colour-only program ( as DrawMotionVectorMask )
+		const bool useWind = !R_SurfaceIsWounded( surf ) && !surf->jointCache && r_windSway.GetBool() && surf->material->HasWindSway();
+		RB_SetWindSwayParms( surf, useWind ? surf->material : NULL );
 		if( surf->jointCache )
 		{
 			renderProgManager.BindShader_TextureVertexColorSkinned();
+		}
+		else if( useWind )
+		{
+			renderProgManager.BindShader_TextureVertexColorWindSway();
 		}
 		else
 		{
@@ -1811,7 +1917,7 @@ static nvrhi::GraphicsPipelineHandle R_MsaaResolvePipeline( nvrhi::GraphicsPipel
 		{
 			blendTarget.disableBlend();
 		}
-		pipeline = deviceManager->GetDevice()->createGraphicsPipeline( desc, target->GetApiObject() );
+		pipeline = R_CreateGraphicsPipelineTimed( deviceManager->GetDevice(), desc, target->GetApiObject() );
 		if( !pipeline )
 		{
 			failed = true;
@@ -1935,7 +2041,13 @@ void idRenderBackend::MsaaResolveColor( const viewDef_t* _viewDef )
 	constants.toneExposure = constants.weightExposure / TONEMAP_ADAPTED_LUMINANCE;
 	constants.whitePointInvSquared = 1.0f / ( toneParms.whitePoint * toneParms.whitePoint );
 	constants.maxRadiance = Max( r_taaMaxRadiance.GetFloat(), 1.0f );
-	constants.weightMode = ( float )idMath::ClampInt( 0, 2, r_msaaResolve.GetInteger() );
+	int resolveMode = idMath::ClampInt( 0, 2, r_msaaResolve.GetInteger() );
+	if( resolveMode == 2 && r_tonemapCurve.GetInteger() != 0 )
+	{
+		// Mode 2 hardcodes inverse Reinhard + Narkowicz ACES; use curve-agnostic Karis weighting for filmic curves.
+		resolveMode = 1;
+	}
+	constants.weightMode = ( float )resolveMode;
 	if( glow && r_glowRectOptimize.GetBool() && !glowMaskRect.IsEmpty() )
 	{
 		constants.glowRect[0] = glowMaskRect.x1;
@@ -1965,6 +2077,11 @@ void idRenderBackend::MsaaResolveColor( const viewDef_t* _viewDef )
 		};
 		nvrhi::BindingSetHandle bindings = bindingCache.GetOrCreateBindingSet( bindingSetDesc, msaaResolveLayout );
 		R_MsaaResolveDraw( commandList, pipeline, target, bindings, _viewDef, &constants, sizeof( constants ) );
+		if( glow != 0 )
+		{
+			// WP-EMISSIVE (P1-4): single-sampled _glowMask was written across the view only when glow == 1
+			glowMaskCleared = true;
+		}
 		if( concurrencyStats )
 		{
 			pc.passDraws[currentPass]++;
@@ -1983,6 +2100,7 @@ void idRenderBackend::MsaaResolveColor( const viewDef_t* _viewDef )
 		if( glowMaskWritten && globalFramebuffers.msaaGlowMask != NULL )
 		{
 			commandList->resolveTexture( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources );
+			glowMaskCleared = true;
 		}
 	}
 
@@ -2038,7 +2156,7 @@ bool idRenderBackend::MsaaResolveDepth( const viewDef_t* _viewDef )
 		desc.renderState.depthStencilState.depthWriteEnable = true;
 		desc.renderState.depthStencilState.depthFunc = nvrhi::ComparisonFunc::Always;
 		desc.renderState.depthStencilState.stencilEnable = false;
-		msaaDepthResolvePipeline[c] = deviceManager->GetDevice()->createGraphicsPipeline( desc, target->GetApiObject() );
+		msaaDepthResolvePipeline[c] = R_CreateGraphicsPipelineTimed( deviceManager->GetDevice(), desc, target->GetApiObject() );
 		if( !msaaDepthResolvePipeline[c] )
 		{
 			msaaDepthResolvePipelineFailed[c] = true;
@@ -2226,9 +2344,15 @@ void idRenderBackend::MotionBlur()
 		}
 
 		// this could just be a color, but we don't have a skinned color-only prog
+		const bool useWind = !R_SurfaceIsWounded( surf ) && !surf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
+		RB_SetWindSwayParms( surf, useWind ? shader : NULL );
 		if( surf->jointCache )
 		{
 			renderProgManager.BindShader_TextureVertexColorSkinned();
+		}
+		else if( useWind )
+		{
+			renderProgManager.BindShader_TextureVertexColorWindSway();
 		}
 		else
 		{
@@ -2296,20 +2420,23 @@ void idRenderBackend::PostProcess( const void* data )
 
 	if( viewDef->renderView.rdflags & RDF_IRRADIANCE )
 	{
-		OPTICK_GPU_EVENT( "Blit_EnvProbePostFX" );
+		if( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() )
+		{
+			OPTICK_GPU_EVENT( "Blit_EnvProbePostFX" );
 
-		// we haven't changed ldrImage so it's basically the previewsRenderLDR
-		BlitParameters blitParms;
-		blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
-		blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
-		blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
-		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+			// we haven't changed ldrImage so it's basically the previewsRenderLDR
+			BlitParameters blitParms;
+			blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
+			blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
+			blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
+			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 
-		blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->envprobeHDRImage->GetTextureID();
-		blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
-		blitParms.targetViewport = nvrhi::Viewport( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
-		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
-		ResetGraphicsStateCache();
+			blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->envprobeHDRImage->GetTextureID();
+			blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
+			blitParms.targetViewport = nvrhi::Viewport( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
+			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+			ResetGraphicsStateCache();
+		}
 		swapchainNeedsBlit = false;
 
 		return;
@@ -2560,12 +2687,13 @@ void idRenderBackend::PostProcess( const void* data )
 	GL_SelectTexture( 0 );
 	renderProgManager.Unbind();
 
-	if( !coalesce || needPostProcCopy )
+	const bool doSwapBlit = !coalesce && ( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() );
+	if( doSwapBlit || needPostProcCopy )
 	{
 		OPTICK_GPU_EVENT( "Blit_FilmicPostFX" );
 
 		BlitParameters blitParms;
-		if( !coalesce )
+		if( doSwapBlit )
 		{
 			// copy LDR result to DX12 / Vulkan swapchain image
 			blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
@@ -2624,7 +2752,7 @@ void idRenderBackend::CRTPostProcess()
 
 #if CRT_QUARTER_RES
 #if defined(USE_DOOMCLASSIC)
-	bool quarterRes = r_useCRTPostFX.GetInteger() == 3 && ( !game->Shell_IsActive() && !game->IsPDAOpen() || ( !console->Active() && ( common->GetCurrentGame() == DOOM_CLASSIC || common->GetCurrentGame() == DOOM2_CLASSIC ) ) );
+	bool quarterRes = r_useCRTPostFX.GetInteger() == 3 && ( ( game != NULL && !game->Shell_IsActive() && !game->IsPDAOpen() ) || ( !console->Active() && ( common->GetCurrentGame() == DOOM_CLASSIC || common->GetCurrentGame() == DOOM2_CLASSIC ) ) );
 #else
 	bool quarterRes = false; //r_useCRTPostFX.GetInteger() == 3 && ( !game->Shell_IsActive() && !game->IsPDAOpen() && !console->Active() );
 #endif
@@ -2733,7 +2861,7 @@ void idRenderBackend::CRTPostProcess()
 	//GL_SelectTexture( 0 );
 	//renderProgManager.Unbind();
 
-	if( !coalesce )
+	if( !coalesce && ( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() ) )
 	{
 		OPTICK_GPU_EVENT( "Blit_CRTPostFX" );
 

@@ -848,6 +848,7 @@ textures/enpro/minpanel1cut1
 
 textures/enpro/encyl10_glow
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/enpro/encyl10
 	bumpmap				textures/enpro/encyl10_local
@@ -863,6 +864,7 @@ textures/enpro/encyl10_glow
 
 textures/enpro/encyl10_glow_global
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/enpro/encyl10
 	bumpmap				textures/enpro/encyl10_local
@@ -967,6 +969,7 @@ textures/enpro/encyl3
 
 textures/enpro/encyl2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/enpro/encyl2
 	bumpmap				textures/enpro/encyl2_local
@@ -980,6 +983,7 @@ textures/enpro/encyl2
 
 textures/enpro/encyl1
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/enpro/encyl1
 	bumpmap				textures/enpro/encyl1_local
@@ -994,6 +998,7 @@ textures/enpro/encyl1
 
 textures/enpro/encyl1_global
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/enpro/encyl1
 	bumpmap				textures/enpro/encyl1_local
@@ -1828,6 +1833,7 @@ textures/hell/hhconcrete_bustage
 
 textures/hell/lavascroll_lava21hell_hub
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/lavascroll_lava21hell_hub
 	{//white verts
@@ -2429,6 +2435,7 @@ textures/hell/ribwall
 
 textures/hell/sharprock2vertexglow
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   qer_editorimage		textures/hell/sharprock2vertexglow
 	   stone
@@ -3237,6 +3244,7 @@ textures/mcity/mchangar14
 
 textures/mcity/mchangar13
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar13
 	bumpmap				textures/mcity/mchangar13_local
@@ -3616,6 +3624,7 @@ textures/mcity/mchelev
 
 textures/mcity/mcityc34
 {
+	emissive 1.5
 		qer_editorimage	textures/mcity/mcityc34
 		noshadows
 		bumpmap			textures/mcity/mcityc34_local
@@ -3634,6 +3643,7 @@ textures/mcity/mcityc34
 
 textures/mcity/mcityc33
 {
+	emissive 1.5
 		qer_editorimage	textures/mcity/mcityc33
 		noshadows
 		bumpmap			textures/mcity/mcityc33_local
@@ -3707,6 +3717,7 @@ textures/mcity/mcityc30
 
 textures/mcity/mcityc29rusty
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		qer_editorimage	textures/mcity/mcityc29
 		bumpmap			textures/mcity/mcityc29_local
@@ -3726,6 +3737,7 @@ textures/mcity/mcityc29rusty
 
 textures/mcity/mcityc29
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcityc29
 		bumpmap			textures/mcity/mcityc29_local
@@ -3872,6 +3884,7 @@ textures/mcity/mcityc20
 
 textures/mcity/mcityc19
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcityc19
 		bumpmap			textures/mcity/mcityc19_local
@@ -4187,6 +4200,7 @@ textures/mcity/mcitycplain1
 
 textures/mcity/mcityb24
 {
+	emissive 1.5
 		qer_editorimage	textures/mcity/mcityb24
 		bumpmap			textures/mcity/mcityb24_local
 		diffusemap		textures/mcity/mcityb24
@@ -4548,6 +4562,7 @@ textures/mcity/mcityb1
 
 textures/mcity/mcitya14
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcitya14
 		bumpmap			textures/mcity/mcitya14_local
@@ -4570,6 +4585,7 @@ textures/mcity/mcitya13a_nolit
 
 textures/mcity/mcitya13a
 {
+	emissive 1.5
 		qer_editorimage	textures/mcity/mcitya13a
 		bumpmap			textures/mcity/mcitya13_local
 		diffusemap		textures/mcity/mcitya13a
@@ -4583,6 +4599,7 @@ textures/mcity/mcitya13a
 
 textures/mcity/mcitya13
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcitya13
 		bumpmap			textures/mcity/mcitya13_local
@@ -4597,6 +4614,7 @@ textures/mcity/mcitya13
 
 textures/mcity/mcitya12_2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcitya12_2
 		bumpmap			textures/mcity/mcitya12_local
@@ -4611,6 +4629,7 @@ textures/mcity/mcitya12_2
 
 textures/mcity/mcitya12
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcitya12
 		bumpmap			textures/mcity/mcitya12_local
@@ -4657,6 +4676,7 @@ textures/mcity/mcitya10
 
 textures/mcity/mcitya9
 {
+	emissive 1.5
 		qer_editorimage	textures/mcity/mcitya9
 		bumpmap			textures/mcity/mcitya9_local
 		diffusemap		textures/mcity/mcitya9_d
@@ -4870,6 +4890,7 @@ textures/mcity/mcityplain7
 
 textures/mcity/mcity4
 {	
+	emissive 1.5
 	qer_editorimage			textures/mcity/mcity4
 	bumpmap				addnormals (textures/mcity/mcity4_local.tga, heightmap (textures/mcity/mcity4_bmp.tga, 4) )
 	diffusemap			textures/mcity/mcity4
@@ -4883,6 +4904,7 @@ textures/mcity/mcity4
 
 textures/mcity/mcity3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage			textures/mcity/mcity3.tga
 	bumpmap				textures/_baked_bump/mcity3_local_326896c2.png
@@ -5678,6 +5700,7 @@ textures/outside/outpipe1
 
 textures/outside/outbuildings14
 {
+	emissive 1.5
 	qer_editorimage		textures/outside/outbuildings14.ga
 	bumpmap			textures/outside/outbuildings14_local.tga
 	diffusemap		textures/outside/outbuildings14.tga
@@ -5715,6 +5738,7 @@ textures/outside/outbuildings11
 
 textures/outside/outbuildings10
 {
+	emissive 1.5
 	qer_editorimage		textures/outside/outbuildings10.ga
 	bumpmap			textures/outside/outbuildings10_local.tga
 	diffusemap		textures/outside/outbuildings10.tga
@@ -5728,6 +5752,7 @@ textures/outside/outbuildings10
 
 textures/outside/outbuildings9
 {
+	emissive 1.5
 	qer_editorimage		textures/outside/outbuildings9.tga
 	bumpmap			textures/outside/outbuildings9_local.tga
 	diffusemap		textures/outside/outbuildings9.tga
@@ -5793,6 +5818,7 @@ textures/outside/outbuildings4
 
 textures/outside/outbuildings3
 {
+	emissive 1.5
 	qer_editorimage		textures/outside/outbuildings3.tga
 	bumpmap			textures/outside/outfactory4_local.tga
 	diffusemap		textures/outside/outbuildings3.tga
@@ -7698,6 +7724,7 @@ textures/lab/vent_spiral
 
 textures/base_wall/gotbflat3b
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/gotbflat3b.tga
 	bumpmap			textures/base_wall/gotbflat3_local.tga
@@ -7712,6 +7739,7 @@ textures/base_wall/gotbflat3b
 
 textures/base_wall/gotbflat3a
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/gotbflat3a.tga
 	bumpmap			textures/base_wall/gotbflat3_local.tga
@@ -7945,6 +7973,7 @@ textures/base_wall/lfwall25
 
 textures/base_wall/lfwall24
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/lfwall24
 	noshadows
@@ -8047,6 +8076,7 @@ textures/base_wall/lfwall21b
 
 textures/base_wall/lfwall21a
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/lfwall21a
 	bumpmap		textures/base_wall/lfwall21a_local
@@ -8170,6 +8200,7 @@ textures/base_wall/lfwall15a
 
 textures/base_wall/lfwall15
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/lfwall15
 	bumpmap			textures/base_wall/lfwall15_local
@@ -8315,6 +8346,7 @@ textures/base_wall/lfwall13g3
 
 textures/base_wall/lfwall13g3_fire
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/lfwall13g3
 	bumpmap			textures/base_wall/lfwall13g_local
@@ -8591,6 +8623,7 @@ textures/base_wall/lfwall8
 
 textures/base_wall/lfwall7a
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_wall/lfwall7a
 	bumpmap			textures/base_wall/lfwall7a_local
@@ -8610,6 +8643,7 @@ textures/base_wall/lfwall7a
 
 textures/base_wall/lfwall7a_global
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_wall/lfwall7a
 	bumpmap			textures/base_wall/lfwall7a_local
@@ -8631,6 +8665,7 @@ textures/base_wall/lfwall7a_global
 
 textures/base_wall/lfwall7
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_wall/lfwall7
 	bumpmap			textures/base_wall/lfwall7_local
@@ -8659,6 +8694,7 @@ textures/base_wall/lfwall6_shadow
 
 textures/base_wall/lfwall6
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_wall/lfwall6
 	bumpmap			textures/base_wall/lfwall6_local
@@ -8677,6 +8713,7 @@ textures/base_wall/lfwall6
 
 textures/base_wall/lfwall5glow
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_wall/lfwall5glow
 	bumpmap			textures/base_wall/lfwall5_local
@@ -8699,6 +8736,7 @@ textures/base_wall/lfwall5
 
 textures/base_wall/lfwall4
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_wall/lfwall4
 	bumpmap			textures/base_wall/lfwall4_local
@@ -8724,6 +8762,7 @@ textures/base_wall/lfwall3a
 
 textures/base_wall/lfwall3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_wall/lfwall3
 	{
@@ -8740,6 +8779,7 @@ textures/base_wall/lfwall3
 
 textures/base_wall/lfwall2glow2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_wall/lfwall2glow2
 	bumpmap			textures/base_wall/lfwall2_local
@@ -8754,6 +8794,7 @@ textures/base_wall/lfwall2glow2
 
 textures/base_wall/lfwall2glow
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_wall/lfwall2glow
 	bumpmap			textures/base_wall/lfwall2_local
@@ -8826,6 +8867,7 @@ textures/base_wall/cpuwall3
 
 textures/base_wall/cpuwall2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/cpuwall2.tga
 	bumpmap			textures/base_wall/cpuwall2_local.tga
@@ -8842,6 +8884,7 @@ textures/base_wall/cpuwall2
 
 textures/base_wall/cpuwall1
 {
+	emissive 1.5
 	qer_editorimage		textures/base_wall/cpuwall1.tga
 	bumpmap			textures/base_wall/cpuwall1_local.tga
 	diffusemap		textures/base_wall/cpuwall1_d.tga
@@ -9271,6 +9314,7 @@ textures/base_wall/sopanel20
 
 textures/base_wall/sopanel19_broken
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/sopanel19_broken.tga
 	{
@@ -9294,6 +9338,7 @@ textures/base_wall/sopanel19_broken
 
 textures/base_wall/sopanel19a
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/sopanel19a.tga
 	{if ( parm7 == 0 )
@@ -9335,6 +9380,7 @@ textures/base_wall/sopanel19a
 
 textures/base_wall/sopanel19
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/sopanel19.tga
 	diffusemap		textures/base_wall/sopanel19_d.tga
@@ -10035,6 +10081,7 @@ textures/base_wall/snpanel10a
 
 textures/base_wall/snpanel11
 {
+	emissive 1.5
 	qer_editorimage		textures/base_wall/snpanel11.tga
 	bumpmap			textures/base_wall/snpanel11_local.tga
 	{
@@ -10068,6 +10115,7 @@ textures/base_wall/snpanel12
 
 textures/base_wall/snpanel12a
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/snpanel12a.tga
 			nonsolid
@@ -10116,6 +10164,7 @@ textures/base_wall/snpanel15
 
 textures/base_wall/snpanel16
 {
+	emissive 1.5
 	qer_editorimage		textures/base_wall/snpanel16.tga
 	bumpmap			textures/base_wall/snpanel16_local.tga
 	diffusemap		textures/base_wall/snpanel16_d.tga
@@ -10130,6 +10179,7 @@ textures/base_wall/snpanel16
 
 textures/base_wall/snpanel16_2
 {
+	emissive 1.5
 	qer_editorimage		textures/base_wall/snpanel16_2.tga
 	bumpmap			textures/base_wall/snpanel16_local.tga
 	diffusemap		textures/base_wall/snpanel16_2_s.tga
@@ -10418,6 +10468,7 @@ textures/base_wall/slpanel2
 
 textures/base_wall/slpanel2a
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/slpanel2a
 	bumpmap			textures/base_wall/slpanel2_local.tga
@@ -10888,6 +10939,7 @@ textures/base_wall/skpanel8a
 
 textures/base_wall/skpanel7
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/skpanel7.tga
 	bumpmap			textures/base_wall/skpanel7_local.tga
@@ -10931,6 +10983,7 @@ textures/base_wall/skpanel4
 
 textures/base_wall/skpanel3b
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/skpanel3b.tga
 	bumpmap			textures/base_wall/skpanel3_local.tga
@@ -10963,6 +11016,7 @@ textures/base_wall/skpanel3b_dust
 
 textures/base_wall/skpanel3a
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/skpanel3a.tga
 	bumpmap			textures/base_wall/skpanel3_local.tga
@@ -10995,6 +11049,7 @@ textures/base_wall/skpanel3a_dust
 
 textures/base_wall/skpanel3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/skpanel3.tga
 	bumpmap			textures/base_wall/skpanel3_local.tga
@@ -11625,6 +11680,7 @@ textures/base_floor/whitefloortrim
 
 textures/base_light/striplight2_dirty_break
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_light/striplight2_dirty_break
 	{if ( parm7 == 0 )
@@ -11666,6 +11722,7 @@ textures/base_light/striplight2_dirty_break
 
 textures/base_light/striplight2_dirty_broken
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_light/striplight2_dirty_broken
 	bumpmap				textures/_baked_bump/striplight2_local_02ab7d4e.png
@@ -11679,6 +11736,7 @@ textures/base_light/striplight2_dirty_broken
 
 textures/base_light/striplight2_dirty
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_light/striplight2_dirty
 	bumpmap				textures/_baked_bump/striplight2_local_0d7cb45a.png
@@ -11742,6 +11800,7 @@ textures/base_light/teenylights
 
 textures/base_light/snpanel15light
 {
+	emissive 2.5
 	qer_editorimage	textures/base_light/snpanel15light.tga
 	bumpmap		textures/base_light/snpanel15light_local.tga
 	diffusemap		textures/base_light/snpanel15light_d.tga
@@ -11756,6 +11815,7 @@ textures/base_light/snpanel15light
 
 textures/base_light/snpanel15lightb
 {
+	emissive 2.5
 	qer_editorimage	textures/base_light/snpanel15lightb.tga
 	bumpmap		textures/base_light/snpanel15light_local.tga
 	diffusemap		textures/base_light/snpanel15light_d.tga
@@ -11771,6 +11831,7 @@ textures/base_light/snpanel15lightb
 
 textures/base_wall/snpanel27
 {
+	emissive 2.5
 	qer_editorimage		textures/base_light/snpanel27.tga
 	bumpmap			textures/base_light/snpanel27_local.tga
 	diffusemap		textures/base_light/snpanel27_d.tga
@@ -11785,6 +11846,7 @@ textures/base_wall/snpanel27
 
 textures/base_light/whiteblock
 {
+	emissive 2.5
 	qer_editorimage		textures/base_light/whiteblock.tga
 	diffusemap		textures/base_light/whiteblock.tga
 	{
@@ -11796,6 +11858,7 @@ textures/base_light/whiteblock
 
 textures/base_light/reactorlight1a
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	qer_editorimage		textures/base_light/reactorlight1a.tga
@@ -11817,6 +11880,7 @@ textures/base_light/reactorlight1a
 
 textures/base_light/reactorlight1
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_light/reactorlight1.tga
 	bumpmap			textures/base_light/reactorlight1_local.tga
@@ -11833,6 +11897,7 @@ textures/base_light/reactorlight1
 
 textures/base_light/bluepillar
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_light/bluepillar.tga
 	bumpmap			textures/base_wall/bluetex1e2_local.tga
@@ -11911,6 +11976,7 @@ textures/object/cpupanels1
 
 textures/object/cpupanels
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	
 	qer_editorimage		textures/object/cpupanels.tga
@@ -12092,6 +12158,7 @@ textures/object/servertex1
 
 textures/object/cpumonitor1
 {
+	emissive 1.5
 	qer_editorimage		textures/object/cpumonitor1.tga
 	{
 		blend		add
@@ -12104,6 +12171,7 @@ textures/object/cpumonitor1
 
 textures/object/cpumonitor2
 {
+	emissive 1.5
 	qer_editorimage		textures/object/cpumonitor2.tga
 	{
 		blend		add
@@ -12116,6 +12184,7 @@ textures/object/cpumonitor2
 
 textures/object/cpumonitor3
 {
+	emissive 1.5
 	qer_editorimage		textures/object/cpumonitor3.tga
 	{
 		blend		add
@@ -12128,6 +12197,7 @@ textures/object/cpumonitor3
 
 textures/object/cpumonitor4
 {
+	emissive 1.5
 	qer_editorimage		textures/object/cpumonitor4.tga
 	{
 		blend		add
@@ -12140,6 +12210,7 @@ textures/object/cpumonitor4
 
 textures/object/cpumonitor5
 {
+	emissive 1.5
 	qer_editorimage		textures/object/cpumonitor5.tga
 	{
 		blend		add
@@ -12886,6 +12957,7 @@ models/mapobjects/enpro/enproplasmatubeglass
 
 models/mapobjects/enpro/enproplasmatubeburner
 {
+	emissive 2.5
 	renderbump  	-size 64 64 -aa 2 models/mapobjects/enpro/enproplasmatubeburner_local	models/mapobjects/enpro/work/enproplasmatube_hp.lwo
 	noshadows
 	twosided
@@ -13248,6 +13320,7 @@ models/mapobjects/enpro/dm_cylinder_arm
 
 models/mapobjects/enpro/dm_cylinder4  //this shader is tweaked for the dm map.  
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 		bumpmap			models/mapobjects/enpro/dm_cylinder4_local
 		diffusemap		models/mapobjects/enpro/dm_cylinder4
@@ -13356,6 +13429,7 @@ models/mapobjects/enpro/dm_cylinder2
 
 models/mapobjects/enpro/dm_cylinder_fire
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 		bumpmap			models/mapobjects/enpro/dm_cylinder_local
 		diffusemap		models/mapobjects/enpro/dm_cylinder
@@ -14301,6 +14375,7 @@ models/mapobjects/swinglights/swinglighttex2a
 
 models/mapobjects/swinglights/swinglighttex2
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	models/mapobjects/swinglights/work/swinglighttex2
 	bumpmap			models/mapobjects/swinglights/work/swinglighttex2_local
@@ -16496,6 +16571,7 @@ textures/sfx/dm_spectrum
 
 textures/sfx/dm_cylinder_teleport
 {
+	emissive 1.5
 	qer_editorimage		textures/sfx/dm_cylinder_teleport
 	{
 		blend 	blend
@@ -17806,6 +17882,7 @@ textures/base_floor/insettrim_burn
 
 textures/base_floor/insettrim_burn_glow
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_floor/insettrim.tga
 	//uncolored verts

@@ -1,4 +1,4 @@
-// WP-SPRITE-FX (Stage 4): HLSL constant buffer twin matching renderer/Passes/FxVolumePass_cb.h (416 bytes)
+// WP-SPRITE-FX (Stage 4) + WP-SFX4: HLSL constant buffer twin matching renderer/Passes/FxVolumePass_cb.h (448 bytes)
 
 #ifndef FX_VOLUME_CB_H
 #define FX_VOLUME_CB_H
@@ -35,6 +35,9 @@ struct FxVolumeConstants
 	float4	topScrollDistort;
 	float4	topTonal;
 	float4	topCurve;
+
+	float4	avboitParms;
+	float4	glowParms;
 };
 
 #endif

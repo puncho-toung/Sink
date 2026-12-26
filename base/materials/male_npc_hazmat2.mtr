@@ -34,6 +34,7 @@ models/monsters/zombie/hazmat_zombie/hazmat_slimed_d
 */
 models/monsters/zombie/hazmat_zombie/light_d
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	unsmoothedTangents

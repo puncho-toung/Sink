@@ -918,6 +918,99 @@ static void R_CreateBlueNoise256Image( idImage* image, nvrhi::ICommandList* comm
 	image->GenerateImage( ( byte* )data, BLUENOISE_TEX_WIDTH, BLUENOISE_TEX_HEIGHT, TF_NEAREST, TR_REPEAT, TD_LOOKUP_TABLE_RGBA, commandList );
 }
 
+// WP-RR11: seamlessly tileable 256x256 procedural organic detail mask for world-atlas splats.
+// R,G = micro-surface variation & parallax fleck offset; B = interior speckle/bubble mask; A = organic edge breakup mask.
+static float R_WorldSplatHash2D( int ix, int iy, int period, uint32 seed )
+{
+	int wx = ix % period;
+	if( wx < 0 )
+	{
+		wx += period;
+	}
+	int wy = iy % period;
+	if( wy < 0 )
+	{
+		wy += period;
+	}
+	uint32 h = ( uint32 )wx * 374761393u + ( uint32 )wy * 668265263u + seed * 1442695041u;
+	h = ( h ^ ( h >> 13u ) ) * 1274126177u;
+	h ^= ( h >> 16u );
+	return ( float )( h & 0x00ffffffu ) * ( 1.0f / 16777215.0f );
+}
+
+static float R_WorldSplatTileValueNoise( float u, float v, int period, uint32 seed )
+{
+	const float fu = u * ( float )period;
+	const float fv = v * ( float )period;
+	const int x0 = ( int )idMath::Floor( fu );
+	const int y0 = ( int )idMath::Floor( fv );
+	const float tx = fu - ( float )x0;
+	const float ty = fv - ( float )y0;
+	const float sx = tx * tx * ( 3.0f - 2.0f * tx );
+	const float sy = ty * ty * ( 3.0f - 2.0f * ty );
+
+	const float v00 = R_WorldSplatHash2D( x0,     y0,     period, seed );
+	const float v10 = R_WorldSplatHash2D( x0 + 1, y0,     period, seed );
+	const float v01 = R_WorldSplatHash2D( x0,     y0 + 1, period, seed );
+	const float v11 = R_WorldSplatHash2D( x0 + 1, y0 + 1, period, seed );
+
+	const float a = v00 + ( v10 - v00 ) * sx;
+	const float b = v01 + ( v11 - v01 ) * sx;
+	return a + ( b - a ) * sy;
+}
+
+static float R_WorldSplatTileFbm( float u, float v, uint32 seed )
+{
+	float sum = 0.0f;
+	float amp = 0.50f;
+	float norm = 0.0f;
+	int period = 4;
+	for( int oct = 0; oct < 5; ++oct )
+	{
+		sum += amp * R_WorldSplatTileValueNoise( u, v, period, seed + ( uint32 )oct * 17u );
+		norm += amp;
+		amp *= 0.50f;
+		period <<= 1;
+	}
+	return sum / norm;
+}
+
+static void R_CreateWorldSplatDetailImage( idImage* image, nvrhi::ICommandList* commandList )
+{
+	static const int SPLAT_DETAIL_SIZE = 256;
+	idTempArray<byte> data( SPLAT_DETAIL_SIZE * SPLAT_DETAIL_SIZE * 4 );
+
+	for( int y = 0; y < SPLAT_DETAIL_SIZE; ++y )
+	{
+		const float v = ( float )y / ( float )SPLAT_DETAIL_SIZE;
+		for( int x = 0; x < SPLAT_DETAIL_SIZE; ++x )
+		{
+			const float u = ( float )x / ( float )SPLAT_DETAIL_SIZE;
+
+			// Mild domain warp for organic fluid / spatter edge silhouette breakup
+			const float warpU = ( R_WorldSplatTileValueNoise( u, v, 8, 101u ) - 0.5f ) * 0.08f;
+			const float warpV = ( R_WorldSplatTileValueNoise( u, v, 8, 211u ) - 0.5f ) * 0.08f;
+			const float edgeFbm = R_WorldSplatTileFbm( u + warpU, v + warpV, 13u );
+			const float spatter = R_WorldSplatTileValueNoise( u, v, 32, 307u );
+			const float breakup = idMath::ClampFloat( 0.0f, 1.0f, edgeFbm * 0.78f + spatter * 0.22f );
+
+			// Micro-grain normal variation (RG) and coagulated interior parallax flecks (B)
+			const float grainX = R_WorldSplatTileFbm( u, v, 409u );
+			const float grainY = R_WorldSplatTileFbm( u, v, 521u );
+			const float fleckRaw = R_WorldSplatTileValueNoise( u, v, 48, 631u ) * R_WorldSplatTileValueNoise( u, v, 24, 733u );
+			const float fleck = idMath::ClampFloat( 0.0f, 1.0f, ( fleckRaw - 0.16f ) * 2.6f );
+
+			byte* dst = &data[ ( y * SPLAT_DETAIL_SIZE + x ) * 4 ];
+			dst[0] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( grainX * 255.0f + 0.5f ) );
+			dst[1] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( grainY * 255.0f + 0.5f ) );
+			dst[2] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( fleck * 255.0f + 0.5f ) );
+			dst[3] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( breakup * 255.0f + 0.5f ) );
+		}
+	}
+
+	image->GenerateImage( data.Ptr(), SPLAT_DETAIL_SIZE, SPLAT_DETAIL_SIZE, TF_DEFAULT, TR_REPEAT, TD_LOOKUP_TABLE_RGBA, commandList );
+}
+
 
 static void R_CreateHeatmap5ColorsImage( idImage* image, nvrhi::ICommandList* commandList )
 {
@@ -1106,6 +1199,78 @@ static void R_GuiEditDepthStencilFunction( idImage* image, nvrhi::ICommandList* 
 	image->GenerateImage( nullptr, 640, 480, TF_NEAREST, TR_CLAMP, TD_DEPTH_STENCIL, nullptr, true, false, 1 );
 }
 
+// ---- WP-RR10: Procedural 256x256 organic radial splatter cutout mask (1.0 at center -> ragged 0.0 at r=1.0) ----
+static float R_WoundHash2D( int ix, int iy )
+{
+	uint32 h = ( uint32 )ix * 374761393u + ( uint32 )iy * 668265263u;
+	h = ( h ^ ( h >> 13u ) ) * 1274126177u;
+	h = h ^ ( h >> 16u );
+	return ( float )( h & 0x00FFFFFFu ) * ( 1.0f / 16777216.0f );
+}
+
+static float R_WoundValueNoise2D( float x, float y )
+{
+	const int ix = idMath::Ftoi( idMath::Floor( x ) );
+	const int iy = idMath::Ftoi( idMath::Floor( y ) );
+	const float fx = x - ( float )ix;
+	const float fy = y - ( float )iy;
+	const float ux = fx * fx * ( 3.0f - 2.0f * fx );
+	const float uy = fy * fy * ( 3.0f - 2.0f * fy );
+
+	const float a = R_WoundHash2D( ix, iy );
+	const float b = R_WoundHash2D( ix + 1, iy );
+	const float c = R_WoundHash2D( ix, iy + 1 );
+	const float d = R_WoundHash2D( ix + 1, iy + 1 );
+	const float ab = a + ( b - a ) * ux;
+	const float cd = c + ( d - c ) * ux;
+	return ab + ( cd - ab ) * uy;
+}
+
+static void R_CreateWoundCutoutMaskImage( idImage* image, nvrhi::ICommandList* commandList )
+{
+	static const int WOUND_MASK_SIZE = 256;
+	idTempArray<byte> data( WOUND_MASK_SIZE * WOUND_MASK_SIZE * 4 );
+
+	for( int y = 0; y < WOUND_MASK_SIZE; y++ )
+	{
+		const float ny = ( ( ( float )y + 0.5f ) / ( float )WOUND_MASK_SIZE ) * 2.0f - 1.0f;
+		for( int x = 0; x < WOUND_MASK_SIZE; x++ )
+		{
+			const float nx = ( ( ( float )x + 0.5f ) / ( float )WOUND_MASK_SIZE ) * 2.0f - 1.0f;
+			const float r = idMath::Sqrt( nx * nx + ny * ny );
+			const float angle = idMath::ATan( ny, nx );
+
+			// Multi-frequency organic fBm + directional tear streaks for ragged gore edges
+			const float n1 = R_WoundValueNoise2D( nx * 4.5f + 13.7f, ny * 4.5f + 7.1f );
+			const float n2 = R_WoundValueNoise2D( nx * 9.5f - 5.3f, ny * 9.5f + 19.4f );
+			const float n3 = R_WoundValueNoise2D( nx * 20.0f + 3.1f, ny * 20.0f - 11.9f );
+			const float fbm = n1 * 0.55f + n2 * 0.30f + n3 * 0.15f;
+
+			const float lobes = 0.08f * idMath::Sin( angle * 5.0f + 0.7f )
+								+ 0.05f * idMath::Cos( angle * 9.0f - 1.2f )
+								+ 0.03f * idMath::Sin( angle * 15.0f + 2.1f );
+
+			// Effective warped radius: center stays 1.0, outer silhouette raggedly decays to 0.0 before r = 0.96
+			const float warpedR = r + ( fbm - 0.5f ) * 0.38f + lobes;
+			float mask = 1.0f - idMath::ClampFloat( 0.0f, 1.0f, ( warpedR - 0.12f ) / 0.78f );
+			// Smooth S-curve + guaranteed zero border so square UV boundaries never clip sharply
+			mask = mask * mask * ( 3.0f - 2.0f * mask );
+			const float borderFade = idMath::ClampFloat( 0.0f, 1.0f, ( 0.96f - r ) / 0.14f );
+			mask *= borderFade * borderFade * ( 3.0f - 2.0f * borderFade );
+
+			const byte bVal = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( mask * 255.0f + 0.5f ) );
+			const int idx = ( y * WOUND_MASK_SIZE + x ) * 4;
+			data[idx + 0] = bVal;
+			data[idx + 1] = bVal;
+			data[idx + 2] = bVal;
+			data[idx + 3] = 255;
+		}
+	}
+
+	image->GenerateImage( data.Ptr(), WOUND_MASK_SIZE, WOUND_MASK_SIZE, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, commandList );
+}
+// ---- END WP-RR10 ----
+
 /*
 ================
 idImageManager::CreateIntrinsicImages
@@ -1148,6 +1313,8 @@ void idImageManager::CreateIntrinsicImages()
 
 	randomImage256 = globalImages->ImageFromFunction( "_random256", R_CreateRandom256Image );
 	blueNoiseImage256 = globalImages->ImageFromFunction( "_blueNoise256", R_CreateBlueNoise256Image );
+	woundCutoutMaskImage = globalImages->ImageFromFunction( "_woundCutoutMask", R_CreateWoundCutoutMaskImage );
+	worldSplatDetailImage = globalImages->ImageFromFunction( "_worldSplatDetail", R_CreateWorldSplatDetailImage );
 
 	currentRenderHDRImage = globalImages->ImageFromFunction( "_currentRenderHDR", R_HDR_RGBA16FImage_ResNative_MSAAOpt );
 	ldrImage = globalImages->ImageFromFunction( "_currentRenderLDR", R_LdrNativeImage );

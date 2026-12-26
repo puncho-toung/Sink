@@ -32,6 +32,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "precompiled.h"
 #pragma hdrstop
 
+#include <cmath>
+
 #include "../libs/mesa/format_r11g11b10f.h"
 
 #include "RenderCommon.h"
@@ -815,6 +817,13 @@ void CalculateIrradianceJob( calcEnvprobeParms_t* parms )
 				float u, v;
 				idVec3 radiance;
 				R_SampleCubeMapHDR16F( dir, ENVPROBE_CAPTURE_SIZE, buffers, &radiance[0], u, v );
+				for( int c = 0; c < 3; c++ )
+				{
+					if( !std::isfinite( radiance[c] ) || radiance[c] < 0.0f )
+					{
+						radiance[c] = 0.0f;
+					}
+				}
 
 				const float uu = 2.0f * ( u * invDstSize ) - 1.0f;
 				const float vv = 2.0f * ( v * invDstSize ) - 1.0f;
@@ -1027,6 +1036,13 @@ void CalculateRadianceJob(calcEnvprobeParms_t* parms)
 							{
 								float sample[3];
 								R_SampleCubeMapHDR16F_Bilinear(L, ENVPROBE_CAPTURE_SIZE, buffers, sample, parms->halfToFloat);
+								for( int c = 0; c < 3; c++ )
+								{
+									if( !std::isfinite( sample[c] ) || sample[c] < 0.0f )
+									{
+										sample[c] = 0.0f;
+									}
+								}
 
 								outColor[0] += sample[0] * NdotL;
 								outColor[1] += sample[1] * NdotL;
@@ -1289,7 +1305,7 @@ static bool R_EnvprobeBlurInit( const bakeContext_t* bake, bool withSums )
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { epBlur.layout };
 		pipelineDesc.CS = epBlur.shader;
-		epBlur.pipeline = device->createComputePipeline( pipelineDesc );
+		epBlur.pipeline = R_CreateComputePipelineTimed( device, pipelineDesc );
 		epBlur.made += epBlur.pipeline ? 1 : 0;
 	}
 
@@ -2073,7 +2089,9 @@ static const char* const bakeSettingsCVars2[] =
 	"r_bakeClearEmptyFaceDepth", "r_useNodeCommonChildren", "r_areaTangents", "r_exposure", "r_softParticles",
 	"r_useSSAO", "r_gtaoQuality", "r_forceSoundOpAmplitude",
 	// ---- WP-J34 ( Wave 1B ): whether a map loads its lights as emitters ( maps/<map>_relight.map ) so which lights a bake sees at all ( d3xp/gamesys/SysCvar.cpp ) ----
-	"g_relight"
+	"g_relight",
+	// ---- WP-EMISSIVE-LIGHTS ( SFX-D13, F1 P0-1 ): Tier-1 emissive proxy light clustering settings (appended to bakeSettingsCVars2 only) ----
+	"r_emissiveLights", "r_emissiveLightMinArea", "r_emissiveLightMaxClusterSpan", "r_emissiveLightCone", "r_emissiveLightMaxDist"
 };
 // ---- END TRACK J ----
 

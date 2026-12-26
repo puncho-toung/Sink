@@ -298,6 +298,9 @@ typedef struct
 	// ---- WP-E1 ( Wave 2C ): baked emissive stage flag ( sits in bool/byte tail padding, 0 B growth ) ----
 	byte				isEmissive;			// non-zero on additive ambient stages of materials with `emissive`
 	// ---- END WP-E1 ----
+	// ---- WP-EMISSIVE: true when color.registers[0..2] depend on EXP_REG_PARM0..2 ( fits tail padding, 0 B growth ) ----
+	bool				colorUsesEntityParms;
+	// ---- END WP-EMISSIVE ----
 } shaderStage_t;
 
 // ---- WP-E1 ( Wave 2C ): emissive mask sampling modes ( texture_color.ps.hlsl & raybake.inc.hlsl ) ----
@@ -441,7 +444,37 @@ typedef enum
 	// specular takes the minimal retroreflective microfacet lobe when r_retroreflective is on ----
 	MF_RETROREFLECTIVE			= BIT( 26 ),
 	// ---- END WP-RETRO ----
+	// ---- WP-RR9: GPU procedural wind sway ("windSway" / "windTarp"); BIT(31) forbidden ----
+	MF_WIND_SWAY				= BIT( 27 ),
+	// ---- END WP-RR9 ----
+	// ---- WP-RR10: Dual-Phase FLOWMAP + Floating/Submerged Sludge & Retroreflective Eye Glow ----
+	MF_FLOWMAP					= BIT( 28 ),
+	MF_SLUDGE					= BIT( 29 ),
+	MF_RETRO_EYE_GLOW			= BIT( 30 ),
+	// ---- END WP-RR10 ----
 } materialFlags_t;
+
+// ---- WP-SFX1 (SFX-D6): Material-level 2D GPU sprite sheet specification (0 new MF_* bits) ----
+enum spriteSheetPlayMode_t : uint8
+{
+	SPRITE_PLAY_LOOP		= 0,
+	SPRITE_PLAY_ONCE		= 1,
+	SPRITE_PLAY_PINGPONG	= 2,
+	SPRITE_PLAY_SCRUB		= 3
+};
+
+struct spriteSheetSpec_t
+{
+	uint16	cols;			// 1..64
+	uint16	rows;			// 1..64
+	uint16	frameCount;		// 1..(cols * rows)
+	uint8	playMode;		// 0 = loop, 1 = clamp/once, 2 = pingpong, 3 = scrubParm
+	uint8	crossFade;		// 0 = crisp frame step, 1 = GPU dual-tap cross-fade
+	float	fps;			// frames/sec (0 = life-fraction or scrubParm)
+	float	phase;			// initial frame offset
+	uint8	scrubParm;		// shaderParm index when playMode == 3 (0..7)
+};
+// ---- END WP-SFX1 ----
 
 // WP-SLOT ( Wave 4A ): mutually exclusive per-material usage of the 8-bit _rmaod alpha slot
 enum materialSlotMode_t : byte
@@ -1052,6 +1085,10 @@ public:
 	{
 		return emissiveBaseReg >= 0;
 	}
+	bool				NoEmissiveLight() const
+	{
+		return noEmissiveLight;
+	}
 	int					GetEmissiveBaseReg() const
 	{
 		return emissiveBaseReg;
@@ -1316,6 +1353,37 @@ public:
 		return TestMaterialFlag( MF_RETROREFLECTIVE );
 	}
 	// ---- END WP-RETRO ----
+	// ---- WP-RR9: GPU Procedural Wind Sway ----
+	bool				HasWindSway() const
+	{
+		return TestMaterialFlag( MF_WIND_SWAY ) && windSwayMode != 0;
+	}
+	byte				GetWindSwayMode() const
+	{
+		return windSwayMode;
+	}
+	const idVec4&		GetWindSwayParms() const
+	{
+		return windSwayParms;
+	}
+	uint64				GetWindSwayKey() const
+	{
+		if( !HasWindSway() )
+		{
+			return 0ull;
+		}
+		uint32 bits[4];
+		memcpy( bits, windSwayParms.ToFloatPtr(), sizeof( bits ) );
+		uint64 h = 14695981039346656037ull ^ ( uint64 )windSwayMode;
+		h *= 1099511628211ull;
+		for( int i = 0; i < 4; i++ )
+		{
+			h ^= ( uint64 )bits[i];
+			h *= 1099511628211ull;
+		}
+		return ( h == 0ull ) ? 1ull : h;
+	}
+	// ---- END WP-RR9 ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
 	float				GetDecalRoughness() const { return decalRoughness; }
 	idImage*			GetDecalNormalImage() const { return decalNormalImage; }
@@ -1375,9 +1443,22 @@ public:
 	int					GetRefractMirrorWidth() const { return refractMirrorWidth; }
 	int					GetRefractMirrorHeight() const { return refractMirrorHeight; }
 	// ---- END WP-J15 & WP-J25 ----
-	// ---- WP-SPRITE-FX ( Stage 4 ) ----
-	const fxVolumeSpec_t* GetFxVolumeSpec() const { return fxVolumeSpec; }
+	// ---- WP-SPRITE-FX ( Stage 4 ) + WP-SFX1 / WP-SFX4 ----
+	const fxVolumeSpec_t*		GetFxVolumeSpec() const { return fxVolumeSpec; }
+	const spriteSheetSpec_t*	GetSpriteSheetSpec() const { return spriteSheetSpec; }
+	bool						IsFxSpriteLaneA() const { return isFxSpriteLaneA; }
 	// ---- END WP-SPRITE-FX ----
+	// ---- WP-RR10: Dual-Phase FLOWMAP + Floating/Submerged Sludge & Retroreflective Eye Glow ----
+	bool				HasFlowMap() const { return TestMaterialFlag( MF_FLOWMAP ) && flowMapImage != NULL; }
+	bool				HasSludgeMap() const { return TestMaterialFlag( MF_SLUDGE ) && sludgeMapImage != NULL; }
+	bool				HasRetroEyeGlow() const { return TestMaterialFlag( MF_RETRO_EYE_GLOW ) && retroEyeGlow > 0.0f; }
+	idImage*			GetFlowMapImage() const { return flowMapImage; }
+	idImage*			GetFlowNoiseImage() const { return flowNoiseImage; }
+	idImage*			GetSludgeMapImage() const { return sludgeMapImage; }
+	const idVec4&		GetFlowParams() const { return flowParams; }
+	const idVec4&		GetSludgeParams() const { return sludgeParams; }
+	float				GetRetroEyeGlow() const { return retroEyeGlow; }
+	// ---- END WP-RR10 ----
 
 	float				GetSurfaceArea() const
 	{
@@ -1690,6 +1771,7 @@ private:
 	int					emissiveBaseReg;		// raw parsed emissive expression register, or -1
 	float				emissiveMaskStrength;	// 0 .. 1 lerp factor toward specular/roughness mask
 	byte				emissiveMaskMode;		// emissiveMaskMode_t
+	bool				noEmissiveLight;		// WP-EMISSIVE-LIGHTS: opt-out of Tier-1 proxy lights (0 MF_* bits)
 	idImage*			emissiveSpecImage;		// resolved SL_SPECULAR stage map, or NULL
 	// ---- END WP-E1 ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ): runtime _currentNormals decal stamp parameters ----
@@ -1728,12 +1810,26 @@ private:
 	short				refractMirrorHeight;
 	// ---- END WP-J15 & WP-J25 ----
 	glassPbrParms_t		glassPbrParms;
-	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) + WP-SFX1 / WP-SFX4 ----
 	fxVolumeSpec_t*		fxVolumeSpec;			// NULL for normal materials; freed in FreeData()
+	spriteSheetSpec_t*	spriteSheetSpec;		// WP-SFX1: NULL for non-flipbook materials (0 new MF_* bits); freed in FreeData()
+	bool				isFxSpriteLaneA;		// WP-SFX4: true when Material_finalize synthesized a Lane A SL_AMBIENT stage
 	// ---- END WP-SPRITE-FX ----
 	// ---- GX6: GPU fractal material ----
 	fractalDecl_t*		fractalDecl;			// NULL for normal materials; freed in FreeData()
 	// ---- END GX6 ----
+	// ---- WP-RR9: GPU procedural wind sway ----
+	byte				windSwayMode;			// 0 = none, 1 = tree (windSway), 2 = tarp (windTarp)
+	idVec4				windSwayParms;			// Mode 1: (trunkAmp, branchAmp, flutterAmp, heightScale); Mode 2: (amp, freq, 0, 0)
+	// ---- END WP-RR9 ----
+	// ---- WP-RR10: Dual-Phase FLOWMAP + Floating/Submerged Sludge & Retroreflective Eye Glow ----
+	idImage*			flowMapImage;			// TD_LOOKUP_TABLE_RGBA linear uncompressed RG flow vector
+	idImage*			flowNoiseImage;			// phase-decorrelation tileable noise (fallback _blueNoise256)
+	idImage*			sludgeMapImage;			// TD_DIFFUSE_SLOT sRGB RGB albedo + linear A depth/density
+	idVec4				flowParams;				// ( speed, interval >= 0.05, uvScale, bumpScale )
+	idVec4				sludgeParams;			// ( scale, parallax, flowMult, roughness )
+	float				retroEyeGlow;			// [0..16] narrow-cone retroreflective eye-glow gain
+	// ---- END WP-RR10 ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

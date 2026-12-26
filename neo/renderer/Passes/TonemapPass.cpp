@@ -37,6 +37,16 @@
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
 
+// Pack live tonemapping curve selection and AgX Punchy CDL parameters into unused eye-adaptation lanes of
+// ToneMappingConstants (keeping the 80-byte CB layout identical across all 8 PSO variants and compute shaders).
+static void R_FillTonemapCurveConstants( ToneMappingConstants& base )
+{
+	const int curve = idMath::ClampInt( 0, 4, r_tonemapCurve.GetInteger() );
+	base.eyeAdaptationSpeedUp = ( float )curve;
+	base.eyeAdaptationSpeedDown = idMath::ClampFloat( 0.8f, 2.0f, r_tonemapAgxPower.GetFloat() );
+	base.frameTime = idMath::ClampFloat( 0.5f, 2.0f, r_tonemapAgxSat.GetFloat() );
+}
+
 TonemapPass::TonemapPass()
 	: isLoaded( false )
 	, colorLut( nullptr )
@@ -154,7 +164,7 @@ void TonemapPass::Init( nvrhi::DeviceHandle _device, CommonRenderPasses* _common
 		pipelineDesc.renderState.depthStencilState.depthTestEnable = false;
 		pipelineDesc.renderState.depthStencilState.stencilEnable = false;
 
-		renderPipeline = device->createGraphicsPipeline( pipelineDesc, _sampleFramebuffer );
+		renderPipeline = R_CreateGraphicsPipelineTimed( device, pipelineDesc, _sampleFramebuffer );
 	}
 
 	isLoaded = true;
@@ -288,6 +298,7 @@ void TonemapPass::Render(
 		toneMappingConstants.minAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 		toneMappingConstants.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 		toneMappingConstants.sourceSlice = 0;
+		R_FillTonemapCurveConstants( toneMappingConstants );
 		toneMappingConstants.colorLUTTextureSize = enableColorLUT ? idVec2( colorLutSize * colorLutSize, colorLutSize ) : idVec2( 0.f, 0.f );
 		toneMappingConstants.colorLUTTextureSizeInv = enableColorLUT ? 1.f / toneMappingConstants.colorLUTTextureSize : idVec2( 0.f, 0.f );
 
@@ -390,7 +401,66 @@ void TonemapPass::InitBloom( nvrhi::IFramebuffer* sampleFramebuffer )
 	pipelineDesc.renderState.depthStencilState.depthTestEnable = false;
 	pipelineDesc.renderState.depthStencilState.stencilEnable = false;
 
-	bloomRenderPipeline = device->createGraphicsPipeline( pipelineDesc, sampleFramebuffer );
+	bloomRenderPipeline = R_CreateGraphicsPipelineTimed( device, pipelineDesc, sampleFramebuffer );
+}
+
+void TonemapPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): purge all binding sets referencing level/scene textures and LUT probe state while preserving all compiled PSOs
+	renderBindingSets.Clear();
+	renderBindingHash.Clear();
+	ReleaseBloomSets();
+	finishDraws[FINISH_PLAIN].bindingSets.Clear();
+	finishDraws[FINISH_PLAIN].bindingHash.Clear();
+	lutDraws[LUT_PLAIN].bindingSets.Clear();
+	lutDraws[LUT_PLAIN].bindingHash.Clear();
+	lutDraws[LUT_FINISH].bindingSets.Clear();
+	lutDraws[LUT_FINISH].bindingHash.Clear();
+	lutUploadedSerial = -1;
+	lutProbeFrame = -1;
+	lutProbeStaging = nullptr;
+}
+
+void TonemapPass::WarmUpPipelines( nvrhi::IFramebuffer* sampleFramebuffer, bool withBloom, bool withFinish, bool withLut )
+{
+	if( !isLoaded || !device || sampleFramebuffer == nullptr )
+	{
+		return;
+	}
+	if( withBloom && !bloomRenderPipeline )
+	{
+		InitBloom( sampleFramebuffer );
+	}
+	if( withFinish )
+	{
+		if( !finishDraws[FINISH_PLAIN].tried )
+		{
+			InitFinish( nullptr, sampleFramebuffer, FINISH_PLAIN );
+		}
+		if( withBloom && !finishDraws[FINISH_BLOOM].tried )
+		{
+			InitFinish( nullptr, sampleFramebuffer, FINISH_BLOOM );
+		}
+	}
+	if( withLut )
+	{
+		if( !lutDraws[LUT_PLAIN].tried )
+		{
+			InitLut( sampleFramebuffer, LUT_PLAIN );
+		}
+		if( withBloom && !lutDraws[LUT_BLOOM].tried )
+		{
+			InitLut( sampleFramebuffer, LUT_BLOOM );
+		}
+		if( withFinish && !lutDraws[LUT_FINISH].tried )
+		{
+			InitLut( sampleFramebuffer, LUT_FINISH );
+		}
+		if( withBloom && withFinish && !lutDraws[LUT_BLOOM_FINISH].tried )
+		{
+			InitLut( sampleFramebuffer, LUT_BLOOM_FINISH );
+		}
+	}
 }
 
 /*
@@ -515,6 +585,7 @@ void TonemapPass::RenderBloom(
 		toneMappingBloomConstants.base.minAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;	// WP-J1, as the draw without bloom
 		toneMappingBloomConstants.base.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 		toneMappingBloomConstants.base.sourceSlice = 0;
+		R_FillTonemapCurveConstants( toneMappingBloomConstants.base );
 		toneMappingBloomConstants.base.colorLUTTextureSize = enableColorLUT ? idVec2( colorLutSize * colorLutSize, colorLutSize ) : idVec2( 0.f, 0.f );
 		toneMappingBloomConstants.base.colorLUTTextureSizeInv = enableColorLUT ? 1.f / toneMappingBloomConstants.base.colorLUTTextureSize : idVec2( 0.f, 0.f );
 		toneMappingBloomConstants.bloomMix = bloom->mix;
@@ -586,7 +657,7 @@ void TonemapPass::InitFinish( nvrhi::ICommandList* commandList, nvrhi::IFramebuf
 	const size_t constantsSize = withBloom ? sizeof( ToneMappingBloomFinishConstants ) : sizeof( ToneMappingFinishConstants );
 	draw.pcEnabled = pcEnabledTonemap && constantsSize <= deviceManager->GetMaxPushConstantSize();
 
-	if( !finishPlaceholder )
+	if( !finishPlaceholder && commandList != nullptr )
 	{
 		nvrhi::TextureDesc placeholderDesc;
 		placeholderDesc.dimension = nvrhi::TextureDimension::Texture3D;
@@ -660,7 +731,7 @@ void TonemapPass::InitFinish( nvrhi::ICommandList* commandList, nvrhi::IFramebuf
 	pipelineDesc.renderState.depthStencilState.depthTestEnable = false;
 	pipelineDesc.renderState.depthStencilState.stencilEnable = false;
 
-	draw.pipeline = device->createGraphicsPipeline( pipelineDesc, sampleFramebuffer );
+	draw.pipeline = R_CreateGraphicsPipelineTimed( device, pipelineDesc, sampleFramebuffer );
 }
 
 /*
@@ -706,6 +777,26 @@ void TonemapPass::RenderFinish(
 
 	if( !bindingSet )
 	{
+		if( !finishPlaceholder )
+		{
+			nvrhi::TextureDesc placeholderDesc;
+			placeholderDesc.dimension = nvrhi::TextureDimension::Texture3D;
+			placeholderDesc.width = 1;
+			placeholderDesc.height = 1;
+			placeholderDesc.depth = 1;
+			placeholderDesc.mipLevels = 1;
+			placeholderDesc.format = nvrhi::Format::RGBA8_UNORM;
+			placeholderDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+			placeholderDesc.keepInitialState = true;
+			placeholderDesc.debugName = "TonemapFinishPlaceholder3D";
+			finishPlaceholder = device->createTexture( placeholderDesc );
+			if( !finishPlaceholder )
+			{
+				return;
+			}
+			const uint32_t zeroTexel = 0;
+			commandList->writeTexture( finishPlaceholder, 0, 0, &zeroTexel, sizeof( zeroTexel ), sizeof( zeroTexel ) );
+		}
 		nvrhi::BindingSetDesc bindingSetDesc;
 		if( draw.pcEnabled )
 		{
@@ -749,13 +840,15 @@ void TonemapPass::RenderFinish(
 	base.minAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 	base.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 	base.sourceSlice = 0;
+	R_FillTonemapCurveConstants( base );
 
 	ToneMappingFinish finish = {};
 	const float grain = viewDef->isMainView ? r_filmGrain.GetFloat() : 0.0f;
 	finish.grain = ( grain > 0.0f ) ? Min( grain, 0.1f ) : 0.0f;		// a NaN is none
 	finish.seed = ( uint32_t )viewDef->renderView.time[0];
 	finish.dither = ( viewDef->isMainView && r_outputDither.GetBool() ) ? 1 : 0;
-	finish.response = ( uint32_t )idMath::ClampInt( 0, 2, r_filmicResponse.GetInteger() );
+	const bool useLegacyCurve = ( r_tonemapCurve.GetInteger() == 0 );
+	finish.response = useLegacyCurve ? ( uint32_t )idMath::ClampInt( 0, 2, r_filmicResponse.GetInteger() ) : 0u;
 
 	ToneMappingFinishConstants plainConstants = {};
 	ToneMappingBloomFinishConstants bloomConstants = {};
@@ -887,7 +980,7 @@ void TonemapPass::InitLut( nvrhi::IFramebuffer* sampleFramebuffer, const lutVari
 	pipelineDesc.renderState.depthStencilState.depthTestEnable = false;
 	pipelineDesc.renderState.depthStencilState.stencilEnable = false;
 
-	draw.pipeline = device->createGraphicsPipeline( pipelineDesc, sampleFramebuffer );
+	draw.pipeline = R_CreateGraphicsPipelineTimed( device, pipelineDesc, sampleFramebuffer );
 }
 
 /*
@@ -902,34 +995,43 @@ made: the draw goes ungraded
 */
 bool TonemapPass::UploadLut( nvrhi::ICommandList* commandList )
 {
-	if( !lutTexture )
+	if( !lutTexture && lutTextureTried )
 	{
-		if( lutTextureTried )
-		{
-			return false;
-		}
-		lutTextureTried = true;
-
-		nvrhi::TextureDesc desc;
-		desc.dimension = nvrhi::TextureDimension::Texture3D;
-		desc.width = COLOR_LUT_SIZE;
-		desc.height = COLOR_LUT_SIZE;
-		desc.depth = COLOR_LUT_SIZE;
-		desc.mipLevels = 1;
-		desc.format = nvrhi::Format::R10G10B10A2_UNORM;
-		desc.initialState = nvrhi::ResourceStates::ShaderResource;
-		desc.keepInitialState = true;
-		desc.debugName = "_lutActive";
-		lutTexture = device->createTexture( desc );
-		if( !lutTexture )
-		{
-			return false;
-		}
-		lutUploadedSerial = -1;
+		return false;
 	}
 
-	if( lutUploadedSerial != ::colorLut.Serial() )
+	if( !lutTexture || lutUploadedSerial != ::colorLut.Serial() )
 	{
+		if( lutTexture )
+		{
+			lutRingIndex = ( lutRingIndex + 1 ) % NUM_FRAME_DATA;
+		}
+		else
+		{
+			lutRingIndex = 0;
+		}
+
+		if( !lutRingTextures[lutRingIndex] )
+		{
+			nvrhi::TextureDesc desc;
+			desc.dimension = nvrhi::TextureDimension::Texture3D;
+			desc.width = COLOR_LUT_SIZE;
+			desc.height = COLOR_LUT_SIZE;
+			desc.depth = COLOR_LUT_SIZE;
+			desc.mipLevels = 1;
+			desc.format = nvrhi::Format::R10G10B10A2_UNORM;
+			desc.initialState = nvrhi::ResourceStates::ShaderResource;
+			desc.keepInitialState = true;
+			desc.debugName = "_lutActive";
+			lutRingTextures[lutRingIndex] = device->createTexture( desc );
+			if( !lutRingTextures[lutRingIndex] )
+			{
+				lutTextureTried = true;
+				return lutTexture != nullptr;
+			}
+		}
+
+		lutTexture = lutRingTextures[lutRingIndex];
 		commandList->writeTexture( lutTexture, 0, 0, ::colorLut.Table(), COLOR_LUT_SIZE * sizeof( uint32 ), COLOR_LUT_SIZE * COLOR_LUT_SIZE * sizeof( uint32 ) );
 		lutUploadedSerial = ::colorLut.Serial();
 		::colorLut.NoteUpload();
@@ -1041,6 +1143,7 @@ void TonemapPass::RenderLut(
 	base.minAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 	base.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 	base.sourceSlice = 0;
+	R_FillTonemapCurveConstants( base );
 	base.colorLUTTextureSize = idVec2( ( COLOR_LUT_SIZE - 1.0f ) / COLOR_LUT_SIZE, 0.5f / COLOR_LUT_SIZE );
 	base.colorLUTTextureSizeInv = idVec2( ( float )::colorLut.DebugStrip(), 0.0f );	// 0, 1 the strip, 2 the grey ramp
 
@@ -1051,7 +1154,8 @@ void TonemapPass::RenderLut(
 		finish.grain = ( grain > 0.0f ) ? Min( grain, 0.1f ) : 0.0f;		// a NaN is none
 		finish.seed = ( uint32_t )viewDef->renderView.time[0];
 		finish.dither = ( viewDef->isMainView && r_outputDither.GetBool() ) ? 1 : 0;
-		finish.response = ( uint32_t )idMath::ClampInt( 0, 2, r_filmicResponse.GetInteger() );
+		const bool useLegacyCurve = ( r_tonemapCurve.GetInteger() == 0 );
+		finish.response = useLegacyCurve ? ( uint32_t )idMath::ClampInt( 0, 2, r_filmicResponse.GetInteger() ) : 0u;
 	}
 
 	ToneMappingBloomConstants bloomConstants = {};

@@ -337,7 +337,7 @@ void idRenderBackend::CheckCVars()
 				image->CreateSampler();
 			}
 		}
-		bindingCache.Clear();
+		DropBindingSets();
 		samplerCache.Clear();
 	}
 
@@ -355,7 +355,7 @@ void idRenderBackend::CheckCVars()
 			nvrhi::SamplerDesc edgeDesc = commonPasses.m_AnisotropicClampEdgeSampler->getDesc();
 			commonPasses.m_AnisotropicClampEdgeSampler = device->createSampler( edgeDesc.setMaxAnisotropy( anisotropy ) );
 		}
-		bindingCache.Clear();
+		DropBindingSets();
 	}
 }
 
@@ -393,6 +393,7 @@ void idRenderBackend::MsaaClearCaches()
 	ssrColorPrebuiltMips = 0;
 	depthFillMask = 0;
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
 }
 
 /*
@@ -417,6 +418,40 @@ void idRenderBackend::DropBindingSets()
 	ResetGraphicsStateCache();
 }
 
+void idRenderBackend::EraseBindingCacheReferencing( nvrhi::IResource* resource )
+{
+	if( resource == nullptr )
+	{
+		return;
+	}
+	const int erased = bindingCache.EraseReferencing( resource );
+	const int fxErased = ( fxVolumePass != nullptr ) ? fxVolumePass->EraseBindingCacheReferencingResource( resource ) : 0;
+	bool clearedCurrent = false;
+	for( int i = 0; i < currentBindingSets.Num(); i++ )
+	{
+		if( currentBindingSets[i] )
+		{
+			const nvrhi::BindingSetDesc* desc = currentBindingSets[i]->getDesc();
+			if( desc != nullptr )
+			{
+				for( const nvrhi::BindingSetItem& item : desc->bindings )
+				{
+					if( item.resourceHandle == resource )
+					{
+						currentBindingSets[i] = nullptr;
+						clearedCurrent = true;
+						break;
+					}
+				}
+			}
+		}
+	}
+	if( erased > 0 || fxErased > 0 || clearedCurrent )
+	{
+		ResetGraphicsStateCache();
+	}
+}
+
 /*
 =============
 idRenderBackend::ClearCaches
@@ -429,27 +464,41 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
 {
 	if( keepPipelines )
 	{
-		pipelineCache.WriteList( false );
+		pipelineCache.WriteList( false, false );
 	}
 	else
 	{
-		pipelineCache.Clear();
+		pipelineCache.Clear( true );
 	}
 	bindingCache.Clear();
 	samplerCache.Clear();
 
 	if( hiZGenPass )
 	{
-		delete hiZGenPass;
-		hiZGenPass = nullptr;
+		if( keepPipelines )
+		{
+			hiZGenPass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete hiZGenPass;
+			hiZGenPass = nullptr;
+		}
 	}
 	hiZCleared = false;
 
 	// ---- GTAO ( 2026-12-03 ) ----
 	if( gtaoPass )
 	{
-		delete gtaoPass;
-		gtaoPass = nullptr;
+		if( keepPipelines )
+		{
+			gtaoPass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete gtaoPass;
+			gtaoPass = nullptr;
+		}
 	}
 	aoDumpStaging = nullptr;		// an aoDump not yet read is dropped with the images
 	aoDumpFrame = -1;
@@ -460,16 +509,26 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
 	// ---- END WP-DEC1 ----
 
 	// ---- TRACK S: release the shadow cache's copy pipeline ----
-	ShadowCacheClearCaches();
+	if( !keepPipelines )
+	{
+		ShadowCacheClearCaches();
+	}
 	// ---- END TRACK S ----
 	// ---- TRACK F: release the light-list buffers ----
 	LightListReleaseBuffers();
 	// ---- END TRACK F ----
-	// ---- TRACK V: delete the volumetric fog pass ----
+	// ---- TRACK V: volumetric fog pass ----
 	if( volumetricFogPass )
 	{
-		delete volumetricFogPass;
-		volumetricFogPass = nullptr;
+		if( keepPipelines )
+		{
+			volumetricFogPass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete volumetricFogPass;
+			volumetricFogPass = nullptr;
+		}
 	}
 	// the fog set binds the dummy again; before the first frame there is none yet and GL_StartFrame sets it
 	froxelVolume = froxelDummyVolume;
@@ -477,53 +536,99 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
 	// ---- TRACK L ( WP-L1 ) ----
 	if( lightFroxelPass )
 	{
-		delete lightFroxelPass;
-		lightFroxelPass = nullptr;
+		if( keepPipelines )
+		{
+			lightFroxelPass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete lightFroxelPass;
+			lightFroxelPass = nullptr;
+		}
 	}
 	lightFroxelRows = lightFroxelDummyRows.Get();
 	lightFroxelAtlas = lightFroxelDummyAtlas.Get();
 	currentInteractionLightFroxelRow = 0;
 	// ---- END TRACK L ----
 
-	// ---- TRACK G: delete the bloom pass before the tonemap pass it feeds; the tonemap pass dies in this same
-	// function below, so its SetBloomPass( NULL ) is not needed here ----
+	// ---- TRACK G: bloom pass ----
 	if( bloomPass )
 	{
-		delete bloomPass;
-		bloomPass = nullptr;
+		if( keepPipelines )
+		{
+			bloomPass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete bloomPass;
+			bloomPass = nullptr;
+		}
 	}
 	// ---- END TRACK G ----
 
 	if( toneMapPass )
 	{
-		delete toneMapPass;
-		toneMapPass = nullptr;
+		if( keepPipelines )
+		{
+			toneMapPass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete toneMapPass;
+			toneMapPass = nullptr;
+		}
 	}
 
 	if( taaPass )
 	{
-		delete taaPass;
-		taaPass = nullptr;
+		if( keepPipelines )
+		{
+			taaPass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete taaPass;
+			taaPass = nullptr;
+		}
 	}
+	prevViewsValid = false;
+	taaResolvedThisView = false;
 
 	// ---- TRACK J ( WP-J32 ): the shrink's images are the window's size and its sets name the scene's images ----
 	if( supersamplePass )
 	{
-		delete supersamplePass;
-		supersamplePass = nullptr;
+		if( keepPipelines )
+		{
+			supersamplePass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete supersamplePass;
+			supersamplePass = nullptr;
+		}
 	}
-	// ---- WP-PPR0..2 ( Wave 3C ): delete before SsrPass so cached binding sets release cleanly ----
+	// ---- WP-PPR0..2 ( Wave 3C ): reset/delete before SsrPass so cached binding sets release cleanly ----
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
+	ssrLastMainTrFrame = -1;
 	pprTranslucentView = false;
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
 	if( pprPass )
 	{
-		delete pprPass;
-		pprPass = nullptr;
+		if( keepPipelines )
+		{
+			pprPass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete pprPass;
+			pprPass = nullptr;
+		}
 	}
 	// ---- END WP-PPR0..2 ----
-	// ---- WP-J15 & WP-J25 ( Wave 4C ): release FrostPass, _mirrorRender0 target, and refract texture aliases ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): reset/release FrostPass, _mirrorRender0 target, and refract texture aliases ----
 	refractSceneTex = nullptr;
 	refractFrostTex = nullptr;
 	refractPassDrew = false;
@@ -536,8 +641,15 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
 	}
 	if( frostPass )
 	{
-		delete frostPass;
-		frostPass = nullptr;
+		if( keepPipelines )
+		{
+			frostPass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete frostPass;
+			frostPass = nullptr;
+		}
 	}
 	// ---- END WP-J15 & WP-J25 ----
 	// ---- WP-R8 ( Wave 4D ) ----
@@ -547,37 +659,72 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
 	avboitDistortionParms.Zero();
 	if( avboitPass )
 	{
-		delete avboitPass;
-		avboitPass = nullptr;
+		if( keepPipelines )
+		{
+			avboitPass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete avboitPass;
+			avboitPass = nullptr;
+		}
 	}
 	// ---- END WP-R8 ----
 	// ---- WP-SPRITE-FX ( Stage 4 ) ----
 	if( fxVolumePass )
 	{
-		delete fxVolumePass;
-		fxVolumePass = nullptr;
+		if( keepPipelines )
+		{
+			fxVolumePass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete fxVolumePass;
+			fxVolumePass = nullptr;
+		}
 	}
 	// ---- END WP-SPRITE-FX ----
 	// ---- GX6 ----
 	if( fractalMaterialPass )
 	{
-		delete fractalMaterialPass;
-		fractalMaterialPass = nullptr;
+		if( keepPipelines )
+		{
+			fractalMaterialPass->ReleaseImages();
+		}
+		else
+		{
+			delete fractalMaterialPass;
+			fractalMaterialPass = nullptr;
+		}
 	}
 	// ---- END GX6 ----
 	// ---- GX1 ----
 	if( clothPass )
 	{
-		delete clothPass;
-		clothPass = nullptr;
+		if( keepPipelines )
+		{
+			clothPass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete clothPass;
+			clothPass = nullptr;
+		}
 	}
 	// ---- END GX1 ----
 	// ---- TRACK K ( WP-K4 ): its sets name the scene's images, which a resize makes again ----
 	SsrRtClearSsrCache();
 	if( ssrPass )
 	{
-		delete ssrPass;
-		ssrPass = nullptr;
+		if( keepPipelines )
+		{
+			ssrPass->ResetForLevelLoad();
+		}
+		else
+		{
+			delete ssrPass;
+			ssrPass = nullptr;
+		}
 	}
 	// WP-K6 ( Neon's review, 2 ): the sets in hand may name the pass's images; the blood's last chain is gone with it
 	for( int i = 0; i < currentBindingSets.Num(); i++ )
@@ -597,10 +744,14 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
 	ssBloomMask = NULL;
 	ssBloomDepth = NULL;
 	// ---- END TRACK J ----
-	// ---- TRACK J ( WP-J17 ): MSAA's resolve and copy: their pipelines name framebuffers a resize makes again; the shaders
-	// are found and the pipelines made again at their next use ----
-	MsaaClearCaches();
-	ObjMvClearCaches();
+	// ---- TRACK J ( WP-J17 ): MSAA's resolve and copy: their pipelines name framebuffers a resize makes again;
+	// across map loads (keepPipelines == true) globalFramebuffers survive so keep compiled MSAA & ObjMv PSOs ----
+	if( !keepPipelines )
+	{
+		MsaaClearCaches();
+		ObjMvClearCaches();
+	}
+	ReleaseDepthInstanceBuffers();
 	// ---- END TRACK J ----
 
 	currentVertexBuffer = nullptr;
@@ -611,6 +762,287 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
 	currentVertexOffset = -1;
 	currentBindingLayout = nullptr;
 	currentPipeline = nullptr;
+	lastPipelineKeyValid = false;
+}
+
+/*
+=============
+idRenderBackend::WarmUpPipelines
+
+WP-SFX5 (SFX-D12, F2 P0-9, F2 P1-14): Pre-warms PipelineCache, ShadowCache, and active-configuration
+pass PSOs (ObjMv, MsaaResolve, VolumetricFog+FroxelMediaLayers, LightFroxel, Avboit, Bloom, Tonemap,
+Frost, FxVolume) using lightweight 1x1 format-only dummy FBOs while tagged with R_SetPipelineWarmUpActive(true).
+Idempotent across map loads because ClearCaches(true) preserves pass objects and compiled PSOs.
+=============
+*/
+void idRenderBackend::WarmUpPipelines()
+{
+	if( !R_PipelineWarmUpEnabled() )
+	{
+		return;
+	}
+
+	struct warmUpScope_t
+	{
+		warmUpScope_t() { R_SetPipelineWarmUpActive( true ); }
+		~warmUpScope_t() { R_SetPipelineWarmUpActive( false ); }
+	} warmUpScope;
+
+	pipelineCache.WarmUp();
+	ShadowCacheWarmUpPipelines();
+
+	nvrhi::IDevice* dev = ( deviceManager != NULL ) ? deviceManager->GetDevice() : NULL;
+	if( dev == NULL )
+	{
+		return;
+	}
+
+	const int msaaSamples = Max( 1, globalFramebuffers.msaaSamples );
+	const bool msaaActiveCfg = ( msaaSamples > 1 && globalFramebuffers.msaaFBO != NULL );
+	const bool fogActiveCfg = r_volumetricFog.GetBool();
+	const bool bloomActiveCfg = r_bloom.GetBool();
+	const bool filmicActiveCfg = r_useFilmicPostFX.GetBool();
+	const bool lutActiveCfg = ( colorLut.Table() != NULL );
+
+	nvrhi::Format hdrColorFmt = nvrhi::Format::RGBA16_FLOAT;
+	nvrhi::Format depthFmt = nvrhi::Format::D32S8;
+	if( globalFramebuffers.hdrFBO != NULL && globalFramebuffers.hdrFBO->GetApiObject() != NULL )
+	{
+		const nvrhi::FramebufferInfo& info = globalFramebuffers.hdrFBO->GetApiObject()->getFramebufferInfo();
+		if( !info.colorFormats.empty() )
+		{
+			hdrColorFmt = info.colorFormats[0];
+		}
+		if( info.depthFormat != nvrhi::Format::UNKNOWN )
+		{
+			depthFmt = info.depthFormat;
+		}
+	}
+	const nvrhi::Format glowFmt = nvrhi::Format::RG16_FLOAT;
+
+	// 1. ObjMv (3 modes x 3 cull states against _motionVectors + depth)
+	if( globalFramebuffers.taaMotionVectorsDepthFBO != NULL && globalFramebuffers.taaMotionVectorsDepthFBO->GetApiObject() != NULL )
+	{
+		for( int mode = 0; mode < OBJ_MV_NUM_MODES; mode++ )
+		{
+			for( int cull = 0; cull < 3; cull++ )
+			{
+				ObjMvGetPipeline( mode, cull, globalFramebuffers.taaMotionVectorsDepthFBO );
+			}
+		}
+	}
+
+	// 2. MsaaResolve (color, color+glow, copy, depth) when MSAA is active (r_antiAliasing 3 or 4 -> msaaSamples > 1)
+	if( msaaSamples > 1 && MsaaFindShaders() )
+	{
+		const int c = ( msaaSamples >= 8 ) ? 2 : ( msaaSamples >= 4 ) ? 1 : 0;
+		auto warmMsaaColorPipe = [&]( nvrhi::GraphicsPipelineHandle& pipe, bool& failed, nvrhi::IShader* ps, Framebuffer* target )
+		{
+			if( pipe || failed || !msaaResolveVS || !ps || !msaaResolveLayout || target == NULL || target->GetApiObject() == NULL )
+			{
+				return;
+			}
+			nvrhi::GraphicsPipelineDesc desc;
+			desc.bindingLayouts = { msaaResolveLayout };
+			desc.VS = msaaResolveVS;
+			desc.PS = ps;
+			desc.primType = nvrhi::PrimitiveType::TriangleList;
+			desc.renderState.rasterState.setCullNone();
+			desc.renderState.rasterState.enableScissor();
+			desc.renderState.depthStencilState.depthTestEnable = false;
+			desc.renderState.depthStencilState.depthWriteEnable = false;
+			desc.renderState.depthStencilState.stencilEnable = false;
+			for( auto& blendTarget : desc.renderState.blendState.targets )
+			{
+				blendTarget.disableBlend();
+			}
+			pipe = R_CreateGraphicsPipelineTimed( dev, desc, target->GetApiObject() );
+			if( !pipe )
+			{
+				failed = true;
+			}
+		};
+
+		warmMsaaColorPipe( msaaResolvePipeline[c][0], msaaResolvePipelineFailed[c][0], msaaResolvePS[c][0], globalFramebuffers.msaaResolveFBO[0] );
+		warmMsaaColorPipe( msaaResolvePipeline[c][1], msaaResolvePipelineFailed[c][1], msaaResolvePS[c][1], globalFramebuffers.msaaResolveFBO[1] );
+
+		if( globalFramebuffers.postProcFBO != NULL && globalFramebuffers.postProcFBO->GetApiObject() != NULL )
+		{
+			if( msaaCopyTarget != globalFramebuffers.postProcFBO )
+			{
+				for( int i = 0; i < 3; i++ )
+				{
+					msaaCopyPipeline[i][0] = nullptr;
+					msaaCopyPipeline[i][1] = nullptr;
+					msaaCopyPipelineFailed[i][0] = false;
+					msaaCopyPipelineFailed[i][1] = false;
+				}
+				msaaCopyTarget = globalFramebuffers.postProcFBO;
+			}
+			warmMsaaColorPipe( msaaCopyPipeline[c][0], msaaCopyPipelineFailed[c][0], msaaCopyPS[c][0], globalFramebuffers.postProcFBO );
+			warmMsaaColorPipe( msaaCopyPipeline[c][1], msaaCopyPipelineFailed[c][1], msaaCopyPS[c][1], globalFramebuffers.postProcFBO );
+		}
+
+		if( globalFramebuffers.hdrDepthFBO != NULL && globalFramebuffers.hdrDepthFBO->GetApiObject() != NULL
+				&& msaaResolveVS && msaaDepthResolveLayout && msaaDepthResolvePS[c] )
+		{
+			if( msaaDepthResolveTarget != globalFramebuffers.hdrDepthFBO )
+			{
+				for( int i = 0; i < 3; i++ )
+				{
+					msaaDepthResolvePipeline[i] = nullptr;
+					msaaDepthResolvePipelineFailed[i] = false;
+				}
+				msaaDepthResolveTarget = globalFramebuffers.hdrDepthFBO;
+			}
+			if( !msaaDepthResolvePipeline[c] && !msaaDepthResolvePipelineFailed[c] )
+			{
+				nvrhi::GraphicsPipelineDesc desc;
+				desc.bindingLayouts = { msaaDepthResolveLayout };
+				desc.VS = msaaResolveVS;
+				desc.PS = msaaDepthResolvePS[c];
+				desc.primType = nvrhi::PrimitiveType::TriangleList;
+				desc.renderState.rasterState.setCullNone();
+				desc.renderState.rasterState.enableScissor();
+				desc.renderState.depthStencilState.depthTestEnable = true;
+				desc.renderState.depthStencilState.depthWriteEnable = true;
+				desc.renderState.depthStencilState.depthFunc = nvrhi::ComparisonFunc::Always;
+				desc.renderState.depthStencilState.stencilEnable = false;
+				msaaDepthResolvePipeline[c] = R_CreateGraphicsPipelineTimed( dev, desc, globalFramebuffers.hdrDepthFBO->GetApiObject() );
+				if( !msaaDepthResolvePipeline[c] )
+				{
+					msaaDepthResolvePipelineFailed[c] = true;
+				}
+			}
+		}
+	}
+
+	// Helper to build lightweight 1x1 format-only dummy textures (auto-released on function exit, 0 full-res VRAM)
+	auto makeDummyTex = [&]( nvrhi::Format fmt, uint32_t samples, nvrhi::ResourceStates state, const char* name ) -> nvrhi::TextureHandle
+	{
+		nvrhi::TextureDesc desc;
+		desc.dimension = ( samples > 1u ) ? nvrhi::TextureDimension::Texture2DMS : nvrhi::TextureDimension::Texture2D;
+		desc.width = 1u;
+		desc.height = 1u;
+		desc.mipLevels = 1u;
+		desc.sampleCount = samples;
+		desc.format = fmt;
+		desc.isRenderTarget = true;
+		desc.initialState = state;
+		desc.keepInitialState = true;
+		desc.debugName = name;
+		return dev->createTexture( desc );
+	};
+
+	const uint32_t activeSamples = ( uint32_t )( msaaActiveCfg ? msaaSamples : 1 );
+	nvrhi::TextureHandle dummySceneColor = makeDummyTex( hdrColorFmt, activeSamples, nvrhi::ResourceStates::RenderTarget, "_warmDummySceneColor" );
+	nvrhi::TextureHandle dummySceneGlow = makeDummyTex( glowFmt, activeSamples, nvrhi::ResourceStates::RenderTarget, "_warmDummySceneGlow" );
+	nvrhi::TextureHandle dummySceneDepth = makeDummyTex( depthFmt, activeSamples, nvrhi::ResourceStates::DepthWrite, "_warmDummySceneDepth" );
+	nvrhi::TextureHandle dummy1xColor = ( activeSamples == 1u ) ? dummySceneColor : makeDummyTex( hdrColorFmt, 1u, nvrhi::ResourceStates::RenderTarget, "_warmDummy1xColor" );
+	nvrhi::TextureHandle dummy1xGlow = ( activeSamples == 1u ) ? dummySceneGlow : makeDummyTex( glowFmt, 1u, nvrhi::ResourceStates::RenderTarget, "_warmDummy1xGlow" );
+	nvrhi::TextureHandle dummySkyMask = ( activeSamples > 1u ) ? makeDummyTex( nvrhi::Format::R8_UNORM, 1u, nvrhi::ResourceStates::RenderTarget, "_warmDummySkyMask" ) : nullptr;
+
+	nvrhi::FramebufferHandle dummySceneColorFB = dummySceneColor ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummySceneColor ) ) : nullptr;
+	nvrhi::FramebufferHandle dummySceneColorGlowFB = ( dummySceneColor && dummySceneGlow ) ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummySceneColor ).addColorAttachment( dummySceneGlow ) ) : nullptr;
+	nvrhi::FramebufferHandle dummySceneColorDepthFB = ( dummySceneColor && dummySceneDepth ) ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummySceneColor ).setDepthAttachment( dummySceneDepth ) ) : nullptr;
+	nvrhi::FramebufferHandle dummySceneColorGlowDepthFB = ( dummySceneColor && dummySceneGlow && dummySceneDepth ) ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummySceneColor ).addColorAttachment( dummySceneGlow ).setDepthAttachment( dummySceneDepth ) ) : nullptr;
+	nvrhi::FramebufferHandle dummy1xColorFB = ( activeSamples == 1u ) ? dummySceneColorFB : ( dummy1xColor ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummy1xColor ) ) : nullptr );
+	nvrhi::FramebufferHandle dummy1xColorGlowFB = ( activeSamples == 1u ) ? dummySceneColorGlowFB : ( ( dummy1xColor && dummy1xGlow ) ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummy1xColor ).addColorAttachment( dummy1xGlow ) ) : nullptr );
+	nvrhi::FramebufferHandle dummySkyMaskFB = dummySkyMask ? dev->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummySkyMask ) ) : nullptr;
+
+	// 3. VolumetricFogPass + FroxelMediaLayers
+	if( fogActiveCfg )
+	{
+		if( volumetricFogPass == nullptr )
+		{
+			volumetricFogPass = new VolumetricFogPass( dev, &commonPasses );
+		}
+		if( volumetricFogPass != nullptr )
+		{
+			volumetricFogPass->WarmUpPipelines( dummySceneColorFB, hdrColorFmt, activeSamples, dummySkyMaskFB, nvrhi::Format::R8_UNORM );
+		}
+	}
+
+	// 3b. LightFroxelPass (R2 P2-2: independent of r_volumetricFog)
+	extern idCVar r_lightFroxels;
+	if( r_lightFroxels.GetBool() )
+	{
+		if( lightFroxelPass == nullptr )
+		{
+			lightFroxelPass = new LightFroxelPass( dev );
+		}
+		if( lightFroxelPass != nullptr )
+		{
+			lightFroxelPass->WarmUpPipelines();
+		}
+	}
+
+	// 4. AvboitPass (1x1 format-only dummy FBOs)
+	if( r_particleOIT.GetInteger() > 0 )
+	{
+		if( avboitPass == nullptr )
+		{
+			avboitPass = new AvboitPass( dev );
+		}
+		if( avboitPass != nullptr && avboitPass->IsSupported() )
+		{
+			Framebuffer* activeSceneFB = msaaActiveCfg ? globalFramebuffers.msaaFBO : globalFramebuffers.hdrFBO;
+#if ID_REVERSED_Z
+			const bool addReversed = ( activeSceneFB != NULL ) ? R_IsReversedDepth( activeSceneFB ) : true;
+#else
+			const bool addReversed = false;
+#endif
+			avboitPass->WarmUpPipelines( msaaActiveCfg, fogActiveCfg, dummySceneColorFB, dummySceneColorGlowFB, dummySceneColorDepthFB, dummySceneColorGlowDepthFB, addReversed );
+		}
+	}
+
+	// 5. BloomPass, TonemapPass, FrostPass, FxVolumePass
+	if( bloomActiveCfg )
+	{
+		if( bloomPass == nullptr )
+		{
+			bloomPass = new BloomPass( dev, &commonPasses );
+		}
+		if( bloomPass != nullptr )
+		{
+			bloomPass->WarmUpPipelines();
+		}
+	}
+
+	if( globalFramebuffers.ldrFBO != NULL && globalFramebuffers.ldrFBO->GetApiObject() != NULL )
+	{
+		if( toneMapPass == nullptr )
+		{
+			TonemapPass::CreateParameters createParms;
+			toneMapPass = new TonemapPass();
+			toneMapPass->Init( dev, &commonPasses, createParms, globalFramebuffers.ldrFBO->GetApiObject() );
+		}
+		if( toneMapPass != nullptr )
+		{
+			toneMapPass->WarmUpPipelines( globalFramebuffers.ldrFBO->GetApiObject(), bloomActiveCfg, filmicActiveCfg, lutActiveCfg );
+		}
+	}
+
+	if( frostPass == nullptr )
+	{
+		frostPass = new FrostPass( dev, &commonPasses );
+	}
+	if( frostPass != nullptr )
+	{
+		frostPass->WarmUpPipelines();
+	}
+
+	if( r_fxVolumes.GetBool() )
+	{
+		if( fxVolumePass == nullptr )
+		{
+			fxVolumePass = new FxVolumePass( dev, &commonPasses );
+		}
+		if( fxVolumePass != nullptr && ( dummy1xColorFB || dummy1xColorGlowFB ) )
+		{
+			fxVolumePass->WarmUpPipelines( dummy1xColorFB, dummy1xColorGlowFB, hdrColorFmt, glowFmt, 1u );
+		}
+	}
 }
 
 /*
@@ -812,10 +1244,13 @@ idRenderBackend::idRenderBackend()
 	bloodPrevClipComputed = false;
 	bloodPrevClipIsPreTrans = false;
 	ssrFrameIndex = 0;
+	ssrLastMainTrFrame = -1;
 	// ---- TRACK K end ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprPass = nullptr;
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
 	pprTranslucentView = false;
 	// ---- END WP-PPR0..2 ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
@@ -847,6 +1282,12 @@ idRenderBackend::idRenderBackend()
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();
 	ObjMvClearCaches();
+	currentDepthInstanceBuffer = nullptr;
+	depthInstanceFrameSlot = 0;
+	depthInstanceFrameOffset = 0u;
+	lastWindSwayActive = false;
+	prevBindingLayoutType = -1;
+	prevBindingLayoutCount = 0;
 	msaaLastSamples = 1;
 	msaaLastSeeded = false;
 	msaaLastDepthResolved = false;
@@ -854,6 +1295,7 @@ idRenderBackend::idRenderBackend()
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
 	swapchainNeedsBlit = false;
 	hiZCleared = false;
 	hiZForceAllMips = false;
@@ -868,6 +1310,7 @@ idRenderBackend::idRenderBackend()
 	portalSkyStage = false;
 	glowGateView = false;		// WP-J21: set for each view where it binds _hdr
 	glowMaskWritten = false;
+	msaaGlowMaskCleared = false;
 	glowMaskCleared = false;
 	glowMaskRect.Clear();
 	ssrColorPrebuiltMips = 0;
@@ -894,6 +1337,8 @@ idRenderBackend::idRenderBackend()
 	// ---- END WP-RETRO ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
 	pprTranslucentView = false;
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
@@ -903,6 +1348,11 @@ idRenderBackend::idRenderBackend()
 	sssDummyBuffer = nullptr;
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-RR10 ----
+	entityWoundsBuffer = nullptr;
+	entityWoundsDummyBuffer = nullptr;
+	entityWoundsBufferCap = 0;
+	// ---- END WP-RR10 ----
 
 	currentVertexBuffer = nullptr;
 	currentIndexBuffer = nullptr;
@@ -911,6 +1361,11 @@ idRenderBackend::idRenderBackend()
 	currentIndexOffset = 0;
 	currentIndexFormat = nvrhi::Format::R16_UINT;
 	currentJointOffset = 0;
+	memset( &lastPipelineKey, 0, sizeof( lastPipelineKey ) );
+	lastPipelineKeyValid = false;
+	baseInteractionLfParms.Zero();
+	interactionLfParmsModified = false;
+	fastPathSpecMod.Zero();
 
 	memset( &glConfig, 0, sizeof( glConfig ) );
 
@@ -1011,6 +1466,7 @@ idStr idRenderBackend::GetRenderProgramId( int index )
 
 void idRenderBackend::ResetPipelineCache()
 {
+	lastPipelineKeyValid = false;
 	pipelineCache.Clear();
 	commonPasses.ResetPipelines();
 	// ---- TRACK S: the shadow cache's copy pipeline holds the old shaders too ----
@@ -1019,6 +1475,7 @@ void idRenderBackend::ResetPipelineCache()
 	// ---- TRACK J ( WP-J17 ): and MSAA's resolve and copy ( reloadShaders; found and made again at their next use ) ----
 	MsaaClearCaches();
 	ObjMvClearCaches();
+	ReleaseDepthInstanceBuffers();
 	// ---- END TRACK J ----
 	// ---- TRACK F: and the heatmap's; DBG_LightLists makes them again at its next use ----
 	lightListHeatmapVS = nullptr;
@@ -1081,6 +1538,9 @@ void idRenderBackend::ResetPipelineCache()
 		supersamplePass = nullptr;
 	}
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
+	ssrLastMainTrFrame = -1;
 	pprTranslucentView = false;
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
@@ -1165,19 +1625,7 @@ nvrhi::IBuffer* idRenderBackend::GetSssProfileBuffer()
 	{
 		return sssProfilesBuffer.Get();
 	}
-	if( sssDummyBuffer == nullptr )
-	{
-		nvrhi::BufferDesc desc;
-		desc.byteSize = sizeof( sssProfile_t );
-		desc.structStride = sizeof( sssProfile_t );
-		desc.debugName = "SssDummyProfile";
-		desc.initialState = nvrhi::ResourceStates::ShaderResource;
-		desc.keepInitialState = true;
-		sssDummyBuffer = deviceManager->GetDevice()->createBuffer( desc );
-		sssProfile_t zeroProf;
-		memset( &zeroProf, 0, sizeof( zeroProf ) );
-		commandList->writeBuffer( sssDummyBuffer, &zeroProf, sizeof( zeroProf ) );
-	}
+	assert( sssDummyBuffer != nullptr );
 	return sssDummyBuffer.Get();
 }
 
@@ -1251,6 +1699,77 @@ void idRenderBackend::RB_UploadSssProfiles( const viewDef_t* _viewDef )
 	commandList->writeBuffer( sssProfilesBuffer, profiles, sizeof( profiles ) );
 }
 
+/*
+==================
+idRenderBackend::GetEntityWoundsBuffer / RB_UploadEntityWounds
+
+WP-RR10 ( RR-D6 ): maintains the persistent per-view StructuredBuffer<gpuWoundRecord_t> (t37, Set 0)
+and its 1-slot inactive dummy fallback. Uploaded ONCE per 3D view before FillDepthBufferFast and
+ShadowAtlasPass (outside any render pass so Vulkan validation stays 100% clean).
+==================
+*/
+nvrhi::IBuffer* idRenderBackend::GetEntityWoundsBuffer()
+{
+	if( entityWoundsBuffer != nullptr )
+	{
+		return entityWoundsBuffer.Get();
+	}
+	// entityWoundsDummyBuffer is eagerly created and uploaded in idRenderBackend::Init()
+	// outside any render pass so this draw-time lookup NEVER issues writeBuffer() mid-pass.
+	assert( entityWoundsDummyBuffer != nullptr );
+	return entityWoundsDummyBuffer.Get();
+}
+
+void idRenderBackend::RB_UploadEntityWounds( const viewDef_t* _viewDef )
+{
+	bool wrote = false;
+	if( entityWoundsDummyBuffer == nullptr )
+	{
+		nvrhi::BufferDesc desc;
+		desc.byteSize = sizeof( gpuWoundRecord_t );
+		desc.structStride = sizeof( gpuWoundRecord_t );
+		desc.debugName = "EntityWoundsDummy";
+		desc.initialState = nvrhi::ResourceStates::ShaderResource;
+		desc.keepInitialState = true;
+		entityWoundsDummyBuffer = deviceManager->GetDevice()->createBuffer( desc );
+		const gpuWoundRecord_t inactive = R_MakeInactiveWoundRecord();
+		commandList->writeBuffer( entityWoundsDummyBuffer, &inactive, sizeof( inactive ) );
+		wrote = true;
+	}
+
+	if( _viewDef != NULL && _viewDef->woundRecords != NULL && _viewDef->numWoundRecords > 1 && r_woundCutouts.GetBool() )
+	{
+		const int needed = _viewDef->numWoundRecords;
+		if( entityWoundsBuffer == nullptr || needed > entityWoundsBufferCap )
+		{
+			if( entityWoundsBuffer != nullptr )
+			{
+				bindingCache.EraseReferencing( entityWoundsBuffer.Get() );
+				if( currentBindingSets.Num() > 0 )
+				{
+					currentBindingSets[0] = nullptr;
+				}
+			}
+			const int newCap = idMath::CeilPowerOfTwo( Max( needed, 32 ) );
+			nvrhi::BufferDesc desc;
+			desc.byteSize = static_cast<uint64_t>( newCap ) * sizeof( gpuWoundRecord_t );
+			desc.structStride = sizeof( gpuWoundRecord_t );
+			desc.debugName = "EntityWounds";
+			desc.initialState = nvrhi::ResourceStates::ShaderResource;
+			desc.keepInitialState = true;
+			entityWoundsBuffer = deviceManager->GetDevice()->createBuffer( desc );
+			entityWoundsBufferCap = newCap;
+		}
+		commandList->writeBuffer( entityWoundsBuffer, _viewDef->woundRecords, static_cast<size_t>( needed ) * sizeof( gpuWoundRecord_t ) );
+		wrote = true;
+	}
+
+	if( wrote )
+	{
+		ResetGraphicsStateCache();
+	}
+}
+
 void idRenderBackend::SsrRtInvalidateWorld( const idRenderWorldLocal* world )
 {
 	SsrRtPass::QueueInvalidateWorld( world );
@@ -1270,7 +1789,7 @@ void idRenderBackend::SsrRtClearSsrCache()
 {
 	if( ssrRtPass != nullptr )
 	{
-		ssrRtPass->ClearSsrSetCache();
+		ssrRtPass->ClearSsrSetCache( false );
 	}
 }
 

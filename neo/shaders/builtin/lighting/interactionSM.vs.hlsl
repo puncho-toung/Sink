@@ -29,6 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "global_inc.hlsl"
 #include "renderParmSet11.inc.hlsl"
+#include "wind_sway.inc.hlsl"
+#include "wound_cutout.inc.hlsl"
 
 #if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
 	// X0 stub ( D33, D83 ): the froxel fog permutation. Track V ( V5 ) fogs this stage here; nothing is sampled yet.
@@ -57,7 +59,7 @@ struct VS_IN
 
 struct VS_OUT
 {
-	float4 position		: SV_Position;
+	precise float4 position		: SV_Position;
 	float4 texcoord0	: TEXCOORD0_centroid;
 	float4 texcoord1	: TEXCOORD1_centroid;
 	float4 texcoord2	: TEXCOORD2_centroid;
@@ -69,12 +71,16 @@ struct VS_OUT
 	float4 texcoord8	: TEXCOORD8_centroid;
 	float4 texcoord9	: TEXCOORD9_centroid;
 	float4 color		: COLOR0;
+	float3 woundPos0	: TEXCOORD10;
+	float3 woundPos1	: TEXCOORD11;
 };
 // *INDENT-ON*
 
 void main( VS_IN vertex, out VS_OUT result )
 {
 #if defined( USE_PRESKINNED ) && USE_PRESKINNED
+	result.woundPos0 = float3( 1e6, 0.0, 0.0 );
+	result.woundPos1 = float3( 1e6, 0.0, 0.0 );
 	float4 modelPosition = vertex.position;
 	float3 normal = vertex.normal.xyz;
 	float3 tangent = vertex.tangent.xyz;
@@ -82,6 +88,7 @@ void main( VS_IN vertex, out VS_OUT result )
 	const float skinBLen2 = dot( skinB, skinB );
 	float3 bitangent = ( skinBLen2 > 1e-20 ) ? ( skinB * rsqrt( skinBLen2 ) * vertex.tangent.w ) : float3( 0.0, 0.0, 0.0 );
 #elif USE_GPU_SKINNING
+	WoundEvalVertex( vertex.position.xyz, asuint( pc.rpJointOffset.y ), result.woundPos0, result.woundPos1 );
 	float4 vNormal = vertex.normal * 2.0 - 1.0;
 	float4 vTangent = vertex.tangent * 2.0 - 1.0;
 
@@ -200,10 +207,12 @@ void main( VS_IN vertex, out VS_OUT result )
 	modelPosition.w = 1.0;
 
 #else
+	WoundEvalVertex( vertex.position.xyz, asuint( pc.rpJointOffset.y ), result.woundPos0, result.woundPos1 );
 	float4 vNormal = vertex.normal * 2.0 - 1.0;
 	float4 vTangent = vertex.tangent * 2.0 - 1.0;
 	float3 vBitangent = cross( vNormal.xyz, vTangent.xyz ) * vTangent.w;
 	float4 modelPosition = vertex.position;
+	modelPosition = float4( ApplyWindSwayOS( modelPosition.xyz, vNormal.xyz, vertex.color, pc.rpWindDirPhaseOS, pc.rpWindAmpsAndTime ), 1.0 );
 	float3 normal = vNormal.xyz;
 	float3 tangent = vTangent.xyz;
 	float3 bitangent = vBitangent.xyz;
@@ -214,7 +223,7 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.position.z = dot4( modelPosition, pc.rpMVPmatrixZ );
 	result.position.w = dot4( modelPosition, pc.rpMVPmatrixW );
 
-	result.position.xyz = psxVertexJitter( pc.rpPSXDistortions, pc.rpProjectionMatrixW, result.position );
+	result.position.xyz = psxVertexJitter( pv.rpPSXDistortions, pv.rpProjectionMatrixW, result.position );
 
 	float4 defaultTexCoord = float4( 0.0f, 0.5f, 0.0f, 1.0f );
 
@@ -236,13 +245,13 @@ void main( VS_IN vertex, out VS_OUT result )
 
 	//# texture 2 has one texgen
 	result.texcoord2 = defaultTexCoord;
-	result.texcoord2.x = dot4( modelPosition, pc.rpLightFalloffS );
+	result.texcoord2.x = dot4( modelPosition, pv.rpLightFalloffS );
 
 	//# texture 3 has three texgens
-	result.texcoord3.x = dot4( modelPosition, pc.rpLightProjectionS );
-	result.texcoord3.y = dot4( modelPosition, pc.rpLightProjectionT );
+	result.texcoord3.x = dot4( modelPosition, pv.rpLightProjectionS );
+	result.texcoord3.y = dot4( modelPosition, pv.rpLightProjectionT );
 	result.texcoord3.z = 0.0f;
-	result.texcoord3.w = dot4( modelPosition, pc.rpLightProjectionQ );
+	result.texcoord3.w = dot4( modelPosition, pv.rpLightProjectionQ );
 
 	//# textures 4 takes the base coordinates by the texture matrix
 	result.texcoord4 = defaultTexCoord;
@@ -255,7 +264,7 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.texcoord5.y = dot4( vertex.texcoord.xy, pc.rpSpecularMatrixT );
 
 	// PSX affine texture mapping
-	if( pc.rpPSXDistortions.z > 0.0 )
+	if( pv.rpPSXDistortions.z > 0.0 )
 	{
 		float distance = length( pc.rpLocalViewOrigin - modelPosition );
 		float warp =  psxAffineWarp( distance );
@@ -289,7 +298,7 @@ void main( VS_IN vertex, out VS_OUT result )
 	worldPosition.z = dot4( modelPosition, pc.rpModelMatrixZ );
 	worldPosition.w = dot4( modelPosition, pc.rpModelMatrixW );
 
-	float4 toLightGlobal = pc.rpGlobalLightOrigin - worldPosition;
+	float4 toLightGlobal = pv.rpGlobalLightOrigin - worldPosition;
 
 	result.texcoord8 = toLightGlobal;
 

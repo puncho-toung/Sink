@@ -29,6 +29,9 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "global_inc.hlsl"
 #include "renderParmSet3.inc.hlsl"
+#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+#include "wind_sway.inc.hlsl"
+#endif
 
 // *INDENT-OFF*
 #if USE_GPU_SKINNING && !( defined( USE_PRESKINNED ) && USE_PRESKINNED )
@@ -53,8 +56,9 @@ struct VS_IN
 
 struct VS_OUT
 {
-	float4 position		: SV_Position;
+	precise float4 position		: SV_Position;
 	float3 texcoord0	: TEXCOORD0_centroid;
+	float3 texcoord1	: TEXCOORD1_centroid;	// WP-RR11: camera-relative world position (matched in gbuffer.ps & decal_normals.ps)
 	float3 texcoord2	: TEXCOORD2_centroid;
 	float3 texcoord3	: TEXCOORD3_centroid;
 	float3 texcoord4	: TEXCOORD4_centroid;
@@ -194,6 +198,9 @@ void main( VS_IN vertex, out VS_OUT result )
 	float4 vTangent = vertex.tangent * 2.0 - 1.0;
 	float3 vBitangent = cross( vNormal.xyz, vTangent.xyz ) * vTangent.w;
 	float4 modelPosition = vertex.position;
+#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+	modelPosition = float4( ApplyWindSwayOS( modelPosition.xyz, vNormal.xyz, vertex.color, pc.rpWindDirPhaseOS, pc.rpWindAmpsAndTime ), 1.0 );
+#endif
 	float3 normal = vNormal.xyz;
 	float3 tangent = vTangent.xyz;
 	float3 bitangent = vBitangent.xyz;
@@ -220,10 +227,10 @@ void main( VS_IN vertex, out VS_OUT result )
 		result.texcoord0.xy *= warp;
 	}
 
-	//float4 toEye = pc.rpLocalViewOrigin - modelPosition;
-	//result.texcoord1.x = dot3( toEye, pc.rpModelMatrixX );
-	//result.texcoord1.y = dot3( toEye, pc.rpModelMatrixY );
-	//result.texcoord1.z = dot3( toEye, pc.rpModelMatrixZ );
+	// WP-RR11: camera-relative world position for sparse world-splat atlas lookup
+	result.texcoord1.x = dot4( modelPosition, pc.rpModelMatrixX );
+	result.texcoord1.y = dot4( modelPosition, pc.rpModelMatrixY );
+	result.texcoord1.z = dot4( modelPosition, pc.rpModelMatrixZ );
 
 #if 1
 	// rotate from tangent space into world space

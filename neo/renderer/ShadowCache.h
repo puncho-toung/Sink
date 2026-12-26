@@ -222,6 +222,10 @@ extern idCVar r_shadowCacheDebug;		// S5: read by the backend's debug overlay
 void	R_ShadowCacheParallelMatrices( const shadowCacheView_t& scv, const shadowCacheCascade_t& cascade,
 									   idRenderMatrix& lightViewRenderMatrix, idRenderMatrix& lightProjectionRenderMatrix );
 
+// WP-RR6 (R-15a): shared S2 cube-face frustum setup & allocation mask (used by frontend atlas planner and backend ShadowAtlasPass)
+void	R_ShadowSetupS2Frustum( const viewDef_t* viewDef, float shadowMapFrustumFOV, idPlane outPlanes[5], float& outFaceTan );
+byte	R_ShadowComputeAllocatedSides( const viewLight_t* vLight, const idPlane planes[5], float faceTan, float pad, byte activeMask );
+
 void	R_ShadowCacheDecide();		// frontend, called from R_RenderView just before R_AddDrawViewCmd
 void	R_ShadowCachePublish();		// called from SwapCommandBuffers_FinishRendering after GL_BlockingSwapBuffers
 

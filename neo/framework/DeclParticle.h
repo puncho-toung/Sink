@@ -39,6 +39,20 @@ If you have questions concerning this license or the applicable additional terms
 
 static const int MAX_PARTICLE_STAGES	= 32;
 
+// ---- WP-SFX1 (Stage 1A): single-quad GPU sprite sheet toggle & per-vertex color2[4] frame packer ----
+extern idCVar r_gpuSpriteSheets;
+
+ID_INLINE void R_PackSpriteSheetFrame( byte outColor2[4], uint32 f0, uint32 f1, uint8 blendFrac )
+{
+	f0 &= 0xFFFu;
+	f1 &= 0xFFFu;
+	outColor2[0] = ( byte )( f0 & 0xFFu );
+	outColor2[1] = ( byte )( ( ( f0 >> 8 ) & 0x0Fu ) | ( ( f1 & 0x0Fu ) << 4 ) );
+	outColor2[2] = ( byte )( ( f1 >> 4 ) & 0xFFu );
+	outColor2[3] = blendFrac;
+}
+// ---- END WP-SFX1 ----
+
 class idParticleParm
 {
 public:
@@ -120,6 +134,7 @@ public:
 	~idParticleStage() {}
 
 	void					Default();
+	bool					UsesGpuSpriteSheet() const;		// WP-SFX1 Stage 1A: true when single-quad GPU flipbook path handles this stage
 	int						NumQuadsPerParticle() const;	// includes trails and cross faded animations
 	// returns the number of verts created, which will range from 0 to 4*NumQuadsPerParticle()
 	int						CreateParticle( particleGen_t* g, idDrawVert* verts ) const;

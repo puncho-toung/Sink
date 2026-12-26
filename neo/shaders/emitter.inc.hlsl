@@ -365,9 +365,10 @@ float3 EMEnergyClamp(float3 rgb, bool clampOn)
     return saturate(rgb);
 }
 
-#define EM_OMNI		0
-#define EM_SPOT		1
-#define EM_SUN		2
+#define EM_OMNI			0
+#define EM_SPOT			1
+#define EM_SUN			2
+#define EM_SPOT_PANEL	3
 
 // Whether the light has a pattern to evaluate: its kind and its strength, in the lanes of rpUser0 and rpUser2.
 // One test for the core, for EMEvaluate's derivative and for a caller that forms the footprint itself
@@ -381,7 +382,7 @@ bool EMHasPattern( float4 flags, float4 pattern )
 float3 EMPatternAxisScale( float4 flags )
 {
 	int emShape = int( flags.y + 0.5 ) & 7;
-	return ( emShape == EM_SPOT ) ? float3( 1.0, 1.0, 1.0 ) : float3( 1.0, flags.z, flags.w );
+	return ( emShape == EM_SPOT || emShape == EM_SPOT_PANEL ) ? float3( 1.0, 1.0, 1.0 ) : float3( 1.0, flags.z, flags.w );
 }
 
 // The lamp's falloff curve and beam mask alone: no pattern, no energy clamp, no debug view. EMEvaluateFootprint
@@ -405,7 +406,7 @@ void EMEvaluateFalloffMask(
 	falloff = ( emShape != EM_SUN ) ? EMFalloffCurve( t, falloffId, k, inner ) : 1.0;
 
 	mask = 1.0;
-	if( emShape == EM_SPOT )
+	if( emShape == EM_SPOT || emShape == EM_SPOT_PANEL )
 	{
 		// the divide is guarded and the zero behind the bulb is a select, not a branch
 		float a = p.x;
@@ -422,6 +423,11 @@ void EMEvaluateFalloffMask(
 		else
 		{
 			beam = EMSpotMask( uv, squareness, penumbra );
+		}
+
+		if( emShape == EM_SPOT_PANEL )
+		{
+			beam *= a / max( length( p ), 1e-4 ); // cos(theta) Lambertian area-panel emission
 		}
 
 		mask = ( a > 0.0 ) ? beam : 0.0;
@@ -528,7 +534,7 @@ bool EMEvaluateFootprint(
 	{
 		if( patternId == EMP_OPTICAL )
 		{
-			if( emShape == EM_SPOT )
+			if( emShape == EM_SPOT || emShape == EM_SPOT_PANEL )
 			{
 				float safeA = max( p.x, 1e-4 );
 				float2 optUV = float2( p.y * cotH / safeA, p.z * cotV / safeA );

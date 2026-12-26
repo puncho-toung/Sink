@@ -266,6 +266,11 @@ float3 BicubicSampleCatmullRom5( Texture2D tex, SamplerState samp, float2 sample
 
 void Preload( int2 sharedID, int2 globalID )
 {
+	// WP-RR4 (R-17a): clamp border preload taps to valid input viewport bounds
+	const int2 minCoord = int2( g_TemporalAA.inputViewOrigin );
+	const int2 maxCoord = max( minCoord, int2( g_TemporalAA.inputViewOrigin + g_TemporalAA.inputViewSize ) - int2( 1, 1 ) );
+	globalID = clamp( globalID, minCoord, maxCoord );
+
 #if SAMPLE_COUNT == 1
 	float3 color = PQEncode( t_UnfilteredRT[globalID].rgb );
 	//float3 color = ( t_UnfilteredRT[globalID].rgb );
@@ -322,7 +327,7 @@ void main(
 	newID.y = int( floor( linearID ) );
 	newID.x = int( floor( frac( linearID ) * BUFFER_X ) );
 
-	int2 groupBase = int2( OutputToInput( i_groupIdx * int2( GROUP_X, GROUP_Y ) ) - 1 );
+	int2 groupBase = int2( floor( OutputToInput( i_groupIdx * int2( GROUP_X, GROUP_Y ) ) - 1.0 ) );
 
 	// Preload the colors and motion vectors into shared memory
 

@@ -260,6 +260,7 @@ int BitsForFormat( textureFormat_t format )
 		case FMT_NONE:
 			return 0;
 		case FMT_RGBA8:
+		case FMT_SRGBA8:
 			return 32;
 		case FMT_XRGB8:
 			return 32;
@@ -310,7 +311,7 @@ int BitsForFormat( textureFormat_t format )
 		case FMT_Y16_X16:
 			return 32;
 		case FMT_R8F:
-			return 4;
+			return 8;
 		default:
 			assert( 0 );
 			return 0;
@@ -1573,6 +1574,20 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				loadedSlotFallback = true;
 			}
 		}
+		// WP-SFX1 (SFX-D7): optional #__0000 (TD_DEFAULT) fallback for fxSprite materials under com_productionMode 1
+		// when neither #__2800 nor #__0100 exists in retail .resources.
+		for( int mode = useMipFilter ? 1 : 0; mode >= 0 && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP; mode-- )
+		{
+			idStrStatic< MAX_OSPATH > fallbackName = GetName();
+			GetGeneratedName( fallbackName, TD_DEFAULT, cubeFiles, mode );
+			im.SetName( fallbackName );
+			binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+			if( binaryFileTime != FILE_NOT_FOUND_TIMESTAMP )
+			{
+				generatedName = fallbackName;
+				loadedSlotFallback = true;
+			}
+		}
 		if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP )
 		{
 			// keep the slot's own name for the messages below
@@ -1635,7 +1650,12 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 #endif
 	// ---- END TRACK J ----
 
-	// BFHACK, do not want to tweak on buildgame so catch these images here
+	// BFHACK, do not want to tweak on buildgame so catch these images here.
+	// Keep origGeneratedName so if the fallback file is missing OR fails format/colorFormat
+	// compatibility below (e.g. bulletglass1_d#__0100 BC7_SRGB vs #__0200 RGBA8), we restore
+	// origGeneratedName before binarizing instead of overwriting the sibling .bimage on disk.
+	const idStr origGeneratedName = generatedName;
+	bool usedFallbackGeneratedName = false;
 	if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && fileSystem->UsingResourceBuild() )
 	{
 		int c = 1;
@@ -1646,6 +1666,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				generatedName.Replace( "white#__0000", "white#__0200" );
 				im.SetName( generatedName );
 				binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+				usedFallbackGeneratedName = true;
 				break;
 			}
 			if( generatedName.Find( "guis/assets/white#__0100", false ) >= 0 )
@@ -1653,6 +1674,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				generatedName.Replace( "white#__0100", "white#__0200" );
 				im.SetName( generatedName );
 				binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+				usedFallbackGeneratedName = true;
 				break;
 			}
 			if( generatedName.Find( "textures/black#__0100", false ) >= 0 )
@@ -1660,6 +1682,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				generatedName.Replace( "black#__0100", "black#__0200" );
 				im.SetName( generatedName );
 				binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+				usedFallbackGeneratedName = true;
 				break;
 			}
 			if( generatedName.Find( "textures/decals/bulletglass1_d#__0100", false ) >= 0 )
@@ -1667,6 +1690,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				generatedName.Replace( "bulletglass1_d#__0100", "bulletglass1_d#__0200" );
 				im.SetName( generatedName );
 				binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+				usedFallbackGeneratedName = true;
 				break;
 			}
 			if( generatedName.Find( "models/monsters/skeleton/skeleton01_d#__1000", false ) >= 0 )
@@ -1674,6 +1698,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				generatedName.Replace( "skeleton01_d#__1000", "skeleton01_d#__0100" );
 				im.SetName( generatedName );
 				binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+				usedFallbackGeneratedName = true;
 				break;
 			}
 		}
@@ -1710,6 +1735,12 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	}
 	else
 	{
+		if( usedFallbackGeneratedName )
+		{
+			generatedName = origGeneratedName;
+			im.SetName( generatedName );
+		}
+
 		// RB: try to read the source image from disk
 
 		idStr binarizeReason = "binarize: unknown reason";
@@ -2159,6 +2190,10 @@ if rows = cols * 6, assume it is a cube map animation
 void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::ICommandList* commandList )
 {
 #if !defined( DMAP )
+	if( data == NULL || cols <= 0 || rows <= 0 )
+	{
+		return;
+	}
 
 	// if rows = cols * 6, assume it is a cube map animation
 	if( rows == cols * 6 )
@@ -2168,36 +2203,40 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 
 		for( int i = 0; i < 6; i++ )
 		{
-			pic[i] = data + cols * rows * 4 * i;
+			pic[i] = data + ( size_t )cols * ( size_t )rows * 4u * ( size_t )i;
 		}
 
 		if( opts.textureType != DTT_CUBIC || usage != TD_LOOKUP_TABLE_RGBA )
 		{
+			opts.isDynamic = true;
 			GenerateCubeImage( pic, cols, TF_LINEAR, TD_LOOKUP_TABLE_RGBA, commandList );
 			return;
 		}
 
-		if( opts.width != cols || opts.height != rows )
+		if( !texture || opts.width != cols || opts.height != rows )
 		{
 			opts.width = cols;
 			opts.height = rows;
+			opts.isDynamic = true;
 
 			AllocImage();
 		}
 
 #if defined( USE_NVRHI )
-		SetSamplerState( TF_LINEAR, TR_CLAMP );
-
-		commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );
-
-		for( int i = 0; i < 6; i++ )
+		if( commandList != NULL )
 		{
-			commandList->writeTexture( texture, i, 0, pic[i], GetRowPitch( opts.format, opts.width ) );
-		}
+			SetSamplerState( TF_LINEAR, TR_CLAMP );
 
-		commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
-		commandList->commitBarriers();
-		backEnd.ResetGraphicsStateCache();
+			if( RotateScratchTexture() )
+			{
+				for( int i = 0; i < 6; i++ )
+				{
+					commandList->writeTexture( texture, i, 0, pic[i], GetRowPitch( opts.format, opts.width ) );
+				}
+				isLoaded = true;
+			}
+			backEnd.ResetGraphicsStateCache();
+		}
 #else
 		/*
 		for( int i = 0; i < 6; i++ )
@@ -2210,24 +2249,24 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 	else
 	{
 #if defined( USE_NVRHI )
-		if( opts.width != cols || opts.height != rows )
+		if( !texture || opts.width != cols || opts.height != rows )
 		{
 			opts.width = cols;
 			opts.height = rows;
+			opts.isDynamic = true;
 
 			AllocImage();
 		}
 
-		if( data != NULL && commandList != NULL )
+		if( commandList != NULL )
 		{
 			SetSamplerState( TF_LINEAR, TR_REPEAT );
 
-			commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );
-
-			commandList->writeTexture( texture, 0, 0, data, GetRowPitch( opts.format, opts.width ) );
-			//commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
-
-			commandList->commitBarriers();
+			if( RotateScratchTexture() )
+			{
+				commandList->writeTexture( texture, 0, 0, data, GetRowPitch( opts.format, opts.width ) );
+				isLoaded = true;
+			}
 			backEnd.ResetGraphicsStateCache();
 		}
 #else
@@ -2247,10 +2286,9 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 
 		SetSamplerState( TF_LINEAR, TR_REPEAT );
 		SubImageUpload( 0, 0, 0, 0, opts.width, opts.height, data );
+		isLoaded = true;
 #endif
 	}
-
-	isLoaded = true;
 
 #endif
 }
@@ -2272,6 +2310,11 @@ int idImage::StorageSize() const
 	{
 		baseSize *= 4;
 		baseSize /= 3;
+	}
+
+	if( opts.textureType == DTT_2D_ARRAY && opts.format != FMT_SHADOW_ARRAY )
+	{
+		baseSize *= ( size_t )( opts.arraySize > 0 ? opts.arraySize : 6 );
 	}
 
 	baseSize *= BitsForFormat( opts.format );
@@ -2494,6 +2537,100 @@ void idImage::Reload( bool force, nvrhi::ICommandList* commandList )
 	PurgeImage();
 
 	DeferredLoadImage();
+}
+
+/*
+===============
+idImage::UploadLiveOverrideRGBA8
+Sink Render Bridge: format-aware uncompressed live override across sRGB diffuse,
+wy-swizzled normals (CFM_NORMAL_DXT5), green-alpha coverage (CFM_GREEN_ALPHA),
+and linear PBR/emissive maps without writing .bimage caches to disk.
+===============
+*/
+void idImage::UploadLiveOverrideRGBA8( const byte* rgba8, int width, int height, nvrhi::ICommandList* commandList )
+{
+#if !defined( DMAP ) && defined( USE_NVRHI )
+	if( rgba8 == NULL || width <= 0 || height <= 0 || commandList == NULL )
+	{
+		return;
+	}
+
+	const size_t numPixels = ( size_t )width * ( size_t )height;
+	idTempArray<byte> converted( numPixels * 4u );
+	const byte* uploadSrc = rgba8;
+
+	textureFormat_t targetFormat = FMT_RGBA8;
+	textureColor_t targetColorFormat = CFM_DEFAULT;
+
+	if( usage == TD_DIFFUSE || usage == TD_DIFFUSE_SLOT || usage == TD_FONT || usage == TD_DEFAULT )
+	{
+		targetFormat = FMT_SRGBA8;
+		targetColorFormat = CFM_DEFAULT;
+	}
+	else if( usage == TD_BUMP )
+	{
+		// Sink normal shaders sample bump.wy (Alpha = X, Green = Y; CFM_NORMAL_DXT5)
+		targetFormat = FMT_RGBA8;
+		targetColorFormat = CFM_NORMAL_DXT5;
+		for( size_t i = 0; i < numPixels; ++i )
+		{
+			const byte* src = rgba8 + i * 4u;
+			byte* dst = converted.Ptr() + i * 4u;
+			dst[0] = 0;
+			dst[1] = src[1];
+			dst[2] = 123;
+			dst[3] = src[0];
+		}
+		uploadSrc = converted.Ptr();
+	}
+	else if( usage == TD_COVERAGE )
+	{
+		// CFM_GREEN_ALPHA swizzles alpha into green
+		targetFormat = FMT_RGBA8;
+		targetColorFormat = CFM_GREEN_ALPHA;
+		for( size_t i = 0; i < numPixels; ++i )
+		{
+			const byte* src = rgba8 + i * 4u;
+			byte* dst = converted.Ptr() + i * 4u;
+			dst[0] = 255;
+			dst[1] = src[3];
+			dst[2] = 255;
+			dst[3] = 255;
+		}
+		uploadSrc = converted.Ptr();
+	}
+
+	PurgeImage();
+	opts.textureType = DTT_2D;
+	opts.format = targetFormat;
+	opts.colorFormat = targetColorFormat;
+	opts.width = width;
+	opts.height = height;
+	opts.numLevels = 1;
+	opts.samples = 1;
+	opts.isDynamic = false;
+	opts.isRenderTarget = false;
+	opts.isUAV = false;
+	opts.gammaMips = false;
+	opts.mipFilter = false;
+	defaulted = false;
+
+	AllocImage();
+	if( texture != nullptr )
+	{
+		commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );
+		commandList->writeTexture( texture, 0, 0, uploadSrc, GetRowPitch( opts.format, opts.width ) );
+		commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
+		commandList->commitBarriers();
+		backEnd.ResetGraphicsStateCache();
+		isLoaded.store( true, std::memory_order_release );
+	}
+#else
+	( void )rgba8;
+	( void )width;
+	( void )height;
+	( void )commandList;
+#endif
 }
 
 

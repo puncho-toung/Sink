@@ -112,6 +112,7 @@ public:
 	void				UpdateOpaqueHysteresis( bool opaqueWanted );
 	void				ClearFogCache();
 	void				ClearSsrCache();
+	void				ResetForLevelLoad();
 
 	int64				HeldBytes() const;
 	void				PrintImages() const;

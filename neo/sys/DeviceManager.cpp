@@ -26,6 +26,7 @@
 #include "precompiled.h"
 #pragma hdrstop
 
+#include <mutex>
 #include "DeviceManager.h"
 
 // Either move RenderPass to sys or move window resizing logic
@@ -37,19 +38,22 @@ idCVar r_rayTracing( "r_rayTracing", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BO
 idCVar r_bakeRayTracing( "r_bakeRayTracing", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Vulkan: enable ray queries and acceleration structures on the device for bakeLightGrids rays ( enabled by default alongside r_rayTracing; startup only )" );
 // ---- END TRACK J ----
 
+// WP-RR8 (T1.4): Auto fixed-vs-VRR detection & sub-millisecond high-res frame pacer
+idCVar r_vrrPacing( "r_vrrPacing", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "0 = legacy 1ms limiter, 1 = auto fixed/VRR detection + high-res waitable timer, 2 = force VRR pacing, 3 = force fixed-refresh pacing", 0, 3 );
+
 DeviceManager* DeviceManager::Create( nvrhi::GraphicsAPI api )
 {
 	switch( api )
 	{
-#if USE_DX11
+#if defined( USE_DX11 ) && USE_DX11
 		case nvrhi::GraphicsAPI::D3D11:
 			return CreateD3D11();
 #endif
-#if USE_DX12
+#if defined( USE_DX12 ) && USE_DX12
 		case nvrhi::GraphicsAPI::D3D12:
 			return CreateD3D12();
 #endif
-#if USE_VK
+#if defined( USE_VK ) && USE_VK
 		case nvrhi::GraphicsAPI::VULKAN:
 			return CreateVK();
 #endif
@@ -126,29 +130,76 @@ DefaultMessageCallback& DefaultMessageCallback::GetInstance()
 	return instance;
 }
 
+static thread_local int tlsSoftErrorDepth = 0;
+static thread_local int tlsSoftErrors = 0;
+static std::recursive_mutex g_nvrhiMessagePrintMutex;
+
+void DefaultMessageCallback::BeginSoftErrors()
+{
+	if( tlsSoftErrorDepth == 0 )
+	{
+		tlsSoftErrors = 0;
+	}
+	tlsSoftErrorDepth++;
+}
+
+int DefaultMessageCallback::EndSoftErrors()
+{
+	if( tlsSoftErrorDepth > 0 )
+	{
+		tlsSoftErrorDepth--;
+	}
+	return tlsSoftErrors;
+}
+
 void DefaultMessageCallback::message( nvrhi::MessageSeverity severity, const char* messageText )
 {
+	const char* text = ( messageText != nullptr ) ? messageText : "";
+	const bool mainThread = idLib::IsMainThread();
 	switch( severity )
 	{
 		case nvrhi::MessageSeverity::Info:
-			common->Printf( messageText );
+		{
+			std::lock_guard<std::recursive_mutex> lock( g_nvrhiMessagePrintMutex );
+			common->Printf( "%s", text );
 			break;
+		}
 		case nvrhi::MessageSeverity::Warning:
-			common->Warning( messageText );
+		{
+			std::lock_guard<std::recursive_mutex> lock( g_nvrhiMessagePrintMutex );
+			common->Warning( "%s", text );
 			break;
+		}
 		case nvrhi::MessageSeverity::Error:
-			//puncho start - static index (2R R3.3): not fatal between BeginSoftErrors and EndSoftErrors (the growth of a static set)
-			if( idLib::IsMainThread() && softErrorDepth > 0 )
+			//puncho start - static index (2R R3.3) + WP-RR7 (T1.3):
+			// Thread-local soft error suppression (safe on both main thread and parallel PSO warmup workers).
+			if( tlsSoftErrorDepth > 0 )
 			{
-				softErrors++;
-				common->Warning( "%s", messageText );
+				tlsSoftErrors++;
+				totalSoftErrors.fetch_add( 1, std::memory_order_relaxed );
+				std::lock_guard<std::recursive_mutex> lock( g_nvrhiMessagePrintMutex );
+				common->Warning( "%s", text );
 				break;
 			}
 			//puncho end
-			common->FatalError( "%s", messageText );
+			if( !mainThread )
+			{
+				totalSoftErrors.fetch_add( 1, std::memory_order_relaxed );
+				std::lock_guard<std::recursive_mutex> lock( g_nvrhiMessagePrintMutex );
+				common->Warning( "[NVRHI worker error] %s", text );
+				break;
+			}
+			common->FatalError( "%s", text );
 			break;
 		case nvrhi::MessageSeverity::Fatal:
-			common->FatalError( "%s", messageText );
+			if( !mainThread )
+			{
+				totalSoftErrors.fetch_add( 1, std::memory_order_relaxed );
+				std::lock_guard<std::recursive_mutex> lock( g_nvrhiMessagePrintMutex );
+				common->Warning( "[NVRHI worker fatal] %s", text );
+				break;
+			}
+			common->FatalError( "%s", text );
 			break;
 	}
 }

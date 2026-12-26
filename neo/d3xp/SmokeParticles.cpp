@@ -192,14 +192,16 @@ void idSmokeParticles::FreeSmokes()
 			next = smoke->next;
 
 			float frac;
+			// WP-RR8 (T1.2): keep at least 16 ms (~1 60 Hz frame) minimum display persistence for short muzzle/spark bursts at 120-360+ Hz
+			const float minParticleLifeMs = Max( stage->particleLife * 1000.0f, 16.0f );
 
 			if( smoke->timeGroup )
 			{
-				frac = ( float )( gameLocal.fast.time - smoke->privateStartTime ) / ( stage->particleLife * 1000 );
+				frac = ( float )( gameLocal.fast.time - smoke->privateStartTime ) / minParticleLifeMs;
 			}
 			else
 			{
-				frac = ( float )( gameLocal.slow.time - smoke->privateStartTime ) / ( stage->particleLife * 1000 );
+				frac = ( float )( gameLocal.slow.time - smoke->privateStartTime ) / minParticleLifeMs;
 			}
 			if( frac >= 1.0f )
 			{
@@ -436,6 +438,9 @@ bool idSmokeParticles::UpdateRenderEntity( renderEntity_s* renderEntity, const r
 		int	quads = count * stage->NumQuadsPerParticle();
 		srfTriangles_t* tri = renderEntity->hModel->AllocSurfaceTriangles( quads * 4, quads * 6 );
 		tri->particleQuads = true;	// TRACK T ( WP-T2 ): the same quads as a .prt stage's, drawn soft and culled near the eye
+		tri->particleStripFrames = ( stage->UsesGpuSpriteSheet() && stage->animationFrames > 1 )
+								   ? ( byte )Min( stage->animationFrames, 255 )
+								   : 0;	// WP-SFX1: propagate legacy 1xN GPU strip frame count
 		tri->numIndexes = quads * 6;
 		tri->numVerts = quads * 4;
 
@@ -451,18 +456,15 @@ bool idSmokeParticles::UpdateRenderEntity( renderEntity_s* renderEntity, const r
 		}
 
 		tri->numVerts = 0;
+		// WP-RR8 (T1.2): align UpdateRenderEntity() expiration with FreeSmokes()'s 16 ms minimum persistence clamp
+		// so short muzzle/spark bursts are not prematurely freed at 120-360+ Hz.
+		const float minParticleLifeMs = Max( stage->particleLife * 1000.0f, 16.0f );
 		for( last = NULL, smoke = active->smokes; smoke; smoke = next )
 		{
 			next = smoke->next;
 
-			if( smoke->timeGroup )
-			{
-				g.frac = ( float )( gameLocal.fast.time - smoke->privateStartTime ) / ( stage->particleLife * 1000 );
-			}
-			else
-			{
-				g.frac = ( float )( gameLocal.time - smoke->privateStartTime ) / ( stage->particleLife * 1000 );
-			}
+			const float elapsedMs = ( float )( ( smoke->timeGroup ? gameLocal.fast.time : gameLocal.time ) - smoke->privateStartTime );
+			g.frac = elapsedMs / minParticleLifeMs;
 			if( g.frac >= 1.0f )
 			{
 				// remove the particle from the stage list

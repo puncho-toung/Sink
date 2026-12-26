@@ -1,5 +1,6 @@
 models/mapobjects/exis/cscopebase_tel
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
@@ -17,6 +18,7 @@ models/mapobjects/exis/cscopebase_tel
 
 models/mapobjects/exis/bioscannereye_tel
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 

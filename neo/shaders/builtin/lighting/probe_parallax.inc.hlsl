@@ -6,7 +6,7 @@
 
 float3 ParallaxCorrectAndOcclude( TextureCube depthCube, SamplerState linearClamp,
 								  float3 worldPos, float3 reflDir, float3 probeCentre,
-								  float probeFarDist, float roughness, bool roughMarchCap,
+								  float probeFarDist, float roughness, bool roughMarchCap, float contactFloor,
 								  out float occlusion, out float hitDist )
 {
 	occlusion = 1.0;
@@ -114,7 +114,8 @@ float3 ParallaxCorrectAndOcclude( TextureCube depthCube, SamplerState linearClam
 					if( ( afterLen - afterScn ) > 0.0 && ( afterScn - hiScn ) <= stepLen * 0.5 )
 					{
 						hitDist = length( hitPos - worldPos );
-						occlusion = saturate( hitDist / max( probeFarDist * 0.5, 1e-4 ) );
+						const float contactRange = ( contactFloor > 0.0 ) ? min( probeFarDist * 0.15, 64.0 ) : ( probeFarDist * 0.5 );
+						occlusion = lerp( contactFloor, 1.0, saturate( hitDist / max( contactRange, 1e-4 ) ) );
 						float3 hitD = hitPos - probeCentre;
 						return hitD / max( length( hitD ), 1e-5 );
 					}
@@ -166,7 +167,8 @@ float3 ParallaxCorrectAndOcclude( TextureCube depthCube, SamplerState linearClam
 		const float t = saturate( lastFreeDiff / min( lastFreeDiff - endDiff, -1e-4 ) );
 		const float3 hitPos = lerp( lastFreePos, endPos, t );
 		hitDist = length( hitPos - worldPos );
-		occlusion = saturate( hitDist / max( probeFarDist * 0.5, 1e-4 ) );
+		const float contactRange = ( contactFloor > 0.0 ) ? min( probeFarDist * 0.15, 64.0 ) : ( probeFarDist * 0.5 );
+		occlusion = lerp( contactFloor, 1.0, saturate( hitDist / max( contactRange, 1e-4 ) ) );
 		const float3 hitD = hitPos - probeCentre;
 		return hitD / max( length( hitD ), 1e-5 );
 	}

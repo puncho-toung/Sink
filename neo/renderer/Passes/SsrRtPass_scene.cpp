@@ -77,6 +77,15 @@ void SsrRtPass::RetireRetiredSlot( int slot )
 		}
 	}
 	m_RetiredAnimSpans[slot].Clear();
+	for( int i = 0; i < m_PendingPoolBlas[slot].Num(); i++ )
+	{
+		const rtAnimBlasPoolEntry_t& pe = m_PendingPoolBlas[slot][i];
+		if( pe.blas && pe.buildMode == m_LastAnimBuildMode && m_AnimBlasPool.Num() < SSR_RT_ANIM_BLAS_POOL_MAX )
+		{
+			m_AnimBlasPool.Append( pe );
+		}
+	}
+	m_PendingPoolBlas[slot].Clear();
 	m_RetiredBuffers[slot].Clear();
 	m_RetiredAccelStructs[slot].Clear();
 	m_RetiredBindingSets[slot].Clear();
@@ -215,7 +224,7 @@ void SsrRtPass::ReleaseAnimBlas( int retireSlot, nvrhi::rt::AccelStructHandle& b
 	{
 		return;
 	}
-	if( m_AnimBlasPool.Num() < SSR_RT_ANIM_BLAS_POOL_MAX )
+	if( m_AnimBlasPool.Num() + m_PendingPoolBlas[retireSlot].Num() < SSR_RT_ANIM_BLAS_POOL_MAX )
 	{
 		rtAnimBlasPoolEntry_t pe;
 		pe.blas = blas;
@@ -223,7 +232,7 @@ void SsrRtPass::ReleaseAnimBlas( int retireSlot, nvrhi::rt::AccelStructHandle& b
 		pe.capVerts = capVerts;
 		pe.buildMode = buildMode;
 		pe.isAlpha = isAlpha;
-		m_AnimBlasPool.Append( pe );
+		m_PendingPoolBlas[retireSlot].Append( pe );
 		blas = nullptr;
 	}
 	else
@@ -259,15 +268,8 @@ void SsrRtPass::RetireAnimEntity( int retireSlot, rtAnimEntity_t* ent, bool pool
 		{
 			continue;
 		}
-		if( poolBlas )
-		{
-			FreeAnimVertSpan( ent->vertBase[k], ent->totalAnimVerts );
-		}
-		else
-		{
-			rtAnimSpan_t sp = { ent->vertBase[k], ent->totalAnimVerts, m_AnimVertBufGen };
-			m_RetiredAnimSpans[retireSlot].Append( sp );
-		}
+		rtAnimSpan_t sp = { ent->vertBase[k], ent->totalAnimVerts, m_AnimVertBufGen };
+		m_RetiredAnimSpans[retireSlot].Append( sp );
 		ent->hasVertBase[k] = false;
 	}
 }
@@ -306,7 +308,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	{
 		anyLive = ( m_Tlas[i] || m_ClassifySet[i] || m_RetiredBuffers[i].Num() > 0 ||
 					m_RetiredAccelStructs[i].Num() > 0 || m_RetiredBindingSets[i].Num() > 0 ||
-					m_RetiredAnimSpans[i].Num() > 0 );
+					m_RetiredAnimSpans[i].Num() > 0 || m_PendingPoolBlas[i].Num() > 0 );
 		for( int f = 0; f < SSR_RT_FOG_SLOTS && !anyLive; f++ )
 		{
 			anyLive = ( bool )m_MissBindingSet[i][f];
@@ -406,6 +408,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 		}
 		m_TableTex[i].Clear();
 		m_RetiredAnimSpans[i].Clear();
+		m_PendingPoolBlas[i].Clear();
 		RetireRetiredSlot( i );
 	}
 	m_BlasEpoch++;
@@ -519,22 +522,42 @@ void SsrRtPass::ClearSsrSetCache( bool waitIdle )
 			hadSets = ( bool )m_MissBindingSet[i][f];
 		}
 	}
-	if( waitIdle && m_Device && hadSets )
+	if( waitIdle )
 	{
-		m_Device->waitForIdle();
+		if( m_Device && hadSets )
+		{
+			m_Device->waitForIdle();
+		}
+		for( int i = 0; i < SSR_RT_RING_SLOTS; i++ )
+		{
+			m_ClassifySet[i] = nullptr;
+			memset( m_ClassifyInputs[i], 0, sizeof( m_ClassifyInputs[i] ) );
+			for( int f = 0; f < SSR_RT_FOG_SLOTS; f++ )
+			{
+				m_MissBindingSet[i][f] = nullptr;
+				memset( m_MissSetKeys[i][f], 0, sizeof( m_MissSetKeys[i][f] ) );
+				m_MissSetPreSkinGen[i][f] = 0;
+				m_MissSetStamp[i][f] = 0;
+			}
+			m_RetiredBindingSets[i].Clear();
+		}
+		return;
 	}
+
+	// WP-RR7 (R-12): zero-stall deferred retirement into the active frame's ring slot
+	const int baseSlot = ( ( m_FrameExecSeq >= 0 ) ? m_FrameExecSeq : 0 ) % NUM_FRAME_DATA;
+	const int retireSlot = baseSlot * 2;
 	for( int i = 0; i < SSR_RT_RING_SLOTS; i++ )
 	{
-		m_ClassifySet[i] = nullptr;
+		RetireBindingSet( retireSlot, m_ClassifySet[i] );
 		memset( m_ClassifyInputs[i], 0, sizeof( m_ClassifyInputs[i] ) );
 		for( int f = 0; f < SSR_RT_FOG_SLOTS; f++ )
 		{
-			m_MissBindingSet[i][f] = nullptr;
+			RetireBindingSet( retireSlot, m_MissBindingSet[i][f] );
 			memset( m_MissSetKeys[i][f], 0, sizeof( m_MissSetKeys[i][f] ) );
 			m_MissSetPreSkinGen[i][f] = 0;
 			m_MissSetStamp[i][f] = 0;
 		}
-		m_RetiredBindingSets[i].Clear();
 	}
 }
 
@@ -547,7 +570,7 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 					m_DynSurfMapBuf[i] || m_DynSurfaceBuf[i] || m_DynInterBuf[i] || m_DynAlphaBuf[i] || m_DynStageBuf[i] ||
 					m_DynDualLayerBuf[i] || m_LightAreaBuf[i] || m_InstAreaBuf[i] ||
 					m_RetiredBuffers[i].Num() > 0 || m_RetiredAccelStructs[i].Num() > 0 || m_RetiredBindingSets[i].Num() > 0 ||
-					m_RetiredAnimSpans[i].Num() > 0 );
+					m_RetiredAnimSpans[i].Num() > 0 || m_PendingPoolBlas[i].Num() > 0 );
 		for( int f = 0; f < SSR_RT_FOG_SLOTS && !anyLive; f++ )
 		{
 			anyLive = ( bool )m_MissBindingSet[i][f];
@@ -627,6 +650,7 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 		}
 		m_TableTex[i].Clear();
 		m_RetiredAnimSpans[i].Clear();
+		m_PendingPoolBlas[i].Clear();
 		RetireRetiredSlot( i );
 	}
 	m_FrameInstances.Clear();
@@ -814,7 +838,7 @@ void SsrRtFillInter(
 	idst.images[3] = isrc.isSsr ? SSR_RT_INTER_SSR : 0u;
 	idst.images[3] |= isrc.interFlags;	// WP-BC7-SLOTS: SSR_RT_INTER_SCALAR_METALLIC + 8-bit metal in bits 8..15
 	// liveDiffImage is the table's entry ( RegisterImage loaded it or took the fallback ), so GetOpts().format / colorFormat is valid
-	if( liveDiffImage != NULL && ( liveDiffImage->GetOpts().format == FMT_BC7_SRGB || liveDiffImage->GetOpts().colorFormat != CFM_YCOCG_DXT5 ) )
+	if( liveDiffImage != NULL && ( R_IsHardwareSrgbFormat( liveDiffImage->GetOpts().format ) || liveDiffImage->GetOpts().colorFormat != CFM_YCOCG_DXT5 ) )
 	{
 		idst.images[3] |= SSR_RT_INTER_DIFFUSE_BC7;
 	}
@@ -858,7 +882,7 @@ void SsrRtFillDualLayer(
 		dlFlags |= 1u;
 	}
 	// diffBImg is the table's entry ( RegisterImage loaded it or took the fallback ): BC7_SRGB vs YCoCg-DXT5 vs plain RGBA sRGB
-	if( diffBImg != NULL && diffBImg->GetOpts().format == FMT_BC7_SRGB )
+	if( diffBImg != NULL && R_IsHardwareSrgbFormat( diffBImg->GetOpts().format ) )
 	{
 		dlFlags |= 64u;
 	}
@@ -1307,6 +1331,21 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 {
 	if( !firstExecInFrame )
 	{
+		for( int i = 0; i < rtView->numInstances; i++ )
+		{
+			const ssrRtInstSnapshot_t& src = rtView->instances[i];
+			if( !src.isAnimated )
+			{
+				continue;
+			}
+			rtAnimEntity_t* animEnt = FindAnimEntity( src.entityUniqueId );
+			if( animEnt != NULL &&
+				animEnt->modelId == src.modelId && animEnt->geomGen == src.geomGen &&
+				animEnt->customShader == src.customShader && animEnt->customSkin == src.customSkin )
+			{
+				animEnt->lastUsedFrame = frameIndex;
+			}
+		}
 		return;
 	}
 

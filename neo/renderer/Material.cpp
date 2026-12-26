@@ -154,12 +154,13 @@ void idMaterial::CommonInit()
 	retroFalloff = 1.0f;
 	retroDispersion = 0.0f;
 	// ---- END WP-RETRO ----
-	// ---- WP-E1 ( Wave 2C ) ----
+	// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE ( SFX-D1 ) ----
 	emissiveScaleReg = -1;
 	emissiveBakeReg = -1;
 	emissiveBaseReg = -1;
-	emissiveMaskStrength = 1.0f;
-	emissiveMaskMode = EMISSIVE_MASK_AUTO;
+	emissiveMaskStrength = 0.0f;
+	emissiveMaskMode = EMISSIVE_MASK_NONE;
+	noEmissiveLight = false;
 	emissiveSpecImage = NULL;
 	// ---- END WP-E1 ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
@@ -226,12 +227,26 @@ void idMaterial::CommonInit()
 	glassPbrParms.dispersion = 0.0f;
 	glassPbrParms.normalScale = 1.0f;
 	glassPbrParms.baseRoughness = 0.038f;
-	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) + WP-SFX1 / WP-SFX4 ----
 	fxVolumeSpec = NULL;
+	spriteSheetSpec = NULL;
+	isFxSpriteLaneA = false;
+	// ---- WP-RR9: GPU procedural wind sway ----
+	windSwayMode = 0;
+	windSwayParms.Zero();
+	// ---- END WP-RR9 ----
 	// ---- END WP-SPRITE-FX ----
 	// ---- GX6: GPU fractal material ----
 	fractalDecl = NULL;
 	// ---- END GX6 ----
+	// ---- WP-RR10: Dual-Phase FLOWMAP + Sludge & Retroreflective Eye Glow ----
+	flowMapImage = NULL;
+	flowNoiseImage = NULL;
+	sludgeMapImage = NULL;
+	flowParams.Set( 0.15f, 1.0f, 1.0f, 1.0f );
+	sludgeParams.Set( 1.0f, 0.05f, 0.5f, 0.45f );
+	retroEyeGlow = 0.0f;
+	// ---- END WP-RR10 ----
 
 	decalInfo.stayTime = 10000;
 	decalInfo.fadeTime = 4000;
@@ -325,6 +340,12 @@ void idMaterial::FreeData()
 		Mem_Free( fxVolumeSpec );
 		fxVolumeSpec = NULL;
 	}
+	if( spriteSheetSpec != NULL )
+	{
+		Mem_Free( spriteSheetSpec );
+		spriteSheetSpec = NULL;
+	}
+	isFxSpriteLaneA = false;
 	if( fractalDecl != NULL )
 	{
 		if( fractalDecl->zero == 0 && fractalDecl->stageIndex != 0xFFFF )
@@ -709,8 +730,8 @@ int idMaterial::ResolveEmissiveMask( idImage** outImage, float& outStrength ) co
 	{
 		return emissiveMaskMode;
 	}
-	// AUTO: an RMAO map's red is roughness, so it masks by gloss; any other map's red is the specular strength
-	if( emissiveSpecImage->GetUsage() == TD_SPECULAR || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAO || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAOD )
+	// AUTO: an RMAO map's red is roughness, so it masks by gloss; any other map's red (including legacy TD_SPECULAR) is the specular strength
+	if( emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAO || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAOD )
 	{
 		return EMISSIVE_MASK_GLOSS;
 	}
@@ -1434,6 +1455,20 @@ void idMaterial::ReloadImages( bool force, nvrhi::ICommandList* commandList ) co
 			fxVolumeSpec->top.image->Reload( force, commandList );
 		}
 	}
+	// ---- WP-RR10: reload flowmap / sludge textures ----
+	if( flowMapImage != NULL )
+	{
+		flowMapImage->Reload( force, commandList );
+	}
+	if( flowNoiseImage != NULL )
+	{
+		flowNoiseImage->Reload( force, commandList );
+	}
+	if( sludgeMapImage != NULL )
+	{
+		sludgeMapImage->Reload( force, commandList );
+	}
+	// ---- END WP-RR10 ----
 }
 #endif
 
@@ -1813,14 +1848,14 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 					// load opacity map and store values in the alpha channel of the base color image
 
 					byte* pic = NULL;
-					int width, height;
+					int width = 0, height = 0;
 					R_LoadImage( imageName, &pic, &width, &height, &testStamp, true, NULL );
 
 					byte* pic2 = NULL;
-					int width2, height2;
+					int width2 = 0, height2 = 0;
 					R_LoadImage( testName, &pic2, &width2, &height2, &testStamp, true, NULL );
 
-					if( width == width2 || height == height2 )
+					if( pic != NULL && pic2 != NULL && width == width2 && height == height2 )
 					{
 						// merge images and save it to disk
 						int c = width * height * 4;
@@ -1843,6 +1878,7 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 					}
 					else
 					{
+						common->Warning( "makeMaterials: mismatched or unreadable opacity dimensions for '%s' (%dx%d) vs '%s' (%dx%d)\n", imageName.c_str(), width, height, testName.c_str(), width2, height2 );
 						mtrBuffer += "\t{\n";
 						mtrBuffer += "\t\tblend basecolormap\n";
 						mtrBuffer += va( "\t\tmap %s\n", imageName.c_str() );
@@ -1954,7 +1990,7 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 			// expect at least roughness and metallic values or we skip the PBR material creation here
 			if( roughPic && metalPic )
 			{
-				if( roughWidth == metalWidth || roughHeight == metalHeight )
+				if( roughWidth == metalWidth && roughHeight == metalHeight )
 				{
 					// merge images and save it to disk
 					int c = roughWidth * roughHeight * 4;
@@ -1968,7 +2004,7 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 						roughPic[j + 3] = 128;
 					}
 
-					if( roughWidth == aoWidth || roughHeight == aoHeight )
+					if( aoPic != NULL && roughWidth == aoWidth && roughHeight == aoHeight )
 					{
 						for( int i = 0 ; i < c ; i += 4 )
 						{
@@ -1978,6 +2014,10 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 					}
 					else
 					{
+						if( aoPic != NULL )
+						{
+							common->Warning( "makeMaterials: mismatched AO dimensions for '%s' (%dx%d vs %dx%d)\n", baseName.c_str(), roughWidth, roughHeight, aoWidth, aoHeight );
+						}
 						// reset AO channel to white
 						for( int i = 0 ; i < c ; i += 4 )
 						{
@@ -1991,6 +2031,10 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 
 					mergedName.StripFileExtension();
 					mtrBuffer += va( "\trmaomap %s\n", mergedName.c_str() );
+				}
+				else
+				{
+					common->Warning( "makeMaterials: mismatched roughness/metallic dimensions for '%s' (%dx%d vs %dx%d)\n", baseName.c_str(), roughWidth, roughHeight, metalWidth, metalHeight );
 				}
 			}
 
@@ -2123,6 +2167,20 @@ void idMaterial::TouchMedia()
 		globalImages->TouchImage( fxVolumeSpec->bottom.image );
 		globalImages->TouchImage( fxVolumeSpec->top.image );
 	}
+	// ---- WP-RR10: touch flowmap / sludge textures ----
+	if( flowMapImage != NULL )
+	{
+		globalImages->TouchImage( flowMapImage );
+	}
+	if( flowNoiseImage != NULL )
+	{
+		globalImages->TouchImage( flowNoiseImage );
+	}
+	if( sludgeMapImage != NULL )
+	{
+		globalImages->TouchImage( sludgeMapImage );
+	}
+	// ---- END WP-RR10 ----
 	if( gui != NULL )
 	{
 		gui = uiManager->FindGui( gui->Name(), true, false, true );

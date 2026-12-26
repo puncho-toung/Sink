@@ -668,6 +668,7 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 		}
 
 		bool didDraw = false;
+		const bool woundedSurf = R_SurfaceIsWounded( drawSurf );
 
 		const idMaterial* shader = drawSurf->material;
 
@@ -734,9 +735,19 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 				idVec4 alphaTestValue( regs[ pStage->alphaTestRegister ] );
 				SetFragmentParm( RENDERPARM_ALPHA_TEST, alphaTestValue.ToFloatPtr() );
 
-				if( drawSurf->jointCache )
+				const bool useWind = !woundedSurf && !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
+				RB_SetWindSwayParms( drawSurf, useWind ? shader : NULL );
+				if( woundedSurf )
+				{
+					renderProgManager.BindShader_TextureVertexColorWound( drawSurf->jointCache != 0, false );
+				}
+				else if( drawSurf->jointCache )
 				{
 					renderProgManager.BindShader_TextureVertexColorSkinned();
+				}
+				else if( useWind )
+				{
+					renderProgManager.BindShader_TextureVertexColorWindSway();
 				}
 				else
 				{
@@ -772,9 +783,19 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 		if( !didDraw )
 		{
 			GL_State( surfGLState );
-			if( drawSurf->jointCache )
+			const bool useWind = !woundedSurf && !drawSurf->jointCache && r_windSway.GetBool() && shader != NULL && shader->HasWindSway();
+			RB_SetWindSwayParms( drawSurf, useWind ? shader : NULL );
+			if( woundedSurf )
+			{
+				renderProgManager.BindShader_DepthWound( drawSurf->jointCache != 0 );
+			}
+			else if( drawSurf->jointCache )
 			{
 				renderProgManager.BindShader_DepthSkinned();
+			}
+			else if( useWind )
+			{
+				renderProgManager.BindShader_DepthWindSway();
 			}
 			else
 			{
@@ -791,6 +812,323 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 	}
 
 	renderLog.CloseBlock();
+}
+
+/*
+=====================
+idRenderBackend::DrawShadowOpaqueArray
+
+WP-RR9: shared opaque shadow-caster emitter for ShadowMapPassFast and ShadowMapPassFastArray.
+Batches repeated non-skinned cross-entity opaque meshes into instanced depth draws (count >= 2)
+while preserving RB_JoinTouching on single-entity chunks and supporting GPU wind sway.
+=====================
+*/
+void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, const idRenderMatrix& lightProjectionRenderMatrix, const idRenderMatrix& lightViewRenderMatrix )
+{
+	if( numDrawSurfs <= 0 )
+	{
+		return;
+	}
+
+	auto computeShadowMVP = [&]( const viewEntity_t* space, idRenderMatrix& outMVP )
+	{
+		idRenderMatrix modelRenderMatrix;
+		idRenderMatrix::Transpose( *( const idRenderMatrix* )space->modelMatrixRel, modelRenderMatrix );
+
+		idRenderMatrix modelToLightRenderMatrix;
+		idRenderMatrix::Multiply( lightViewRenderMatrix, modelRenderMatrix, modelToLightRenderMatrix );
+
+		idRenderMatrix clipMVP;
+		idRenderMatrix::Multiply( lightProjectionRenderMatrix, modelToLightRenderMatrix, clipMVP );
+
+		if( vLight->parallel || side >= 0 )
+		{
+			outMVP = clipMVP;
+		}
+		else
+		{
+			idRenderMatrix::Multiply( renderMatrix_windowSpaceToClipSpace, clipMVP, outMVP );
+		}
+	};
+
+	const bool useWindSway = r_windSway.GetBool();
+	const bool logSurfs = r_logLevel.GetInteger() > 0;
+
+	depthInstBatches.SetNum( 0 );
+	depthInstanceStaging.SetNum( 0 );
+	if( numDrawSurfs > depthInstMarked.Num() )
+	{
+		depthInstMarked.SetNum( idMath::CeilPowerOfTwo( Max( numDrawSurfs, 1024 ) ) );
+	}
+	memset( depthInstMarked.Ptr(), 0, ( size_t )numDrawSurfs );
+
+	if( r_depthShadowInstancing.GetBool() && numDrawSurfs >= 8 && depthInstanceFrameOffset < MAX_DEPTH_INSTANCES )
+	{
+		if( numDrawSurfs > depthInstNext.Num() )
+		{
+			depthInstNext.SetNum( idMath::CeilPowerOfTwo( Max( numDrawSurfs, 1024 ) ) );
+		}
+		const int tableSize = idMath::CeilPowerOfTwo( Max( 256, numDrawSurfs * 2 ) );
+		depthInstHashHeads.SetNum( tableSize );
+		memset( depthInstHashHeads.Ptr(), -1, ( size_t )tableSize * sizeof( int ) );
+		depthInstBucketRep.SetNum( 0 );
+		depthInstBucketCount.SetNum( 0 );
+
+		auto keysMatch = [&]( const drawSurf_t* a, const drawSurf_t* b ) -> bool
+		{
+			if( a->ambientCache != b->ambientCache || a->indexCache != b->indexCache || a->numIndexes != b->numIndexes )
+			{
+				return false;
+			}
+			const idMaterial* ma = a->material;
+			const idMaterial* mb = b->material;
+			if( useWindSway )
+			{
+				const bool wa = ma->HasWindSway();
+				const bool wb = mb->HasWindSway();
+				if( wa != wb )
+				{
+					return false;
+				}
+				if( wa && ( ma->GetWindSwayMode() != mb->GetWindSwayMode()
+						|| memcmp( ma->GetWindSwayParms().ToFloatPtr(), mb->GetWindSwayParms().ToFloatPtr(), sizeof( idVec4 ) ) != 0 ) )
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+
+		const int tableMask = tableSize - 1;
+		for( int i = 0; i < numDrawSurfs; i++ )
+		{
+			const drawSurf_t* s = drawSurfs[i];
+			if( s == NULL || s->numIndexes <= 0 || s->material == NULL || s->space == NULL
+					|| R_IsWorldBrushSpace( viewDef, s->space )
+					|| s->jointCache != 0 || s->gxBufferHandle != 0
+					|| s->space->weaponDepthHack || s->space->modelDepthHack != 0.0f
+					|| s->extraGLState != 0
+					|| s->ambientCache == 0 || s->indexCache == 0 )
+			{
+				continue;
+			}
+			const idMaterial* mat = s->material;
+			if( mat->Coverage() != MC_OPAQUE || mat->TestMaterialFlag( MF_POLYGONOFFSET ) || R_SurfaceIsWounded( s ) )
+			{
+				continue;
+			}
+
+			const uint64 windKey = useWindSway ? mat->GetWindSwayKey() : 0ull;
+			uint64 h = 14695981039346656037ull;
+			h = ( h ^ ( uint64 )s->ambientCache ) * 1099511628211ull;
+			h = ( h ^ ( uint64 )s->indexCache ) * 1099511628211ull;
+			h = ( h ^ ( uint64 )( uint32 )s->numIndexes ) * 1099511628211ull;
+			h = ( h ^ windKey ) * 1099511628211ull;
+			h ^= ( h >> 33 );
+
+			int slot = ( int )( h & ( uint64 )tableMask );
+			int foundBucket = -1;
+			while( depthInstHashHeads[slot] != -1 )
+			{
+				const int b = depthInstHashHeads[slot];
+				if( keysMatch( drawSurfs[depthInstBucketRep[b]], s ) )
+				{
+					foundBucket = b;
+					break;
+				}
+				slot = ( slot + 1 ) & tableMask;
+			}
+			if( foundBucket >= 0 )
+			{
+				depthInstNext[i] = depthInstBucketRep[foundBucket];
+				depthInstBucketRep[foundBucket] = i;
+				depthInstBucketCount[foundBucket]++;
+			}
+			else
+			{
+				const int b = depthInstBucketCount.Num();
+				depthInstHashHeads[slot] = b;
+				depthInstBucketRep.Append( i );
+				depthInstBucketCount.Append( 1 );
+				depthInstNext[i] = -1;
+			}
+		}
+
+		for( int b = 0; b < depthInstBucketCount.Num(); b++ )
+		{
+			const uint32_t cnt = ( uint32_t )depthInstBucketCount[b];
+			if( cnt < 8u )
+			{
+				continue;
+			}
+			if( depthInstanceFrameOffset + ( uint32_t )depthInstanceStaging.Num() + cnt > MAX_DEPTH_INSTANCES )
+			{
+				continue;
+			}
+
+			const int headIdx = depthInstBucketRep[b];
+			const drawSurf_t* repSurf = drawSurfs[headIdx];
+			depthInstBatch_t batch;
+			batch.repSurf = repSurf;
+			batch.baseInstance = depthInstanceFrameOffset + ( uint32_t )depthInstanceStaging.Num();
+			batch.count = cnt;
+			batch.hasWindSway = useWindSway && repSurf->material->HasWindSway();
+
+			for( int idx = headIdx; idx != -1; idx = depthInstNext[idx] )
+			{
+				depthInstMarked[idx] = 1;
+				const drawSurf_t* instSurf = drawSurfs[idx];
+				idRenderMatrix shadowMVP;
+				computeShadowMVP( instSurf->space, shadowMVP );
+				depthInstance_t inst;
+				inst.mvpX.Set( shadowMVP[0][0], shadowMVP[0][1], shadowMVP[0][2], shadowMVP[0][3] );
+				inst.mvpY.Set( shadowMVP[1][0], shadowMVP[1][1], shadowMVP[1][2], shadowMVP[1][3] );
+				inst.mvpZ.Set( shadowMVP[2][0], shadowMVP[2][1], shadowMVP[2][2], shadowMVP[2][3] );
+				inst.mvpW.Set( shadowMVP[3][0], shadowMVP[3][1], shadowMVP[3][2], shadowMVP[3][3] );
+				if( batch.hasWindSway )
+				{
+					RB_ComputeWindDirPhaseOS( viewDef, instSurf->space, inst.windDirPhaseOS );
+				}
+				else
+				{
+					inst.windDirPhaseOS.Zero();
+				}
+				depthInstanceStaging.Append( inst );
+			}
+			depthInstBatches.Append( batch );
+		}
+
+		if( depthInstanceStaging.Num() > 0 )
+		{
+			if( EnsureDepthInstanceBuffer() )
+			{
+				UploadDepthInstances( depthInstanceFrameOffset, depthInstanceStaging.Ptr(), ( uint32_t )depthInstanceStaging.Num() );
+				depthInstanceFrameOffset += ( uint32_t )depthInstanceStaging.Num();
+			}
+			else
+			{
+				memset( depthInstMarked.Ptr(), 0, ( size_t )numDrawSurfs );
+				depthInstBatches.SetNum( 0 );
+			}
+		}
+	}
+
+	currentSpace = NULL;
+	int lastShaderMode = -1; // 0 = Depth, 1 = DepthSkinned, 2 = DepthWindSway
+	for( int si = 0; si < numDrawSurfs; si++ )
+	{
+		if( depthInstMarked[si] != 0 )
+		{
+			continue;
+		}
+		const drawSurf_t* drawSurf = drawSurfs[si];
+		const idMaterial* shader = drawSurf->material;
+
+		if( drawSurf->space != currentSpace )
+		{
+			idRenderMatrix shadowMVP;
+			computeShadowMVP( drawSurf->space, shadowMVP );
+			RB_SetMVP( shadowMVP );
+			currentSpace = drawSurf->space;
+		}
+
+		if( logSurfs )
+		{
+			renderLog.OpenBlock( shader->GetName(), colorMdGrey );
+		}
+
+		const bool skinned = ( drawSurf->jointCache != 0 );
+		const bool surfWind = !skinned && useWindSway && shader->HasWindSway();
+		const bool surfWorldBrushMode1 = ( surfWind && shader->GetWindSwayMode() == 1 && R_IsWorldBrushSpace( viewDef, drawSurf->space ) );
+		const float surfWorldBaseZ = surfWorldBrushMode1 ? RB_ComputeWindWorldBaseZ( drawSurf ) : 0.0f;
+		RB_SetWindSwayParms( drawSurf, surfWind ? shader : NULL );
+
+		const int wantMode = skinned ? 1 : ( surfWind ? 2 : 0 );
+		if( wantMode != lastShaderMode )
+		{
+			if( wantMode == 1 )
+			{
+				renderProgManager.BindShader_DepthSkinned();
+			}
+			else if( wantMode == 2 )
+			{
+				renderProgManager.BindShader_DepthWindSway();
+			}
+			else
+			{
+				renderProgManager.BindShader_Depth();
+			}
+			lastShaderMode = wantMode;
+		}
+
+		assert( ( GL_GetCurrentState() & GLS_DEPTHFUNC_BITS ) == GLS_DEPTHFUNC_LESS );
+
+		const uint64 surfWindKey = surfWind ? shader->GetWindSwayKey() : 0ull;
+		const drawSurf_t* runFirst = drawSurf;
+		vertCacheHandle_t runIndexCache = drawSurf->indexCache;
+		int runNumIndexes = drawSurf->numIndexes;
+		while( si + 1 < numDrawSurfs )
+		{
+			if( depthInstMarked[si + 1] != 0 )
+			{
+				break;
+			}
+			const drawSurf_t* next = drawSurfs[si + 1];
+			if( ( useWindSway && next->material->GetWindSwayKey() != surfWindKey )
+					|| ( surfWorldBrushMode1 && RB_ComputeWindWorldBaseZ( next ) != surfWorldBaseZ )
+					|| R_SurfaceIsWounded( next )
+					|| !RB_JoinTouching( runFirst, runIndexCache, runNumIndexes, next ) )
+			{
+				break;
+			}
+			si++;
+		}
+
+		if( runNumIndexes != runFirst->numIndexes )
+		{
+			drawSurf_t joined = *runFirst;
+			joined.indexCache = runIndexCache;
+			joined.numIndexes = runNumIndexes;
+			DrawElementsWithCounters( &joined, true );
+		}
+		else
+		{
+			DrawElementsWithCounters( runFirst, true );
+		}
+
+		if( logSurfs )
+		{
+			renderLog.CloseBlock();
+		}
+	}
+
+	// Emit cross-entity instanced shadow batches
+	for( int b = 0; b < depthInstBatches.Num(); b++ )
+	{
+		const depthInstBatch_t& batch = depthInstBatches[b];
+		if( logSurfs )
+		{
+			renderLog.OpenBlock( batch.repSurf->material->GetName(), colorMdGrey );
+		}
+		if( batch.hasWindSway )
+		{
+			RB_SetWindSwayParms( batch.repSurf, batch.repSurf->material );
+			renderProgManager.BindShader_DepthInstancedWindSway();
+		}
+		else
+		{
+			renderProgManager.BindShader_DepthInstanced();
+		}
+		DrawElementsWithCountersInstanced( batch.repSurf, batch.baseInstance, batch.count, true );
+		if( logSurfs )
+		{
+			renderLog.CloseBlock();
+		}
+	}
+	if( depthInstBatches.Num() > 0 )
+	{
+		currentSpace = NULL;
+	}
 }
 
 /*
@@ -816,9 +1154,6 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 	}
 
 	renderLog.OpenBlock( "Render_ShadowMaps", colorBrown );
-
-	renderProgManager.BindShader_Depth();
-	bool lastSkinned = false;
 
 	const float polygonFactor = r_shadowMapPolygonFactor.GetFloat();
 	float polygonOffset = r_dxShadowMapPolygonOffset.GetFloat();
@@ -899,12 +1234,9 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 
 	pc.c_shadowViews++;
 
-	// process the chain of shadows with the current rendering state
-	currentSpace = NULL;
-
-	//puncho - stack (2R R4.3): single-pass dynamic growth into perforatedScratch without pre-counting
+	// Collect opaque & perforated casters into scratch arrays for shared instanced + RB_JoinTouching pass
 	int numPerforatedSurfaces = 0;
-	const bool logSurfs = r_logLevel.GetInteger() > 0;
+	depthInstCandidates.SetNum( 0 );
 
 	int casterIndex = -1;
 	for( const drawSurf_t* drawSurf = drawSurfs; drawSurf != NULL; drawSurf = drawSurf->nextOnLight )
@@ -914,8 +1246,6 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 		// TRACK S ( S2a ): the frontend's bits for this caster ( the per-side cull, later static or active )
 		if( casterBits != NULL )
 		{
-			// the chain must be the one the decide pass walked; a surface past its end is drawn into every
-			// side, as an active caster ( SCB_SIDE_MASK has no static bit )
 			assert( casterIndex < vLight->numShadowCasterBits );
 			const int bits = ( casterIndex < vLight->numShadowCasterBits ) ? casterBits[casterIndex] : SCB_SIDE_MASK;
 			if( ( bits & casterMask ) != casterWant )
@@ -930,21 +1260,13 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 		}
 
 		const idMaterial* shader = drawSurf->material;
-
-		if( shader == NULL )
+		if( shader == NULL || shader->Coverage() == MC_TRANSLUCENT )
 		{
 			continue;
 		}
 
-		// translucent surfaces don't put anything in the depth buffer
-		if( shader->Coverage() == MC_TRANSLUCENT )
+		if( shader->Coverage() == MC_PERFORATED || R_SurfaceIsWounded( drawSurf ) )
 		{
-			continue;
-		}
-
-		if( shader->Coverage() == MC_PERFORATED )
-		{
-			// save for later drawing
 			if( numPerforatedSurfaces >= perforatedScratch.Num() )
 			{
 				perforatedScratch.SetNum( Max( perforatedScratch.Num() * 2, 1024 ) );
@@ -953,103 +1275,156 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 			continue;
 		}
 
-		if( drawSurf->space != currentSpace )
-		{
-			// model -> world
-			idRenderMatrix modelRenderMatrix;
-			idRenderMatrix::Transpose( *( idRenderMatrix* )drawSurf->space->modelMatrixRel, modelRenderMatrix );
+		depthInstCandidates.Append( drawSurf );
+	}
 
-			// world -> light = light camera view of model in Doom
-			idRenderMatrix modelToLightRenderMatrix;
-			idRenderMatrix::Multiply( lightViewRenderMatrix, modelRenderMatrix, modelToLightRenderMatrix );
-
-			idRenderMatrix clipMVP;
-			idRenderMatrix::Multiply( lightProjectionRenderMatrix, modelToLightRenderMatrix, clipMVP );
-
-			if( vLight->parallel )
-			{
-				// cascaded sun light shadowmap
-				RB_SetMVP( clipMVP );
-			}
-			else if( side < 0 )
-			{
-				// spot light
-				idRenderMatrix MVP;
-				idRenderMatrix::Multiply( renderMatrix_windowSpaceToClipSpace, clipMVP, MVP );
-
-				RB_SetMVP( MVP );
-			}
-			else
-			{
-				// point light
-				RB_SetMVP( clipMVP );
-			}
-
-			currentSpace = drawSurf->space;
-		}
-
-		if( logSurfs )
-		{
-			renderLog.OpenBlock( shader->GetName(), colorMdGrey );
-		}
-
-		const bool skinned = ( drawSurf->jointCache != 0 );
-		if( skinned != lastSkinned )
-		{
-			if( skinned )
-			{
-				renderProgManager.BindShader_DepthSkinned();
-			}
-			else
-			{
-				renderProgManager.BindShader_Depth();
-			}
-			lastSkinned = skinned;
-		}
-
-		// must render with less-equal for Z-Cull to work properly
-		assert( ( GL_GetCurrentState() & GLS_DEPTHFUNC_BITS ) == GLS_DEPTHFUNC_LESS );
-
-		// track F ( F7k ): with the next casters of its static vertex block whose indexes touch, each drawn into this side
-		// and opaque, as one draw; no material is compared because this loop sets no per-material state for an opaque
-		// caster ( the MVP of its space and the depth shader only: review O2-S S-7 )
-		const drawSurf_t* runFirst = drawSurf;
-		vertCacheHandle_t runIndexCache = drawSurf->indexCache;
-		int runNumIndexes = drawSurf->numIndexes;
-		while( drawSurf->nextOnLight != NULL )
-		{
-			const drawSurf_t* next = drawSurf->nextOnLight;
-			const int nextBits = ( casterBits != NULL && casterIndex + 1 < vLight->numShadowCasterBits ) ? casterBits[casterIndex + 1] : SCB_SIDE_MASK;
-			const bool nextDrawn = ( casterBits == NULL || ( nextBits & casterMask ) == casterWant ) && next->numIndexes > 0 && next->material != NULL &&
-								  next->material->Coverage() != MC_TRANSLUCENT && next->material->Coverage() != MC_PERFORATED;
-			if( !nextDrawn || !RB_JoinTouching( runFirst, runIndexCache, runNumIndexes, next ) )
-			{
-				break;
-			}
-			drawSurf = next;
-			casterIndex++;
-		}
-
-		// draw it solid
-		if( runNumIndexes != runFirst->numIndexes )
-		{
-			drawSurf_t joined = *runFirst;
-			joined.indexCache = runIndexCache;
-			joined.numIndexes = runNumIndexes;
-			DrawElementsWithCounters( &joined , true );
-		}
-		else
-		{
-			DrawElementsWithCounters( runFirst , true );
-		}
-
-		if( logSurfs )
-		{
-			renderLog.CloseBlock();
-		}
+	if( depthInstCandidates.Num() > 0 )
+	{
+		DrawShadowOpaqueArray( depthInstCandidates.Ptr(), depthInstCandidates.Num(), vLight, side, lightProjectionRenderMatrix, lightViewRenderMatrix );
 	}
 
 	// draw all perforated surfaces with the general code path
+	if( numPerforatedSurfaces > 0 )
+	{
+		ShadowMapPassPerforated( perforatedScratch.Ptr(), numPerforatedSurfaces, vLight, side, lightProjectionRenderMatrix, lightViewRenderMatrix );
+	}
+
+	renderLog.CloseBlock();
+}
+
+/*
+=====================
+idRenderBackend::ShadowMapPassFastArray
+
+WP-RR6 (R-15b) + WP-RR9: flat-array counterpart to ShadowMapPassFast for pre-bucketed shadow casters
+(avoids re-walking vLight->globalShadows per toroidal rect piece while preserving RB_JoinTouching and instancing).
+=====================
+*/
+void idRenderBackend::ShadowMapPassFastArray( const drawSurf_t* const* drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, bool atlas, const shadowCacheOp_t* cacheOp, Framebuffer* cacheTarget, const shadowCacheToroidalRect_t* cachePiece )
+{
+	if( r_skipShadows.GetBool() || drawSurfs == NULL || numDrawSurfs <= 0 )
+	{
+		return;
+	}
+
+	if( viewDef->renderView.rdflags & RDF_NOSHADOWS )
+	{
+		return;
+	}
+
+	renderLog.OpenBlock( "Render_ShadowMaps", colorBrown );
+
+	const float polygonFactor = r_shadowMapPolygonFactor.GetFloat();
+	float polygonOffset = r_dxShadowMapPolygonOffset.GetFloat();
+	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
+	{
+		polygonOffset = r_vkShadowMapPolygonOffset.GetFloat();
+	}
+
+	uint64 cullBits = GLS_CULL_TWOSIDED;
+	switch( r_shadowMapOccluderFacing.GetInteger() )
+	{
+		case 0:
+			cullBits = GLS_CULL_FRONTSIDED;
+			GL_PolygonOffset( polygonFactor, polygonOffset );
+			break;
+
+		case 1:
+			cullBits = GLS_CULL_BACKSIDED;
+			GL_PolygonOffset( -polygonFactor, -polygonOffset );
+			break;
+
+		default:
+			GL_PolygonOffset( polygonFactor, polygonOffset );
+			break;
+	}
+	GL_State( GLS_POLYGON_OFFSET | cullBits );
+
+	idRenderMatrix lightProjectionRenderMatrix;
+	idRenderMatrix lightViewRenderMatrix;
+	SetupShadowMapMatrices( vLight, side, lightProjectionRenderMatrix, lightViewRenderMatrix );
+
+	int slice = Max( 0, side );
+
+	if( cacheOp != NULL )
+	{
+		if( cacheTarget == NULL )
+		{
+			renderLog.CloseBlock();
+			return;
+		}
+		cacheTarget->Bind();
+
+		if( cachePiece != NULL )
+		{
+			assert( cacheOp->x == 0 && cacheOp->y == 0 );
+			GL_Viewport( cachePiece->viewportX, cachePiece->viewportY, cacheOp->size, cacheOp->size );
+			GL_Scissor( cachePiece->physical.x0, cachePiece->physical.y0, cachePiece->physical.x1 - cachePiece->physical.x0, cachePiece->physical.y1 - cachePiece->physical.y0 );
+		}
+		else
+		{
+			GL_ViewportAndScissor( cacheOp->x, cacheOp->y, cacheOp->size, cacheOp->size );
+		}
+	}
+	else if( atlas )
+	{
+		assert( !vLight->IsSideDirectCache( slice ) );
+		globalFramebuffers.shadowAtlasFBO->Bind();
+
+		GL_ViewportAndScissor( vLight->imageAtlasOffset[slice].x, vLight->imageAtlasOffset[slice].y, vLight->imageSize.x, vLight->imageSize.y );
+	}
+	else
+	{
+		globalFramebuffers.shadowFBO[vLight->shadowLOD][slice]->Bind();
+
+		GL_ViewportAndScissor( 0, 0, shadowMapResolutions[vLight->shadowLOD], shadowMapResolutions[vLight->shadowLOD] );
+
+		const nvrhi::FramebufferAttachment& att = currentFrameBuffer->GetApiObject()->getDesc().depthAttachment;
+		if( att.texture )
+		{
+			commandList->clearDepthStencilTexture( att.texture, nvrhi::TextureSubresourceSet().setArraySlices( slice, 1 ), true, 1.f, false, 0x80 );
+			ResetGraphicsStateCache();
+		}
+	}
+
+	pc.c_shadowViews++;
+
+	int numPerforatedSurfaces = 0;
+	depthInstCandidates.SetNum( 0 );
+
+	for( int si = 0; si < numDrawSurfs; si++ )
+	{
+		const drawSurf_t* drawSurf = drawSurfs[si];
+
+		if( drawSurf->numIndexes == 0 )
+		{
+			continue;
+		}
+
+		const idMaterial* shader = drawSurf->material;
+		if( shader == NULL || shader->Coverage() == MC_TRANSLUCENT )
+		{
+			continue;
+		}
+
+		if( shader->Coverage() == MC_PERFORATED || R_SurfaceIsWounded( drawSurf ) )
+		{
+			if( numPerforatedSurfaces >= perforatedScratch.Num() )
+			{
+				perforatedScratch.SetNum( Max( perforatedScratch.Num() * 2, 1024 ) );
+			}
+			perforatedScratch[ numPerforatedSurfaces++ ] = drawSurf;
+			continue;
+		}
+
+		depthInstCandidates.Append( drawSurf );
+	}
+
+	if( depthInstCandidates.Num() > 0 )
+	{
+		DrawShadowOpaqueArray( depthInstCandidates.Ptr(), depthInstCandidates.Num(), vLight, side, lightProjectionRenderMatrix, lightViewRenderMatrix );
+	}
+
 	if( numPerforatedSurfaces > 0 )
 	{
 		ShadowMapPassPerforated( perforatedScratch.Ptr(), numPerforatedSurfaces, vLight, side, lightProjectionRenderMatrix, lightViewRenderMatrix );
@@ -1085,95 +1460,6 @@ static ID_INLINE int R_CountActiveBits6( const byte mask )
 	return c;
 }
 
-// S2: returns bitmask of active cube faces whose conservative camera-space pyramid intersects the 5-plane
-// camera frustum (Left, Right, Bottom, Top, + camera eye plane with >= -pad tolerance).
-static byte R_ShadowComputeAllocatedSides( const viewLight_t* vLight, const idPlane planes[5],
-										  const float faceTan, const float pad, const byte activeMask )
-{
-	if( activeMask == 0 )
-	{
-		return 0;
-	}
-	idBounds lightRelBounds;
-	idRenderMatrix::ProjectedBounds( lightRelBounds, vLight->inverseBaseLightProject, bounds_zeroOneCube, false );
-	const idBounds expandedBounds = lightRelBounds.Expand( pad );
-	const idVec3& lightOrg = vLight->globalLightOrigin;
-
-	byte allocMask = 0;
-	for( int s = 0; s < 6; s++ )
-	{
-		const byte bit = ( byte )( 1u << s );
-		if( ( activeMask & bit ) == 0 )
-		{
-			continue;
-		}
-		const int axis = s >> 1;
-		const bool neg = ( s & 1 ) != 0;
-		const int u = ( axis + 1 ) % 3;
-		const int v = ( axis + 2 ) % 3;
-		const float r_s = neg ? ( lightOrg[axis] - lightRelBounds[0][axis] ) : ( lightRelBounds[1][axis] - lightOrg[axis] );
-		const float d = Max( r_s, 0.0f ) + pad;
-		const float spread = d * faceTan;
-
-		idVec3 verts[5];
-		verts[0] = lightOrg;
-		for( int k = 1; k <= 4; k++ )
-		{
-			verts[k] = lightOrg;
-			verts[k][axis] += neg ? -d : d;
-			verts[k][u] += ( ( k & 1 ) != 0 ) ? spread : -spread;
-			verts[k][v] += ( ( k & 2 ) != 0 ) ? spread : -spread;
-		}
-
-		bool culled = false;
-		for( int p = 0; p < 5; p++ )
-		{
-			if( planes[p].Distance( verts[0] ) < -pad
-				&& planes[p].Distance( verts[1] ) < -pad
-				&& planes[p].Distance( verts[2] ) < -pad
-				&& planes[p].Distance( verts[3] ) < -pad
-				&& planes[p].Distance( verts[4] ) < -pad )
-			{
-				culled = true;
-				break;
-			}
-		}
-		if( culled )
-		{
-			continue;
-		}
-
-		idBounds faceBox;
-		faceBox.Clear();
-		for( int k = 0; k < 5; k++ )
-		{
-			faceBox.AddPoint( verts[k] );
-		}
-		faceBox.IntersectSelf( expandedBounds );
-		if( faceBox[0].x > faceBox[1].x || faceBox[0].y > faceBox[1].y || faceBox[0].z > faceBox[1].z )
-		{
-			continue;
-		}
-		for( int p = 0; p < 5; p++ )
-		{
-			const idVec3 pMax(
-				( planes[p][0] >= 0.0f ) ? faceBox[1][0] : faceBox[0][0],
-				( planes[p][1] >= 0.0f ) ? faceBox[1][1] : faceBox[0][1],
-				( planes[p][2] >= 0.0f ) ? faceBox[1][2] : faceBox[0][2] );
-			if( planes[p].Distance( pMax ) < -pad )
-			{
-				culled = true;
-				break;
-			}
-		}
-		if( !culled )
-		{
-			allocMask |= bit;
-		}
-	}
-	return allocMask;
-}
-
 void idRenderBackend::TransitionShadowCacheAtlasForSampling()
 {
 	if( shadowCacheDirectSampleView && shadowCacheAtlasViewTex != nullptr )
@@ -1200,7 +1486,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 	const int singleSide = snapshot ? skipSet.shadowMapSingleSide : r_shadowMapSingleSide.GetInteger();
 	// ---- END TRACK S ----
 
-	if( r_skipShadows.GetBool() || !r_useShadowAtlas.GetBool() || viewDef->viewLights == NULL )
+	if( ( viewDef->renderView.rdflags & RDF_NOSHADOWS ) != 0 || r_skipShadows.GetBool() || !r_useShadowAtlas.GetBool() || viewDef->viewLights == NULL )
 	{
 		TransitionShadowCacheAtlasForSampling();
 		return;
@@ -1241,84 +1527,28 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 	const float s2Pad = 4.0f;
 	if( s2CullEnabled )
 	{
-		idPlane relFrustum[6];
-		idRenderMatrix::GetFrustumPlanes( relFrustum, viewDef->worldSpace.unjitteredMVP, false, true );
-		for( int p = 0; p < 4; p++ )
-		{
-			s2Planes[p] = relFrustum[p];
-		}
-		const idVec3 relViewOrg(
-			( float )( ( double )viewDef->renderView.vieworg.x - viewDef->renderOrigin.x ),
-			( float )( ( double )viewDef->renderView.vieworg.y - viewDef->renderOrigin.y ),
-			( float )( ( double )viewDef->renderView.vieworg.z - viewDef->renderOrigin.z ) );
-		idVec3 viewFwd = viewDef->renderView.viewaxis[0];
-		viewFwd.Normalize();
-		s2Planes[4].SetNormal( viewFwd );
-		s2Planes[4].FitThroughPoint( relViewOrg );
 		const float fov = snapshot ? skipSet.shadowMapFrustumFOV : r_shadowMapFrustumFOV.GetFloat();
-		s2FaceTan = Max( 1.0f, idMath::Tan( DEG2RAD( Min( fov, 170.0f ) * 0.5f ) ) ) * 1.05f;
+		R_ShadowSetupS2Frustum( viewDef, fov, s2Planes, s2FaceTan );
 	}
 
 	//
 	// sort lights into atlas
 	//
 
-	int				shadowIndex = 0;
-	idList<idVec2i>	inputSizes;
-	//idStrList		inputNames;
+	int						shadowIndex = 0;
+	idList<idVec2i>			inputSizes;
+	idList<viewLight_t*>	tileOwner;
 
+	// Compute S2 face allocation masks once (independent of shadowLOD)
 	for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 	{
-		if( vLight->lightShader->IsFogLight() )
+		if( vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() )
 		{
 			continue;
 		}
-
-		if( vLight->lightShader->IsBlendLight() )
+		if( !R_ViewLightIsLit( vLight ) || !R_ViewLightHasShadowMap( vLight ) )
 		{
 			continue;
-		}
-
-		if( !R_ViewLightIsLit( vLight ) )
-		{
-			continue;
-		}
-
-		if( !R_ViewLightHasShadowMap( vLight ) )
-		{
-			// light doesn't cast shadows
-			continue;
-		}
-
-		for( int s = 0; s < 6; s++ )
-		{
-			vLight->imageAtlasOffset[ s ].Set( -1, -1 );
-		}
-
-		int	side, sideStop;
-
-		if( vLight->parallel )
-		{
-			side = 0;
-			sideStop = numCascades;
-		}
-		else if( vLight->pointLight )
-		{
-			if( singleSide != -1 )
-			{
-				side = singleSide;
-				sideStop = side + 1;
-			}
-			else
-			{
-				side = 0;
-				sideStop = 6;
-			}
-		}
-		else
-		{
-			side = -1;
-			sideStop = 0;
 		}
 
 		vLight->shadowAllocatedSides = 0x3F;
@@ -1338,44 +1568,88 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			// Cached omni faces hold static casters even when shadowActiveSides == 0: frustum-cull only.
 			vLight->shadowAllocatedSides = R_ShadowComputeAllocatedSides( vLight, s2Planes, s2FaceTan, s2Pad, 0x3F );
 		}
+	}
 
-		const int lodSize = shadowMapResolutions[ vLight->shadowLOD ];
-		const idMaterial* lightShader = vLight->lightShader;
-
-		for( ; side < sideStop ; side++ )
+	auto collectTiles = [&]()
+	{
+		inputSizes.SetNum( 0 );
+		tileOwner.SetNum( 0 );
+		for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 		{
-			const int slice = Max( 0, side );
-			if( ( s2UncachedEligible || s2CachedEligible ) && ( vLight->shadowAllocatedSides & ( 1u << slice ) ) == 0 )
+			if( vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() )
+			{
+				continue;
+			}
+			if( !R_ViewLightIsLit( vLight ) || !R_ViewLightHasShadowMap( vLight ) )
 			{
 				continue;
 			}
 
-			if( directSampleEnabled && snapshot && vLight->shadowOp != 0 && !vLight->parallel )
+			for( int s = 0; s < 6; s++ )
 			{
-				const int bit = 1 << slice;
-				if( ( vLight->shadowActiveSides & bit ) == 0 )
-				{
-					const shadowCacheOp_t& cacheOp = viewDef->shadowOps[ vLight->shadowOp - 1 + slice ];
-					if( cacheOp.target < 0 && cacheOp.size == lodSize && cacheOp.serial != 0
-							&& shadowCacheBuilt[ R_ShadowCacheSlot( cacheOp ) ] == cacheOp.serial )
-					{
-						vLight->SetSideDirectCache( slice, cacheOp.x, cacheOp.y );
-						continue;
-					}
-				}
+				vLight->imageAtlasOffset[ s ].Set( -1, -1 );
 			}
 
-			idVec2i size( lodSize, lodSize );
-			inputSizes.Append( size );
+			int side, sideStop;
+			if( vLight->parallel )
+			{
+				side = 0;
+				sideStop = numCascades;
+			}
+			else if( vLight->pointLight )
+			{
+				if( singleSide != -1 )
+				{
+					side = singleSide;
+					sideStop = side + 1;
+				}
+				else
+				{
+					side = 0;
+					sideStop = 6;
+				}
+			}
+			else
+			{
+				side = -1;
+				sideStop = 0;
+			}
 
-			//if( size.x >= 1024 )
-			//{
-			//	inputNames.Append( lightShader->GetName() );
-			//}
+			const bool s2Active = !vLight->parallel && vLight->pointLight && singleSide == -1;
+			const int lodSize = shadowMapResolutions[ vLight->shadowLOD ];
 
-			shadowIndex++;
+			for( ; side < sideStop; side++ )
+			{
+				const int slice = Max( 0, side );
+				if( s2Active && ( vLight->shadowAllocatedSides & ( 1u << slice ) ) == 0 )
+				{
+					continue;
+				}
+
+				if( directSampleEnabled && snapshot && vLight->shadowOp != 0 && !vLight->parallel )
+				{
+					const int bit = 1 << slice;
+					if( ( vLight->shadowActiveSides & bit ) == 0 )
+					{
+						const shadowCacheOp_t& cacheOp = viewDef->shadowOps[ vLight->shadowOp - 1 + slice ];
+						if( cacheOp.target < 0 && cacheOp.size == lodSize && cacheOp.serial != 0
+								&& shadowCacheBuilt[ R_ShadowCacheSlot( cacheOp ) ] == cacheOp.serial )
+						{
+							vLight->SetSideDirectCache( slice, cacheOp.x, cacheOp.y );
+							continue;
+						}
+					}
+				}
+
+				idVec2i size( lodSize, lodSize );
+				inputSizes.Append( size );
+				tileOwner.Append( vLight );
+			}
 		}
-	}
+	};
+
+	collectTiles();
+	shadowIndex = inputSizes.Num();
 
 	if( inputSizes.Num() == 0 && ( r_shadowCacheInstancedCopy.GetBool() || directSampleEnabled ) )
 	{
@@ -1479,101 +1753,244 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 
 	idList<idVec2i>	outputPositions;
 	idList<int>		outputSizes;
-	//idVec2i	totalSize;
-
-
-	// RB: we don't use RectAllocatorQuadTree here because we don't want to rebuild the quad tree every frame
-
-	outputPositions.SetNum( inputSizes.Num() );
-	outputSizes.SetNum( inputSizes.Num() );
-
-	idList<int> sizeRemap;
-	sizeRemap.SetNum( inputSizes.Num() );
-	for( int i = 0; i < inputSizes.Num(); i++ )
-	{
-		sizeRemap[i] = i;
-	}
-
-	// Sort the rects from largest to smallest (it makes allocating them in the image better)
-	idSortrects sortrectsBySize;
-	sortrectsBySize.inputSizes = &inputSizes;
-	if( snapshot )
-	{
-		// TRACK S ( S2a ): a stable order, size class first and then the order of the view's lights. Largest
-		// first is what the quad tree needs; a stable order gives a light the same tile from frame to frame
-		// while the view's lights and their order hold ( these tiles are handed out anew every frame; only
-		// the cache atlas keeps places from frame to frame )
-		int numSorted = 0;
-		for( int size = shadowMapResolutions[0]; size >= shadowMapResolutions[MAX_SHADOWMAP_RESOLUTIONS - 1]; size >>= 1 )
-		{
-			for( int i = 0; i < inputSizes.Num(); i++ )
-			{
-				if( inputSizes[i].x == size )
-				{
-					sizeRemap[numSorted++] = i;
-				}
-			}
-		}
-		if( numSorted != inputSizes.Num() )
-		{
-			// a size outside the table's powers of two: cannot happen with shadowMapResolutions as it is
-			assert( false );
-			for( int i = 0; i < inputSizes.Num(); i++ )
-			{
-				sizeRemap[i] = i;
-			}
-			sizeRemap.SortWithTemplate( sortrectsBySize );
-		}
-	}
-	else
-	{
-		sizeRemap.SortWithTemplate( sortrectsBySize );
-	}
-
-	tileMap.Clear();
+	idList<int>		sizeRemap;
 
 	const int atlasSize = r_shadowMapAtlasSize.GetInteger();
-	for( int i = 0; i < inputSizes.Num(); i++ )
+	const int smallestRes = shadowMapResolutions[ MAX_SHADOWMAP_RESOLUTIONS - 1 ];
+	const int atlasUsageBefore = pc.c_shadowAtlasUsage;
+	const int64 atlasArea = ( int64 )atlasSize * ( int64 )atlasSize;
+
+	// RB: we don't use RectAllocatorQuadTree here because we don't want to rebuild the quad tree every frame
+	// WP-RR6 (R-15a): retry packing up to MAX_SHADOWMAP_RESOLUTIONS times if tileMap overflows by stepping down
+	// entire shrinkable victim light(s)' shadowLOD (never a single face), clearing direct-cache flags & rebuilding inputSizes.
+	for( int retryAttempt = 0; ; retryAttempt++ )
 	{
-		shadowIndex = sizeRemap[i];
-		//shadowIndex = i;
-
-		idVec2i	size = inputSizes[ shadowIndex ];
-
-		int area = Max( size.x, size.y );
-		//int area = 1024;
-
-		Tile tile;
-		bool result = tileMap.GetTile( area, tile );
-
-		if( !result )
+		const int numTiles = inputSizes.Num();
+		outputPositions.SetNum( numTiles );
+		outputSizes.SetNum( numTiles );
+		sizeRemap.SetNum( numTiles );
+		for( int i = 0; i < numTiles; i++ )
 		{
-			outputPositions[ shadowIndex ].Set( -1, -1 );
-			outputSizes[ shadowIndex ] = area;
+			sizeRemap[i] = i;
+		}
+
+		// Sort the rects from largest to smallest (it makes allocating them in the image better)
+		idSortrects sortrectsBySize;
+		sortrectsBySize.inputSizes = &inputSizes;
+		if( snapshot )
+		{
+			// TRACK S ( S2a ): a stable order, size class first and then the order of the view's lights. Largest
+			// first is what the quad tree needs; a stable order gives a light the same tile from frame to frame
+			// while the view's lights and their order hold ( these tiles are handed out anew every frame; only
+			// the cache atlas keeps places from frame to frame )
+			int numSorted = 0;
+			for( int size = shadowMapResolutions[0]; size >= smallestRes; size >>= 1 )
+			{
+				for( int i = 0; i < numTiles; i++ )
+				{
+					if( inputSizes[i].x == size )
+					{
+						sizeRemap[numSorted++] = i;
+					}
+				}
+			}
+			if( numSorted != numTiles )
+			{
+				// a size outside the table's powers of two: cannot happen with shadowMapResolutions as it is
+				assert( false );
+				for( int i = 0; i < numTiles; i++ )
+				{
+					sizeRemap[i] = i;
+				}
+				sizeRemap.SortWithTemplate( sortrectsBySize );
+			}
 		}
 		else
 		{
-			int imageSize = tile.size * atlasSize;
-			outputSizes[ shadowIndex ] = imageSize;
-
-			// convert from [-1..-1] -> [0..1] and flip y
-			idVec2 uvPos;
-			uvPos.x = tile.position.x * 0.5f + 0.5f;
-			uvPos.y = tile.position.y * 0.5f + 0.5f;
-
-			idVec2i iPos;
-			iPos.x = uvPos.x * atlasSize;
-			iPos.y = uvPos.y * atlasSize;
-
-			// RB: this is really odd but necessary
-			iPos.x -= imageSize * 0.5f;
-			iPos.y -= imageSize * 0.5f;
-
-			outputPositions[ shadowIndex ].x = iPos.x;
-			outputPositions[ shadowIndex ].y = iPos.y;
-
-			pc.c_shadowAtlasUsage += ( imageSize * imageSize );
+			sizeRemap.SortWithTemplate( sortrectsBySize );
 		}
+
+		pc.c_shadowAtlasUsage = atlasUsageBefore;
+		tileMap.Clear();
+
+		bool overflowed = false;
+		for( int i = 0; i < numTiles; i++ )
+		{
+			shadowIndex = sizeRemap[i];
+
+			idVec2i size = inputSizes[ shadowIndex ];
+			int area = Max( size.x, size.y );
+
+			Tile tile;
+			bool result = tileMap.GetTile( area, tile );
+
+			if( !result )
+			{
+				outputPositions[ shadowIndex ].Set( -1, -1 );
+				outputSizes[ shadowIndex ] = area;
+				overflowed = true;
+			}
+			else
+			{
+				int imageSize = tile.size * atlasSize;
+				outputSizes[ shadowIndex ] = imageSize;
+
+				// convert from [-1..-1] -> [0..1] and flip y
+				idVec2 uvPos;
+				uvPos.x = tile.position.x * 0.5f + 0.5f;
+				uvPos.y = tile.position.y * 0.5f + 0.5f;
+
+				idVec2i iPos;
+				iPos.x = uvPos.x * atlasSize;
+				iPos.y = uvPos.y * atlasSize;
+
+				// RB: this is really odd but necessary
+				iPos.x -= imageSize * 0.5f;
+				iPos.y -= imageSize * 0.5f;
+
+				outputPositions[ shadowIndex ].x = iPos.x;
+				outputPositions[ shadowIndex ].y = iPos.y;
+
+				pc.c_shadowAtlasUsage += ( imageSize * imageSize );
+			}
+		}
+
+		if( !overflowed || retryAttempt >= MAX_SHADOWMAP_RESOLUTIONS )
+		{
+			break;
+		}
+
+		struct retryLightEntry_t
+		{
+			viewLight_t*	vLight;
+			int				tileCount;
+			int				allSides;
+		};
+		idList<retryLightEntry_t> retryLights;
+		int64 estDemand = 0;
+		for( int i = 0; i < numTiles; )
+		{
+			viewLight_t* owner = tileOwner[i];
+			int count = 0;
+			while( i < numTiles && tileOwner[i] == owner )
+			{
+				estDemand += ( int64 )inputSizes[i].x * ( int64 )inputSizes[i].y;
+				count++;
+				i++;
+			}
+			retryLightEntry_t entry;
+			entry.vLight = owner;
+			entry.tileCount = count;
+			if( owner->parallel )
+			{
+				entry.allSides = numCascades;
+			}
+			else if( owner->pointLight )
+			{
+				entry.allSides = ( singleSide != -1 ) ? 1 : R_CountActiveBits6( owner->shadowAllocatedSides );
+			}
+			else
+			{
+				entry.allSides = 1;
+			}
+			retryLights.Append( entry );
+		}
+
+		bool anyShrunk = false;
+		while( !anyShrunk || estDemand > atlasArea )
+		{
+			int victimIdx = -1;
+			bool victimOversized = false;
+			bool victimIsSun = false;
+			int victimArea = 0;
+			int victimRes = 0;
+
+			for( int li = 0; li < retryLights.Num(); li++ )
+			{
+				viewLight_t* cand = retryLights[li].vLight;
+				if( cand->shadowLOD < 0 )
+				{
+					continue;
+				}
+				const int res = shadowMapResolutions[ cand->shadowLOD ];
+				if( res <= smallestRes )
+				{
+					continue;
+				}
+				const bool oversized = ( res > atlasSize );
+				const bool isSun = ( cand->isPrimarySun && cand->parallel );
+				const int scissorArea = Max( 0, cand->scissorRect.x2 - cand->scissorRect.x1 + 1 ) * Max( 0, cand->scissorRect.y2 - cand->scissorRect.y1 + 1 );
+				bool better = false;
+				if( victimIdx < 0 )
+				{
+					better = true;
+				}
+				else if( oversized != victimOversized )
+				{
+					better = oversized;
+				}
+				else if( isSun != victimIsSun )
+				{
+					better = !isSun;
+				}
+				else if( scissorArea != victimArea )
+				{
+					better = scissorArea < victimArea;
+				}
+				else
+				{
+					better = res >= victimRes;
+				}
+				if( better )
+				{
+					victimIdx = li;
+					victimOversized = oversized;
+					victimIsSun = isSun;
+					victimArea = scissorArea;
+					victimRes = res;
+				}
+			}
+
+			if( victimIdx < 0 )
+			{
+				break;
+			}
+
+			retryLightEntry_t& entry = retryLights[victimIdx];
+			viewLight_t* victim = entry.vLight;
+			int level = victim->shadowLOD;
+			while( level + 1 < MAX_SHADOWMAP_RESOLUTIONS && shadowMapResolutions[level] == victimRes )
+			{
+				level++;
+			}
+			const int newRes = shadowMapResolutions[level];
+			if( newRes >= victimRes )
+			{
+				break;
+			}
+
+			const int64 oldCharge = ( int64 )entry.tileCount * ( int64 )victimRes * ( int64 )victimRes;
+			victim->shadowLOD = level;
+			if( victim->shadowSoftHalvings < MAX_SHADOWMAP_RESOLUTIONS - 1 )
+			{
+				victim->shadowSoftHalvings++;
+			}
+			for( int s = 0; s < 6; s++ )
+			{
+				victim->imageAtlasOffset[s].Set( -1, -1 );
+			}
+			entry.tileCount = entry.allSides;
+			const int64 newCharge = ( int64 )entry.tileCount * ( int64 )newRes * ( int64 )newRes;
+			estDemand += ( newCharge - oldCharge );
+			anyShrunk = true;
+		}
+
+		if( !anyShrunk )
+		{
+			break;
+		}
+
+		collectTiles();
 	}
 
 	// ---- TRACK S / Wave 4e: Collect and group static-cache copies by source texture on CPU before opening the atlas render pass ----
@@ -1778,9 +2195,74 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 	const nvrhi::FramebufferAttachment& attDepth = currentFrameBuffer->GetApiObject()->getDesc().depthAttachment;
 	if( attDepth.texture )
 	{
-		commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
-		ResetGraphicsStateCache();
-		shadowAtlasClearedTex = attDepth.texture;
+		// WP-RR3 (F-18) + 1A-P2-4: avoid clearing the entire 8192^2 atlas unconditionally once initialized,
+		// EXCEPT when r_shadowTileClamp == 0 (unclamped PCF filter taps can bleed across tile borders into
+		// stale previous-frame depth unless the full atlas is cleared).
+		bool needFullClear = ( attDepth.texture != shadowAtlasClearedTex ) || !r_shadowTileClamp.GetBool();
+		if( !needFullClear )
+		{
+			int nonCopiedCount = 0;
+			int64 nonCopiedArea = 0;
+			const int numTiles = inputSizes.Num();
+			for( int ti = 0; ti < numTiles; ti++ )
+			{
+				if( outputPositions[ti].x < 0 || outputPositions[ti].y < 0 )
+				{
+					continue;
+				}
+				if( tileCopied != NULL && tileCopied[ti] != 0 )
+				{
+					continue;
+				}
+				const int sz = outputSizes[ti];
+				nonCopiedArea += ( int64 )sz * ( int64 )sz;
+				nonCopiedCount++;
+			}
+			const int64 atlasArea = ( int64 )atlasSize * ( int64 )atlasSize;
+			if( nonCopiedCount == 0 )
+			{
+				// Every placed tile will be overwritten with ComparisonFunc::Always by ShadowCacheCopy*
+			}
+			else if( nonCopiedArea * 2 < atlasArea )
+			{
+				bool allCleared = true;
+				nvrhi::IFramebuffer* atlasFb = currentFrameBuffer->GetApiObject();
+				for( int ti = 0; ti < numTiles; ti++ )
+				{
+					if( outputPositions[ti].x < 0 || outputPositions[ti].y < 0 )
+					{
+						continue;
+					}
+					if( tileCopied != NULL && tileCopied[ti] != 0 )
+					{
+						continue;
+					}
+					const int x0 = outputPositions[ti].x;
+					const int y0 = outputPositions[ti].y;
+					const int sz = outputSizes[ti];
+					if( !ShadowCacheClearDraw( atlasFb, x0, x0 + sz, y0, y0 + sz ) )
+					{
+						allCleared = false;
+						break;
+					}
+				}
+				ResetGraphicsStateCache();
+				if( !allCleared )
+				{
+					needFullClear = true;
+				}
+			}
+			else
+			{
+				needFullClear = true;
+			}
+		}
+		if( needFullClear )
+		{
+			commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
+			ResetGraphicsStateCache();
+			shadowAtlasClearedTex = attDepth.texture;
+		}
 	}
 
 	// ---- TRACK S ( S3b ): every copy of this view before any light is drawn, so that the copies follow one
@@ -1798,13 +2280,41 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 
 		if( totalCopies > 0 )
 		{
+			nvrhi::IFramebuffer* atlasFb = globalFramebuffers.shadowAtlasFBO->GetApiObject();
+			bool anyCopyFailed = false;
+			auto copyOrClearSlotGroup = [&]( int slot )
+			{
+				for( int k = 0; k < groupCount[slot]; k++ )
+				{
+					const shadowCacheCopyConstants_t& c = sortedCopies[groupStart[slot] + k];
+					if( !ShadowCacheCopyDraw( atlasFb, 0, copySrcTex[slot], c ) )
+					{
+						// 1A-P2-4: never leave stale prior-frame shadow depth in a tile whose copy failed
+						if( !ShadowCacheClearDraw( atlasFb, ( int )c.tileOrigin[0], ( int )( c.tileOrigin[0] + c.tileRes ), ( int )c.tileOrigin[1], ( int )( c.tileOrigin[1] + c.tileRes ) ) )
+						{
+							anyCopyFailed = true;
+						}
+					}
+				}
+			};
 			if( r_shadowCacheInstancedCopy.GetBool() )
 			{
 				for( int slot = 0; slot < 6; slot++ )
 				{
 					if( groupCount[slot] > 0 )
 					{
-						ShadowCacheCopyInstancedDraw( globalFramebuffers.shadowAtlasFBO->GetApiObject(), atlasSize, copySrcTex[slot], ( uint32 )groupStart[slot], ( uint32 )groupCount[slot] );
+						if( shadowCacheCopyInstanceBuffer && copySrcTex[slot] != NULL )
+						{
+							ShadowCacheCopyInstancedDraw( atlasFb, atlasSize, copySrcTex[slot], ( uint32 )groupStart[slot], ( uint32 )groupCount[slot] );
+							if( !shadowCacheCopyInstPipeline )
+							{
+								copyOrClearSlotGroup( slot );
+							}
+						}
+						else
+						{
+							copyOrClearSlotGroup( slot );
+						}
 					}
 				}
 			}
@@ -1812,10 +2322,19 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			{
 				for( int slot = 0; slot < 6; slot++ )
 				{
-					for( int k = 0; k < groupCount[slot]; k++ )
+					if( groupCount[slot] > 0 )
 					{
-						ShadowCacheCopyDraw( globalFramebuffers.shadowAtlasFBO->GetApiObject(), 0, copySrcTex[slot], sortedCopies[groupStart[slot] + k] );
+						copyOrClearSlotGroup( slot );
 					}
+				}
+			}
+			if( anyCopyFailed )
+			{
+				// Fallback: invalidate cleared-atlas tracking and clear depth cleanly so no stale shadows persist
+				shadowAtlasClearedTex = NULL;
+				if( attDepth.texture )
+				{
+					commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
 				}
 			}
 
@@ -1929,6 +2448,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		vLight->imageSize.y = lodSize;
 
 		bool imageFitsIntoAtlas = true;
+		bool anySidePlaced = false;
 
 		for( ; side < sideStop ; side++ )
 		{
@@ -1940,6 +2460,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			}
 			if( vLight->IsSideDirectCache( slice ) )
 			{
+				anySidePlaced = true;
 				idRenderMatrix lightProjectionRenderMatrix;
 				idRenderMatrix lightViewRenderMatrix;
 				SetupShadowMapMatrices( vLight, side, lightProjectionRenderMatrix, lightViewRenderMatrix );
@@ -1960,6 +2481,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 				failedNum++;
 				continue;
 			}
+			anySidePlaced = true;
 			// ---- TRACK V ( V5, row 66 ): this side's texels, where the light lights only the fog ----
 			if( R_ViewLightLightsOnlyFog( vLight ) )
 			{
@@ -1996,7 +2518,8 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			}
 		}
 
-		if( !imageFitsIntoAtlas )
+		// WP-RR3 (R-14): preserve placed sides under partial atlas pressure; only mark the whole light unplaced if no side fit.
+		if( !anySidePlaced )
 		{
 			vLight->imageSize.x = -1;
 		}

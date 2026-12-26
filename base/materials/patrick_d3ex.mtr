@@ -128,6 +128,7 @@ textures/rock/ice_003
 
 textures/rock/mountain
 {
+	emissive 1.5
  	qer_editorimage textures/rock/mountain_add.tga
 
  	noSelfShadow

@@ -154,6 +154,22 @@ public:
 	void					Primitive( streamPrimitive_t type, int size, unsigned int hash );	// after the bytes moved
 	void					Handle( const char* field );		// a render handle's int, after it moved; field is static storage
 	void					Opaque( int start );				// the bytes since Tell() returned start
+	// WP-RR11: record raw bytes peeked directly from rawFile after confirming an optional trailing chunk exists
+	void					NoteRawRead( const void* data, int len )
+	{
+		if( len <= 0 )
+		{
+			return;
+		}
+		if( counter.capture != NULL && data != NULL )
+		{
+			const int pos = counter.capture->Num();
+			counter.capture->SetNum( pos + len );
+			memcpy( counter.capture->Ptr() + pos, data, len );
+		}
+		counter.count += len;
+		Primitive( SP_RAW, len, 0 );
+	}
 	int						Tell() const
 	{
 		return counter.count;

@@ -105,6 +105,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	m_WakeDiscardBefore = 0;
 	m_Sleeping = false;
 	m_ResolvedZero = false;
+	m_ResolvedHasSsrPixels = false;
 	m_FreshDepth = false;
 	m_FreshTrace = false;
 
@@ -181,7 +182,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 		nvrhi::BindingLayoutHandle layout = ( pass < 4 ) ? m_ReduceLayout : m_ReduceMultiLayouts[multiPassUavCount[pass - 4] - 2];
 		pipelineDesc.bindingLayouts = { layout };
 		pipelineDesc.CS = m_ReduceShaders[pass];
-		m_ReducePipelines[pass] = m_Device->createComputePipeline( pipelineDesc );
+		m_ReducePipelines[pass] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 		if( !m_ReducePipelines[pass] )
 		{
 			return;
@@ -213,7 +214,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 			nvrhi::ComputePipelineDesc pso;
 			pso.bindingLayouts = { m_CaptureFusedLayout };
 			pso.CS = m_CaptureFusedShader;
-			m_CaptureFusedPipeline = m_Device->createComputePipeline( pso );
+			m_CaptureFusedPipeline = R_CreateComputePipelineTimed( m_Device, pso );
 			// the same pass reading a multisampled main view's colour: the mean of its samples, in place of the copy MsaaCopyColor
 			// would make for it alone
 			const char* sampleCounts[3] = { "2", "4", "8" };
@@ -224,7 +225,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 				if( msShader )
 				{
 					pso.CS = msShader;
-					m_CaptureFusedMsPipelines[i] = m_Device->createComputePipeline( pso );
+					m_CaptureFusedMsPipelines[i] = R_CreateComputePipelineTimed( m_Device, pso );
 				}
 			}
 		}
@@ -245,7 +246,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { m_DebugLayout };
 		pipelineDesc.CS = m_DebugShaders[mode];
-		m_DebugPipelines[mode] = m_Device->createComputePipeline( pipelineDesc );
+		m_DebugPipelines[mode] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 		if( !m_DebugPipelines[mode] )
 		{
 			return;
@@ -315,7 +316,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 			nvrhi::ComputePipelineDesc pipelineDesc;
 			pipelineDesc.bindingLayouts = { m_TraceLayouts[pass < 3 ? pass : 0] };		// PASS 3 is the trace's
 			pipelineDesc.CS = m_TraceShaders[pass];
-			m_TracePipelines[pass] = m_Device->createComputePipeline( pipelineDesc );
+			m_TracePipelines[pass] = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 			if( !m_TracePipelines[pass] )
 			{
 				return;
@@ -478,12 +479,9 @@ void SsrPass::ReleaseColorImages()
 		m_ColorIdleFrames = 0;
 		return;
 	}
+	nvrhi::ITexture* oldColor = m_Color.Get();
 	m_Color = nullptr;
-	backEnd.bindingCache.Clear();
-	for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
-	{
-		backEnd.currentBindingSets[i] = nullptr;
-	}
+	backEnd.bindingCache.EraseReferencing( oldColor );
 	backEnd.ssrBloodChainLast = NULL;
 	backEnd.ResetGraphicsStateCache();
 	if( backEnd.taaPass != NULL )
@@ -585,7 +583,10 @@ _ssrResolved dies ( its sets hold the image alive ). The programs, the constants
 */
 void SsrPass::ReleaseImages()
 {
-	const bool hadBoundImages = m_Resolved || m_Color || m_Debug;		// WP-K6 ( Neon's review, 2 ): asked before they are dropped
+	nvrhi::ITexture* oldColor = m_Color.Get();
+	nvrhi::ITexture* oldDebug = m_Debug.Get();
+	nvrhi::ITexture* oldResolved = m_Resolved.Get();
+	const bool hadBoundImages = ( oldResolved != nullptr || oldColor != nullptr || oldDebug != nullptr );		// WP-K6 ( Neon's review, 2 ): asked before they are dropped
 	m_Depth[0] = nullptr;
 	m_Depth[1] = nullptr;
 	m_DepthIdx = 0;
@@ -593,17 +594,22 @@ void SsrPass::ReleaseImages()
 	m_PrevDepthFrame = -1;
 	m_Color = nullptr;
 	m_Debug = nullptr;
-	// ---- TRACK K ( WP-K5 ) ----
-	// the engine's binding cache keeps the SSR twins' sets, which name _ssrResolved, for as long as it lives: it starts again
-	// when the image dies, as the fog pass's ReleaseVolume does ( Neon's review, 2 )
+	m_Trace = nullptr;
+	m_Resolved = nullptr;
+	// ---- TRACK K ( WP-K5 ) + WP-RR7 (R-12): targeted eviction of sets referencing released SSR images ----
 	if( hadBoundImages )		// WP-K6: the blood stage's sets name the chain too
 	{
-		backEnd.bindingCache.Clear();
-		// WP-K6 ( Neon's design read, E ): the sets in hand hold the images too, and a new image may take the old one's address:
-		// the next draw builds its sets again
-		for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
+		if( oldResolved != nullptr )
 		{
-			backEnd.currentBindingSets[i] = nullptr;
+			backEnd.bindingCache.EraseReferencing( oldResolved );
+		}
+		if( oldColor != nullptr )
+		{
+			backEnd.bindingCache.EraseReferencing( oldColor );
+		}
+		if( oldDebug != nullptr )
+		{
+			backEnd.bindingCache.EraseReferencing( oldDebug );
 		}
 		backEnd.ssrBloodChainLast = NULL;
 		backEnd.ResetGraphicsStateCache();
@@ -612,8 +618,6 @@ void SsrPass::ReleaseImages()
 			backEnd.taaPass->ClearSsrCache();
 		}
 	}
-	m_Trace = nullptr;
-	m_Resolved = nullptr;
 	if( backEnd.pprPass != NULL )
 	{
 		backEnd.pprPass->ClearSsrCache();
@@ -644,6 +648,7 @@ void SsrPass::ReleaseImages()
 	m_ColorIdleFrames = 0;
 	m_DepthIdleFrames = 0;
 	m_ResolvedZero = false;
+	m_ResolvedHasSsrPixels = false;
 	m_Sleeping = false;
 	m_WakeCountRead = -1;			// K5b form A: a new map or size counts again before it sleeps
 	m_WakeZeroReads = 0;
@@ -994,6 +999,7 @@ void SsrPass::ClearFreshImages( nvrhi::ICommandList* commandList )
 		}
 		m_FreshResolved = false;
 		m_ResolvedZero = true;
+		m_ResolvedHasSsrPixels = false;
 	}
 	if( m_FreshDepth )
 	{
@@ -1560,6 +1566,35 @@ bool SsrPass::BuildColorFused( nvrhi::ICommandList* commandList, nvrhi::ITexture
 	return true;
 }
 
+void SsrPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): clear external binding sets, raw input pointers, and temporal SSR history while keeping all compiled PSOs
+	InvalidateColor();
+	m_DepthFrame = -1;
+	m_PrevDepthFrame = -1;
+	ClearReduceSets();
+	ClearCaptureFusedCache();
+	ClearFogCache();
+	for( int i = 0; i < 3; i++ )
+	{
+		m_TraceSets[i] = nullptr;
+		m_TraceSetInputs[i][0] = NULL;
+		m_TraceSetInputs[i][1] = NULL;
+	}
+	m_WakeSet = nullptr;
+	m_WakeSetInputs[0] = NULL;
+	m_WakeSetInputs[1] = NULL;
+	for( int i = 0; i < 3; i++ )
+	{
+		m_WakeFrame[i] = -1;
+	}
+	m_WakeCountRead = -1;
+	m_WakeZeroReads = 0;
+	m_Sleeping = false;
+	m_ResolvedZero = false;
+	m_ResolvedHasSsrPixels = false;
+}
+
 void SsrPass::ClearFogCache()
 {
 	ClearCaptureFusedCache();
@@ -1769,6 +1804,7 @@ bool SsrPass::Resolve( nvrhi::ICommandList* commandList )
 	nvrhi::ComputeState state;
 	state.pipeline = m_TracePipelines[1];
 	m_ResolvedZero = false;
+	m_ResolvedHasSsrPixels = true;
 	state.bindings = { m_TraceSets[1] };
 	commandList->setComputeState( state );
 	commandList->dispatch( ( m_ViewSize[0] + 7 ) / 8, ( m_ViewSize[1] + 7 ) / 8, 1 );
@@ -1834,7 +1870,7 @@ bool SsrPass::WakeTest( nvrhi::ICommandList* commandList, ssrTraceConstants_t& c
 			nvrhi::ComputePipelineDesc pipelineDesc;
 			pipelineDesc.bindingLayouts = { m_WakeLayout };
 			pipelineDesc.CS = m_WakeShader;
-			m_WakePipeline = m_Device->createComputePipeline( pipelineDesc );
+			m_WakePipeline = R_CreateComputePipelineTimed( m_Device, pipelineDesc );
 		}
 		if( !m_WakePipeline )
 		{
@@ -1920,6 +1956,11 @@ bool SsrPass::ResolvedIsZero() const
 	return m_ResolvedZero;
 }
 
+bool SsrPass::ResolvedHasSsrPixels() const
+{
+	return m_ResolvedHasSsrPixels;
+}
+
 bool SsrPass::ClearResolved( nvrhi::ICommandList* commandList )
 {
 	if( !m_Resolved )
@@ -1929,6 +1970,7 @@ bool SsrPass::ClearResolved( nvrhi::ICommandList* commandList )
 	commandList->clearTextureFloat( m_Resolved, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 	memset( &m_LastConstants, 0, sizeof( m_LastConstants ) );
 	m_ResolvedZero = true;
+	m_ResolvedHasSsrPixels = false;
 	return true;
 }
 

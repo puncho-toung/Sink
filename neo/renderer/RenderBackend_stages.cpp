@@ -155,7 +155,7 @@ void idRenderBackend::BindVariableStageImage( const textureStage_t* texture, con
 idRenderBackend::PrepareStageTexturing
 ================
 */
-void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const drawSurf_t* surf, int fogKind )
+void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage, const drawSurf_t* surf, int fogKind, uint32 extraStageFlags, bool softActive, int softBlendRule, int softDebugMode )
 {
 	float useTexGenParm[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
@@ -511,10 +511,11 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 	}
 	else if( ( pStage->texture.texgen == TG_SCREEN ) || ( pStage->texture.texgen == TG_SCREEN2 ) )
 	{
+		// WP-EMISSIVE (SFX-D2 / F2 P1-2): set ONLY .x = 1.0f so TG_SCREEN never pollutes .y (fogKind), .z (glowSlot), or .w (stageFlags)
 		useTexGenParm[0] = 1.0f;
-		useTexGenParm[1] = 1.0f;
-		useTexGenParm[2] = 1.0f;
-		useTexGenParm[3] = 1.0f;
+		useTexGenParm[1] = 0.0f;
+		useTexGenParm[2] = 0.0f;
+		useTexGenParm[3] = 0.0f;
 
 		float mat[16];
 		R_MatrixMultiply( surf->space->modelViewMatrix, viewDef->projectionMatrix, mat );
@@ -557,6 +558,38 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 	{
 		// As far as I can tell, this is never used
 		idLib::Warning( "Using GlassWarp! Please contact Brian!" );
+	}
+	else if( pStage->texture.texgen == TG_EXPLICIT )
+	{
+		// ---- WP-SFX1 + WP-SFX2 + WP-EMISSIVE (F2 P1-2, F2 P1-4): centralized Set 4 upload ----
+		// Animates alpha-tested MC_PERFORATED sprite sheets in prepass/shadows/reflections too,
+		// and packs rpTexGen0S (grid/inset), rpTexGen0T (soft xyz + uniformFrame w), and rpTexGen0Enabled.w (flags 0..4) cleanly.
+		spriteSheetDrawParms_t ssParms;
+		const bool ssActive = R_ResolveSpriteSheetDraw( surf, surf->material, pStage, surf->shaderRegisters, viewDef, GetImageAt( 0 ), ssParms );
+		uint32 stageFlags = ( ssActive ? ssParms.stageFlags : 0u ) | extraStageFlags;
+		if( stageFlags != 0u && !ssActive )
+		{
+			const idImage* img0 = GetImageAt( 0 );
+			if( img0 != NULL && R_IsHardwareSrgbFormat( img0->GetOpts().format ) )
+			{
+				stageFlags |= STAGE_FLAG_TEX_LINEAR;
+			}
+		}
+		if( ssActive )
+		{
+			const idVec4 ssGridParms( ( float )ssParms.cols, ( float )ssParms.rows, ( float )ssParms.frameCount, ( ssParms.playMode == SPRITE_PLAY_LOOP ) ? 1.0f : 0.0f );
+			SetVertexParm( RENDERPARM_TEXGEN_0_S, ssGridParms.ToFloatPtr() );
+		}
+		if( softActive )
+		{
+			SetSoftParticleStageParms( surf->material, softBlendRule, softDebugMode, ssActive ? ssParms.uniformFrame : 0.0f );
+		}
+		else if( ssActive )
+		{
+			const idVec4 ssFrameParms( 0.0f, 0.0f, 0.0f, ssParms.uniformFrame );
+			SetVertexParm( RENDERPARM_TEXGEN_0_T, ssFrameParms.ToFloatPtr() );
+		}
+		useTexGenParm[3] = ( float )stageFlags;
 	}
 
 	// ---- TRACK V ( V5, V5e ): a fog twin reads the stage's blend kind from rpTexGen0Enabled.y, which no other program reads
@@ -616,6 +649,12 @@ void idRenderBackend::FinishStageTexturing( const shaderStage_t* pStage, const d
 		// ---- TRACK K end ----
 
 		renderProgManager.Unbind();
+	}
+
+	if( pStage->texture.texgen == TG_EXPLICIT && surf != NULL
+			&& ( surf->particleStripFrames > 1 || ( surf->material != NULL && surf->material->GetSpriteSheetSpec() != NULL ) ) )
+	{
+		SetVertexParm( RENDERPARM_TEXGEN_0_ENABLED, vec4_zero.ToFloatPtr() );
 	}
 }
 
@@ -697,39 +736,263 @@ void idRenderBackend::WriteSoftParticleViewParms()
 	commandList->writeBuffer( softParticleParms, &parms, sizeof( parms ) );
 }
 
-// The per-stage values ride the spare lanes of rpAlphaTest ( y invDistance, z blendRule, w debug; .x stays the alpha
-// test value, 0 for these stages ), so the volatile buffer is not touched per draw ( the second review wave: a write
-// per soft draw whose blend rule or distance differed from the last could exhaust the ring on Vulkan ).
-void idRenderBackend::SetSoftParticleStageParms( const idMaterial* shader, int blendRule, int debugMode )
+// WP-SFX2 (SFX-D6/D8): per-stage soft-particle parms live in rpTexGen0T.xyz (invDistance, blendRule, debugMode)
+// with WP-SFX1's static uniformSpriteFrame preserved in rpTexGen0T.w, leaving rpAlphaTest free for USE_EMISSIVE.
+void idRenderBackend::SetSoftParticleStageParms( const idMaterial* shader, int blendRule, int debugMode, float uniformSpriteFrame )
 {
 	const float matDist = shader->GetSoftParticleDistance();
 	const float dist = ( matDist > 0.0f ) ? Max( matDist, 1.0f ) : viewDef->softParticlesDistance;
-	const idVec4 stageParms( 0.0f, 1.0f / dist, ( float )blendRule, ( float )debugMode );
-	renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, stageParms.ToFloatPtr() );
-	alphaTestExtParmsDirty = true;
+	const idVec4 stageParms( 1.0f / dist, ( float )blendRule, ( float )debugMode, uniformSpriteFrame );
+	renderProgManager.SetRenderParm( RENDERPARM_TEXGEN_0_T, stageParms.ToFloatPtr() );
 }
 
-// ---- WP-E1 ( Wave 2C ): final linear scale multiplier for an additive emissive stage ( shared by DrawShaderPasses and ViewHasActiveGlowStage ) ----
-static float R_ComputeEmissiveStageScale( const idMaterial* shader, const float* regs, const viewEntity_t* space, const viewDef_t* viewDef )
+// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE ( SFX-D2 ) + WP-SFX1 / WP-SFX3: shared emissive scale, sprite-sheet resolver & linear stage color ----
+bool R_ViewIsIrradianceBake( const viewDef_t* viewDef )
 {
-	const float baseScale = space->isBeamOrMd3
-		? regs[ shader->GetEmissiveBaseReg() ]
-		: regs[ shader->GetEmissiveScaleReg() ];
-	bool isBake = false;
 	for( const viewDef_t* v = viewDef; v != NULL; v = v->superView )
 	{
 		if( ( v->renderView.rdflags & RDF_IRRADIANCE ) != 0 )
 		{
-			isBake = true;
-			break;
+			return true;
 		}
 	}
+	return false;
+}
+
+float R_SurfaceEmissiveBoost( const drawSurf_t* surf, const idMaterial* shader, bool isBake )
+{
+	if( isBake || surf == NULL || shader == NULL )
+	{
+		return 1.0f;
+	}
+	if( ( surf->surfFlags & SURF_FLAG_PROJECTILE ) != 0 )
+	{
+		return Max( 0.0f, r_projectileEmissiveScale.GetFloat() );
+	}
+	if( ( surf->surfFlags & SURF_FLAG_PARTICLE_QUAD ) != 0 && !shader->IsFxSpriteLaneA() )
+	{
+		return Max( 0.0f, r_particleEmissiveScale.GetFloat() );
+	}
+	return 1.0f;
+}
+
+float R_ComputeEmissiveStageScale( const idMaterial* shader, const float* regs, const viewEntity_t* space, const viewDef_t* viewDef, const drawSurf_t* surf )
+{
+	const float baseScale = space->isBeamOrMd3
+		? regs[ shader->GetEmissiveBaseReg() ]
+		: regs[ shader->GetEmissiveScaleReg() ];
+	const bool isBake = R_ViewIsIrradianceBake( viewDef );
 	const float bakeFactor = isBake
 		? ( ( space->isBeamOrMd3 ? 1.0f : regs[ shader->GetEmissiveBakeReg() ] ) * r_bakeEmissiveScale.GetFloat() )
 		: 1.0f;
-	return Max( 0.0f, baseScale * r_emissiveScale.GetFloat() * bakeFactor );
+	const float surfBoost = R_SurfaceEmissiveBoost( surf, shader, isBake );
+	return Max( 0.0f, baseScale * r_emissiveScale.GetFloat() * bakeFactor * surfBoost );
 }
-// ---- END WP-E1 ----
+
+bool R_ResolveSpriteSheetDraw( const drawSurf_t* surf, const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, const idImage* boundImage, spriteSheetDrawParms_t& out )
+{
+	if( surf == NULL || shader == NULL || pStage == NULL || surf->jointCache != 0
+			|| pStage->texture.texgen != TG_EXPLICIT || pStage->texture.cinematic != NULL )
+	{
+		return false;
+	}
+
+	const spriteSheetSpec_t* spec = shader->GetSpriteSheetSpec();
+	const bool hasStrip = ( surf->particleStripFrames > 1 );
+	if( spec == NULL && !hasStrip )
+	{
+		return false;
+	}
+
+	memset( &out, 0, sizeof( out ) );
+
+	if( spec != NULL )
+	{
+		out.cols = Max<uint16>( 1, spec->cols );
+		out.rows = Max<uint16>( 1, spec->rows );
+		out.frameCount = ( uint16 )idMath::ClampInt( 1, ( int )out.cols * ( int )out.rows, ( int )spec->frameCount );
+		out.crossFade = ( spec->crossFade != 0 );
+		out.playMode = spec->playMode;
+	}
+	else
+	{
+		out.cols = surf->particleStripFrames;
+		out.rows = 1;
+		out.frameCount = surf->particleStripFrames;
+		out.crossFade = true;
+		out.playMode = SPRITE_PLAY_ONCE;
+	}
+
+	out.active = true;
+	out.perVertexColor2 = ( ( surf->surfFlags & SURF_FLAG_PARTICLE_QUAD ) != 0 );
+
+	if( !out.perVertexColor2 && spec != NULL )
+	{
+		const int N = Max( 1, ( int )out.frameCount );
+		const float timeSec = ( regs != NULL ) ? regs[EXP_REG_TIME] : ( ( viewDef != NULL ) ? ( ( float )viewDef->renderView.time[0] * 0.001f ) : 0.0f );
+		float cf = 0.0f;
+		if( spec->playMode == SPRITE_PLAY_SCRUB )
+		{
+			const int parmIdx = idMath::ClampInt( 0, MAX_ENTITY_SHADER_PARMS - 1, ( int )spec->scrubParm );
+			const float scrub = ( regs != NULL ) ? regs[EXP_REG_PARM0 + parmIdx] : 0.0f;
+			cf = idMath::ClampFloat( 0.0f, ( float )( N - 1 ), idMath::ClampFloat( 0.0f, 0.99999f, scrub + spec->phase ) * ( float )N );
+		}
+		else if( spec->playMode == SPRITE_PLAY_PINGPONG )
+		{
+			const float period = ( float )Max( N - 1, 1 );
+			const float rawF = Max( timeSec * idMath::Fabs( spec->fps ) + spec->phase, 0.0f );
+			const float cycle = fmodf( rawF, 2.0f * period );
+			cf = ( cycle <= period ) ? cycle : ( 2.0f * period - cycle );
+		}
+		else if( spec->playMode == SPRITE_PLAY_ONCE )
+		{
+			cf = idMath::ClampFloat( 0.0f, ( float )( N - 1 ), timeSec * Max( spec->fps, 0.0f ) + spec->phase );
+		}
+		else // SPRITE_PLAY_LOOP
+		{
+			const float rawF = timeSec * spec->fps + spec->phase;
+			const float modF = fmodf( rawF, ( float )N );
+			cf = ( modF < 0.0f ) ? ( modF + ( float )N ) : modF;
+		}
+		out.uniformFrame = cf;
+	}
+
+	const idImage* img = ( boundImage != NULL ) ? boundImage : pStage->texture.image;
+	int texW = 1;
+	int texH = 1;
+	bool isLinearTex = false;
+	if( img != NULL )
+	{
+		texW = Max( 1, img->GetUploadWidth() );
+		texH = Max( 1, img->GetUploadHeight() );
+		isLinearTex = R_IsHardwareSrgbFormat( img->GetOpts().format );
+	}
+	out.insetBaseU = 0.5f / ( float )texW;
+	out.insetBaseV = 0.5f / ( float )texH;
+	out.isLinearTexture = isLinearTex;
+
+	out.stageFlags = STAGE_FLAG_SPRITESHEET
+					 | ( out.perVertexColor2 ? STAGE_FLAG_SPRITE_PER_VERT : 0u )
+					 | ( out.crossFade ? STAGE_FLAG_SPRITE_CROSSFADE : 0u )
+					 | ( isLinearTex ? STAGE_FLAG_TEX_LINEAR : 0u );
+	return true;
+}
+
+float R_SrgbToLinearFloat( float c )
+{
+	c = idMath::ClampFloat( 0.0f, 1.0f, c );
+	return ( c <= 0.04045f ) ? ( c / 12.92f ) : idMath::Pow( ( c + 0.055f ) / 1.055f, 2.4f );
+}
+
+bool R_StageEligibleForLinearColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, uint64 stageGLState, const drawSurf_t* surf )
+{
+	if( shader == NULL || pStage == NULL || regs == NULL )
+	{
+		return false;
+	}
+	if( pStage->texture.texgen != TG_EXPLICIT || pStage->texture.cinematic != NULL )
+	{
+		return false;
+	}
+	if( shader->IsFxSpriteLaneA() )
+	{
+		return true;
+	}
+	// Explicit emissive stages (including unlit blend blend sprites) always evaluate in linear HDR color
+	if( pStage->isEmissive != 0 && shader->IsEmissive() )
+	{
+		return true;
+	}
+	const bool hdrAdditive =
+		( ( stageGLState & GLS_DSTBLEND_BITS ) == GLS_DSTBLEND_ONE ) &&
+		( ( stageGLState & GLS_BLENDOP_BITS ) == GLS_BLENDOP_ADD );
+	if( !hdrAdditive )
+	{
+		return false;
+	}
+	const float rawMaxRgb = Max( regs[pStage->color.registers[0]],
+								 Max( regs[pStage->color.registers[1]], regs[pStage->color.registers[2]] ) );
+	return pStage->glowMark == GLOW_MARK_SELFLIT ||
+		   pStage->glowMark == GLOW_MARK_UNLIT_ADD ||
+		   pStage->glowMark == GLOW_MARK_KEY ||
+		   R_IsProjectileAdditiveEmittingStage( surf, shader, pStage, stageGLState ) ||
+		   rawMaxRgb > 1.0f;
+}
+
+bool R_EvalLinearStageColor( const idMaterial* shader, const shaderStage_t* pStage, const float* regs, const viewDef_t* viewDef, bool isBake, idVec4& outLinearColor, const drawSurf_t* surf )
+{
+	const float rgbMax = 16.0f;
+	for( int c = 0; c < 3; c++ )
+	{
+		float v = idMath::ClampFloat( 0.0f, rgbMax, regs[pStage->color.registers[c]] );
+		if( !pStage->colorUsesEntityParms )
+		{
+			v = ( v <= 1.0f ) ? R_SrgbToLinearFloat( v ) : v;
+		}
+		outLinearColor[c] = v;
+	}
+	outLinearColor[3] = idMath::ClampFloat( 0.0f, 1.0f, regs[pStage->color.registers[3]] );
+
+	const uint64 projStageBits = ( surf != NULL )
+		? ( ( ( surf->extraGLState & GLS_OVERRIDE ) != 0 ) ? surf->extraGLState : ( surf->extraGLState | pStage->drawStateBits ) )
+		: pStage->drawStateBits;
+	const bool isUntaggedOrProjAdd = R_IsUntaggedEmittingStage( shader, pStage )
+		|| ( shader != NULL && !shader->IsEmissive() && !shader->IsFxSpriteLaneA()
+			 && R_IsProjectileAdditiveEmittingStage( surf, shader, pStage, projStageBits ) );
+	if( isUntaggedOrProjAdd )
+	{
+		const float lightScale = isBake ? LIGHTGRID_BAKE_LIGHT_SCALE : R_LightScaleForView( viewDef );
+		const float surfaceUnit = 0.5f * lightScale;
+		const float bakeFactor = isBake ? r_bakeEmissiveScale.GetFloat() : 1.0f;
+		const float surfBoost = R_SurfaceEmissiveBoost( surf, shader, isBake );
+		const float selfLitScale = Max( 0.0f, surfaceUnit * r_emissiveScale.GetFloat() * bakeFactor * surfBoost );
+		if( selfLitScale <= 0.0f )
+		{
+			return false;
+		}
+		outLinearColor[0] *= selfLitScale;
+		outLinearColor[1] *= selfLitScale;
+		outLinearColor[2] *= selfLitScale;
+	}
+	return true;
+}
+
+static bool R_ProgramIsNonSrgbTextureColor( int prog, int layout )
+{
+	if( prog == BUILTIN_TEXTURE_VERTEXCOLOR_SRGB || prog == BUILTIN_TEXTURED )
+	{
+		return false;
+	}
+	switch( layout )
+	{
+		case BINDING_LAYOUT_TEXTURE:
+		case BINDING_LAYOUT_TEXTURE_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_FOG:
+		case BINDING_LAYOUT_TEXTURE_SKINNED_FOG:
+		case BINDING_LAYOUT_TEXTURE_SOFT:
+		case BINDING_LAYOUT_TEXTURE_SOFT_FOG:
+		case BINDING_LAYOUT_TEXTURE_EMISSIVE:
+		case BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG:
+		case BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_EMISSIVE_SKINNED_FOG:
+		case BINDING_LAYOUT_TEXTURE_EMISSIVE_SOFT:
+		case BINDING_LAYOUT_TEXTURE_EMISSIVE_SOFT_FOG:
+		case BINDING_LAYOUT_TEXTURE_WINDSWAY:
+		case BINDING_LAYOUT_TEXTURE_WINDSWAY_FOG:
+		case BINDING_LAYOUT_TEXTURE_WOUND:
+		case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_WOUND_FOG:
+		case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG:
+		case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE:
+		case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_FOG:
+		case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_WOUND_EMISSIVE_SKINNED_FOG:
+			return true;
+		default:
+			return false;
+	}
+}
+// ---- END WP-E1 / WP-EMISSIVE ----
 
 bool idRenderBackend::ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, int numDrawSurfs ) const
 {
@@ -754,7 +1017,7 @@ WP-SPRITE-FX (Stage 4): renders placeable 3D FX volumes (Bottom <-> Middle Sprit
 docked right after Render_ShaderPassesPost and before DBG_RenderDebugTools / R_HDRShotCopy / TAA.
 =====================
 */
-void idRenderBackend::DrawFxVolumePass( const viewDef_t* _viewDef, bool hiZBuiltThisView )
+void idRenderBackend::DrawFxVolumePass( const viewDef_t* _viewDef, bool hiZBuiltThisView, bool fxSoftDepthValid )
 {
 	if( _viewDef == NULL || _viewDef->fxVolumes == NULL || _viewDef->fxVolumes->numVolumes <= 0 )
 	{
@@ -779,7 +1042,7 @@ void idRenderBackend::DrawFxVolumePass( const viewDef_t* _viewDef, bool hiZBuilt
 	}
 
 	nvrhi::ITexture* depthTex = NULL;
-	if( ( hiZBuiltThisView || softParticleDepthValid ) && globalImages->hierarchicalZbufferImage != NULL && globalImages->hierarchicalZbufferImage->IsLoaded() )
+	if( ( hiZBuiltThisView || fxSoftDepthValid ) && globalImages->hierarchicalZbufferImage != NULL && globalImages->hierarchicalZbufferImage->IsLoaded() )
 	{
 		depthTex = globalImages->hierarchicalZbufferImage->GetTextureHandle().Get();
 	}
@@ -883,6 +1146,39 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 	currentSpace = ( const viewEntity_t* )1;	// using NULL makes /analyze think surf->space needs to be checked...
 	float currentGuiStereoOffset = 0.0f;
 	bool glowFramebufferBound = false;		// WP-J21: an emitting stage of this call bound _hdrGlow; _hdr is bound again at its end
+	bool linearStageColorDirty = false;		// WP-EMISSIVE (SFX-D2): tracks whether rpTexGen0Enabled.w was set to STAGE_FLAG_LINEAR_COLOR
+	// WP-SFX5 (REF-2 / R2 P1-8): SMP-safe backend glow FBO bind counter + per-view peak tracker
+	static thread_local int s_lastGlowBindFrame = -1;
+	static thread_local const viewDef_t* s_lastGlowBindView = NULL;
+	static thread_local int s_curViewGlowFboBinds = 0;
+	auto noteGlowFboBind = [&]()
+	{
+		if( s_lastGlowBindFrame != tr.frameCount || s_lastGlowBindView != viewDef )
+		{
+			s_lastGlowBindFrame = tr.frameCount;
+			s_lastGlowBindView = viewDef;
+			s_curViewGlowFboBinds = 0;
+		}
+		pc.c_glowFboBinds++;
+		s_curViewGlowFboBinds++;
+		pc.c_maxViewGlowFboBinds = Max( pc.c_maxViewGlowFboBinds, s_curViewGlowFboBinds );
+	};
+	// WP-SFX5 (SFX-D11 / P1-9 / F2 P1-13): hybrid unbind of _msaaGlow / _hdrGlow ONLY before heavy/non-glow paths
+	auto unbindGlowForHeavyNonGlow = [&]()
+	{
+		if( glowFramebufferBound )
+		{
+			Framebuffer* sceneFB = ( msaaActive && globalFramebuffers.msaaFBO != NULL )
+								   ? globalFramebuffers.msaaFBO
+								   : globalFramebuffers.hdrFBO;
+			if( sceneFB != NULL )
+			{
+				sceneFB->Bind();
+				noteGlowFboBind();
+			}
+			glowFramebufferBound = false;
+		}
+	};
 	bool postSkinningParmDirty = false;
 	bool glassViewParmsDirty = true;
 	bool glassDirtyParms = false;			// A-P6: only restore glass-saved view parms on a glass->non-glass transition
@@ -1102,6 +1398,8 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				{
 					if( stage == gp.primaryStage )
 					{
+						// WP-SFX5 (SFX-D11 / Site 1): unbind _msaaGlow/_hdrGlow BEFORE GLASS_DIRT_FILTER & DrawGlassPbrSurface
+						unbindGlowForHeavyNonGlow();
 						if( gp.dirtMode == GLASS_DIRT_FILTER && gp.dirtStageIndex >= 0 && gp.dirtStageIndex < shader->GetNumStages() )
 						{
 							const shaderStage_t* fStage = shader->GetStage( gp.dirtStageIndex );
@@ -1272,6 +1570,8 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				{
 					continue;
 				}
+				// WP-SFX5 (SFX-D11 / Site 2): unbind _msaaGlow/_hdrGlow before all custom/post/heatHaze newStage draws
+				unbindGlowForHeavyNonGlow();
 				// A-M3: when r_glassPbr 0 and an MF_GLASS_PBR surface was not drawn by DrawRefractPass,
 				// copy the active scene color into _currentRender on demand instead of silently dropping the legacy distortion stage.
 				if( !r_glassPbr.GetBool() && shader->IsGlassPbr() && !currentRenderCopied && !glassFallbackRenderCopied )
@@ -1287,12 +1587,7 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 					}
 					if( readsCurrentRender )
 					{
-						Framebuffer* sceneFB = ( msaaActive && globalFramebuffers.msaaFBO != NULL ) ? globalFramebuffers.msaaFBO : globalFramebuffers.hdrFBO;
-						if( glowFramebufferBound && sceneFB != NULL )
-						{
-							sceneFB->Bind();
-							glowFramebufferBound = false;
-						}
+						unbindGlowForHeavyNonGlow();
 						if( msaaActive )
 						{
 							MsaaCopyColor( viewDef, globalFramebuffers.postProcFBO );
@@ -1441,25 +1736,49 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				continue;
 			}
 
-			// ---- WP-E1 ( Wave 2C ): emissive stage scale & zero-skip (skinned honors zero-skip cleanly) ----
+			// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE ( SFX-D4 ): emissive stage scale & zero-skip (skinned + wounded-skinned enabled, windSway gated) ----
 			const bool emissiveCandidate = ( pStage->isEmissive != 0 && shader->IsEmissive() && pStage->texture.texgen == TG_EXPLICIT
 											 && !surf->space->isGuiSurface && !shader->HasGui() && !pStage->texture.cinematic );
 			float emissiveScale = 0.0f;
 			if( emissiveCandidate )
 			{
-				emissiveScale = R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef );
+				if( ( surf->surfFlags & SURF_FLAG_SKIP_EMISSIVE_BAKE ) != 0 )
+				{
+					continue;
+				}
+				emissiveScale = R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef, surf );
 				if( emissiveScale <= 0.0f )
 				{
 					continue;
 				}
 			}
-			const bool emissiveStage = ( emissiveCandidate && !surf->jointCache );
-			// ---- END WP-E1 ----
+			const bool emissiveStage = ( emissiveCandidate && !shader->HasWindSway() );
+			// ---- END WP-E1 / WP-EMISSIVE ----
+
+			// ---- WP-EMISSIVE (SFX-D2): pre-evaluate eligible physical linear stage color & honor untagged GLOW_MARK_SELFLIT zero-skip ----
+			const bool linearColorCandidate =
+				!viewDef->is2Dgui && !surf->space->isGuiSurface && !viewDef->targetRender &&
+				R_StageEligibleForLinearColor( shader, pStage, regs, stageGLState, surf );
+			idVec4 linearStageColor;
+			if( linearColorCandidate )
+			{
+				if( !R_EvalLinearStageColor( shader, pStage, regs, viewDef, R_ViewIsIrradianceBake( viewDef ), linearStageColor, surf ) )
+				{
+					continue;
+				}
+				// R1 P2-4: windSway emissives do not bind USE_EMISSIVE, so fold emissiveScale into linearStageColor
+				if( emissiveCandidate && !emissiveStage )
+				{
+					linearStageColor.x *= emissiveScale;
+					linearStageColor.y *= emissiveScale;
+					linearStageColor.z *= emissiveScale;
+				}
+			}
+			// ---- END WP-EMISSIVE ----
 
 			stageVertexColor_t svc = pStage->vertexColor;
 
 			renderLog.OpenBlock( "Standard Shader Stage", colorGreen );
-			GL_Color( color );
 
 			// ---- TRACK V ( V5 ): after the fog view's apply a world stage is fogged by its own shader ( D20, D35 ); a gui
 			// surface ( sort SS_GUI ) and a cinematic stay as they were, and so does a stage whose texgen makes
@@ -1473,53 +1792,126 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			}
 			// ---- END TRACK V ----
 
-			// ---- TRACK T ( WP-T1 ) ----
+			// ---- TRACK T ( WP-T1 ) + WP-SFX2 ----
 			bool softDebugActive = false;		// set by a debug-mode bind below; it keeps the glow twin and its mask out
-			// ---- END TRACK T ----
+			bool stageSoftActive = false;
+			int stageSoftRule = 0;
+			int stageSoftDebug = 0;
+			// ---- END TRACK T / WP-SFX2 ----
+			const bool woundedSurf = R_SurfaceIsWounded( surf );
+			const bool woundedStage = woundedSurf && !surf->space->isGuiSurface && !pStage->texture.cinematic && pStage->texture.texgen == TG_EXPLICIT;
 			idImage* emissiveMaskImg = NULL;
 			bool stageEmissiveBound = false;
 			if( emissiveStage )
 			{
-				// ---- WP-E1 ( Wave 2C ): emissive stage checked BEFORE soft-particle path ( mutual exclusion ) ----
-				if( surf->softParticle != 0 )
+				// ---- WP-E1 ( Wave 2C ) + WP-EMISSIVE + WP-SFX2: emissive + soft-particle unified path ----
+				bool emissiveSoftDebugBound = false;
+				bool emissiveSoftStage = false;
+				if( !woundedStage && !surf->jointCache && surf->softParticle != 0 && viewDef->softParticles )
 				{
-					static bool warnedSoftEmissive = false;
-					if( !warnedSoftEmissive )
+					const int softRule = R_SoftParticleBlendRule( stageGLState );
+					const bool depthHack = surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f;
+					const bool softStage = softParticleDepthValid && !depthHack && !shader->NoSoftParticle() && softRule >= 0
+						&& shader->Coverage() == MC_TRANSLUCENT && pStage->texture.texgen == TG_EXPLICIT;
+					const int softDebug = viewDef->softParticlesDebug;
+					if( softStage )
 					{
-						warnedSoftEmissive = true;
-						common->Warning( "material '%s': soft-particle skipped on emissive stage (mutually exclusive)", shader->GetName() );
+						pc.c_softParticleStages++;
+					}
+					else
+					{
+						pc.c_softParticleStagesHard++;
+					}
+					if( softDebug == 2 && softParticleDepthValid && pStage->texture.texgen == TG_EXPLICIT )
+					{
+						renderProgManager.BindShader_TextureVertexColorSoft();
+						stageSoftActive = true;
+						stageSoftRule = Max( softRule, 0 );
+						stageSoftDebug = softStage ? 2 : 3;
+						stageGLState = ( stageGLState & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS | GLS_REDMASK | GLS_GREENMASK | GLS_BLUEMASK | GLS_ALPHAMASK ) ) | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO;
+						softDebugActive = true;
+						emissiveSoftDebugBound = true;
+					}
+					else if( softStage && softDebug == 1 )
+					{
+						renderProgManager.BindShader_TextureVertexColorSoft();
+						stageSoftActive = true;
+						stageSoftRule = softRule;
+						stageSoftDebug = 1;
+						stageGLState = ( stageGLState & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS | GLS_REDMASK | GLS_GREENMASK | GLS_BLUEMASK | GLS_ALPHAMASK ) ) | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO;
+						softDebugActive = true;
+						emissiveSoftDebugBound = true;
+					}
+					else if( softStage )
+					{
+						emissiveSoftStage = true;
+						stageSoftActive = true;
+						stageSoftRule = softRule;
+						stageSoftDebug = 0;
 					}
 				}
-				if( fogKind >= 0 )
+				if( !emissiveSoftDebugBound )
 				{
-					renderProgManager.BindShader_TextureVertexColorEmissiveFog();
-				}
-				else
-				{
-					renderProgManager.BindShader_TextureVertexColorEmissive();
-				}
-				idImage* rawSpec = shader->GetEmissiveSpecImage();
-				if( rawSpec != NULL && shader->GetEmissiveMaskMode() != EMISSIVE_MASK_NONE && shader->GetEmissiveMaskStrength() > 0.0f && !rawSpec->IsLoaded() )
-				{
-					rawSpec->ActuallyLoadImage( true, commandList );
-				}
-				float maskStrength = 0.0f;
-				int maskMode = shader->ResolveEmissiveMask( &emissiveMaskImg, maskStrength );
-				if( emissiveMaskImg == NULL || emissiveMaskImg->IsDefaulted() || emissiveMaskImg->GetTextureHandle() == NULL )
-				{
-					emissiveMaskImg = globalImages->whiteImage;
-					if( !emissiveMaskImg->IsLoaded() )
+					if( woundedStage )
 					{
-						emissiveMaskImg->ActuallyLoadImage( true, commandList );
+						renderProgManager.BindShader_TextureVertexColorWoundEmissive( surf->jointCache != 0, fogKind >= 0 );
 					}
-					maskMode = EMISSIVE_MASK_NONE;
-					maskStrength = 0.0f;
+					else if( surf->jointCache )
+					{
+						if( fogKind >= 0 )
+						{
+							renderProgManager.BindShader_TextureVertexColorEmissiveSkinnedFog();
+						}
+						else
+						{
+							renderProgManager.BindShader_TextureVertexColorEmissiveSkinned();
+						}
+					}
+					else if( emissiveSoftStage )
+					{
+						if( fogKind >= 0 )
+						{
+							renderProgManager.BindShader_TextureVertexColorEmissiveSoftFog();
+						}
+						else
+						{
+							renderProgManager.BindShader_TextureVertexColorEmissiveSoft();
+						}
+					}
+					else if( fogKind >= 0 )
+					{
+						renderProgManager.BindShader_TextureVertexColorEmissiveFog();
+					}
+					else
+					{
+						renderProgManager.BindShader_TextureVertexColorEmissive();
+					}
+					idImage* rawSpec = shader->GetEmissiveSpecImage();
+					if( rawSpec != NULL && shader->GetEmissiveMaskMode() != EMISSIVE_MASK_NONE && shader->GetEmissiveMaskStrength() > 0.0f && !rawSpec->IsLoaded() )
+					{
+						rawSpec->ActuallyLoadImage( true, commandList );
+						// WP-EMISSIVE (§2.5): texture upload ends the active NVRHI render pass
+						ResetGraphicsStateCache();
+					}
+					float maskStrength = 0.0f;
+					int maskMode = shader->ResolveEmissiveMask( &emissiveMaskImg, maskStrength );
+					if( emissiveMaskImg == NULL || emissiveMaskImg->IsDefaulted() || emissiveMaskImg->GetTextureHandle() == NULL )
+					{
+						emissiveMaskImg = globalImages->whiteImage;
+						if( !emissiveMaskImg->IsLoaded() )
+						{
+							emissiveMaskImg->ActuallyLoadImage( true, commandList );
+							ResetGraphicsStateCache();
+						}
+						maskMode = EMISSIVE_MASK_NONE;
+						maskStrength = 0.0f;
+					}
+					const float alphaThresh = pStage->hasAlphaTest ? regs[ pStage->alphaTestRegister ] : 0.0f;
+					const idVec4 emissiveParms( alphaThresh, emissiveScale, maskStrength, ( float )maskMode );
+					renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, emissiveParms.ToFloatPtr() );
+					alphaTestExtParmsDirty = true;
+					stageEmissiveBound = true;
 				}
-				const float alphaThresh = pStage->hasAlphaTest ? regs[ pStage->alphaTestRegister ] : 0.0f;
-				const idVec4 emissiveParms( alphaThresh, emissiveScale, maskStrength, ( float )maskMode );
-				renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, emissiveParms.ToFloatPtr() );
-				alphaTestExtParmsDirty = true;
-				stageEmissiveBound = true;
 			}
 			else if( surf->space->isGuiSurface )
 			{
@@ -1544,6 +1936,8 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				{
 					if( ( stageGLState & GLS_OVERRIDE ) != 0 )
 					{
+						// WP-SFX5 (SFX-D11 / Site 4): unbind _msaaGlow/_hdrGlow before SWF 3D GUI shader
+						unbindGlowForHeavyNonGlow();
 						// This is a hack... Only SWF Guis set GLS_OVERRIDE
 						// Old style guis do not, and we don't want them to use the new GUI renderProg
 						renderProgManager.BindShader_GUI();
@@ -1572,11 +1966,25 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			}
 			else if( ( pStage->texture.texgen == TG_SCREEN ) || ( pStage->texture.texgen == TG_SCREEN2 ) )
 			{
+				// WP-SFX5 (SFX-D11 / Site 3): unbind _msaaGlow/_hdrGlow before screen-texgen draws
+				unbindGlowForHeavyNonGlow();
 				renderProgManager.BindShader_TextureTexGenVertexColor( portalSkyStage, fogKind >= 0 );
 			}
 			else if( pStage->texture.cinematic )
 			{
 				renderProgManager.BindShader_Bink();
+			}
+			else if( woundedStage && !surf->softParticle )
+			{
+				// P1-WOUND-SHADING + A-P2-15: clip additive/blend stages on wounded models while preserving
+				// froxel fog, soft-particle fade (for surf->softParticle != 0), and GlowTwin() bloom mask.
+				renderProgManager.BindShader_TextureVertexColorWound( surf->jointCache != 0, false, fogKind >= 0 );
+				if( pStage->hasAlphaTest )
+				{
+					const idVec4 alphaParms( regs[ pStage->alphaTestRegister ], 0.0f, 0.0f, 0.0f );
+					renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, alphaParms.ToFloatPtr() );
+					alphaTestExtParmsDirty = true;
+				}
 			}
 			else
 			{
@@ -1616,14 +2024,18 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 						if( softDebug == 2 && softParticleDepthValid && pStage->texture.texgen == TG_EXPLICIT )
 						{
 							renderProgManager.BindShader_TextureVertexColorSoft();
-							SetSoftParticleStageParms( shader, Max( softRule, 0 ), softStage ? 2 : 3 );
+							stageSoftActive = true;
+							stageSoftRule = Max( softRule, 0 );
+							stageSoftDebug = softStage ? 2 : 3;
 							stageGLState = ( stageGLState & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS | GLS_REDMASK | GLS_GREENMASK | GLS_BLUEMASK | GLS_ALPHAMASK ) ) | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO;
 							softDebugActive = true;
 						}
 						else if( softStage && softDebug == 1 )
 						{
 							renderProgManager.BindShader_TextureVertexColorSoft();
-							SetSoftParticleStageParms( shader, softRule, 1 );
+							stageSoftActive = true;
+							stageSoftRule = softRule;
+							stageSoftDebug = 1;
 							stageGLState = ( stageGLState & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS | GLS_REDMASK | GLS_GREENMASK | GLS_BLUEMASK | GLS_ALPHAMASK ) ) | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO;
 							softDebugActive = true;
 						}
@@ -1637,7 +2049,9 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 							{
 								renderProgManager.BindShader_TextureVertexColorSoft();
 							}
-							SetSoftParticleStageParms( shader, softRule, 0 );
+							stageSoftActive = true;
+							stageSoftRule = softRule;
+							stageSoftDebug = 0;
 						}
 						else if( fogKind >= 0 )
 						{
@@ -1650,7 +2064,21 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 					}
 					else
 					// ---- END TRACK T ----
-					if( fogKind >= 0 )
+					if( !woundedSurf && !surf->space->isGuiSurface && r_windSway.GetBool() && shader->HasWindSway() )
+					{
+						// P1-WINDSWAY + A-P2-16 + A-P2-18 + R1-F1: preserve wind sway with froxel fog, GlowTwin() bloom mask,
+						// and per-surface world-space baseZ anchoring.
+						RB_SetWindSwayParms( surf, shader );
+						if( fogKind >= 0 )
+						{
+							renderProgManager.BindShader_TextureVertexColorWindSwayFog();
+						}
+						else
+						{
+							renderProgManager.BindShader_TextureVertexColorWindSway();
+						}
+					}
+					else if( fogKind >= 0 )
 					{
 						renderProgManager.BindShader_TextureVertexColorFog();		// TRACK V ( V5 )
 					}
@@ -1661,66 +2089,8 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				}
 			}
 
-			// ---- WP-J21: a stage that passes the bloom's gate draws with its glow twin, which also adds its luminance to the
-			// glow mask, into _hdrGlow; the mask is cleared at the view's first such stage ( a clear ends the render
-			// pass ), and _hdrGlow stays bound to the end of this call. A stage whose program has no twin writes no mask ----
-			if( !softDebugActive && glowGateView && GlowStagePasses( shader, pStage, surf, stageGLState )
-					&& idRenderProgManager::GlowTwin( renderProgManager.CurrentProgram() ) >= 0 )
-			{
-				if( !glowMaskWritten )
-				{
-					glowMaskWritten = true;
-					if( !glowMaskCleared )
-					{
-						glowMaskCleared = true;
-						if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
-						{
-							// TRACK J ( WP-J17 ): the multisampled mask, resolved into _glowMask with the colour ( MsaaResolveColor )
-							commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-						}
-						else
-						{
-							commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-						}
-						ResetGraphicsStateCache();
-					}
-				}
-				if( !r_useScissor.GetBool() || surf->scissorRect.IsEmpty() )
-				{
-					idScreenRect glowSurfRect;
-					glowSurfRect.x1 = viewDef->viewport.x1;
-					glowSurfRect.y1 = viewDef->viewport.y1;
-					glowSurfRect.x2 = viewDef->viewport.x2;
-					glowSurfRect.y2 = viewDef->viewport.y2;
-					glowMaskRect.Union( glowSurfRect );
-				}
-				else
-				{
-					idScreenRect glowSurfRect;
-					glowSurfRect.x1 = Max( ( int )viewDef->viewport.x1, viewDef->viewport.x1 + surf->scissorRect.x1 );
-					glowSurfRect.x2 = Min( ( int )viewDef->viewport.x2, viewDef->viewport.x1 + surf->scissorRect.x2 );
-					glowSurfRect.y1 = Max( ( int )viewDef->viewport.y1, viewDef->viewport.y2 - surf->scissorRect.y2 );
-					glowSurfRect.y2 = Min( ( int )viewDef->viewport.y2, viewDef->viewport.y2 - surf->scissorRect.y1 );
-					if( !glowSurfRect.IsEmpty() )
-					{
-						glowMaskRect.Union( glowSurfRect );
-					}
-				}
-				Framebuffer* glowFramebuffer = ( msaaActive && globalFramebuffers.msaaGlowFBO != NULL ) ? globalFramebuffers.msaaGlowFBO : globalFramebuffers.hdrGlowFBO;		// TRACK J ( WP-J17 )
-				if( Framebuffer::GetActiveFramebuffer() != glowFramebuffer )
-				{
-					glowFramebuffer->Bind();
-					glowFramebufferBound = true;
-				}
-				renderProgManager.BindShader_GlowTwin();
-				// WP-J27: the source's own bloom, by its slot ( 0: the view's )
-				glowStyleDrawSlot = ( float )GlowStyleSlot( surf->space, stageGLState );
-			}
-			// ---- END WP-J21 ----
-
-			RB_SetVertexColorParms( svc );
-
-			// bind the texture (GX6: substitute live fractal texture only for its unique ordinary static ambient stage)
+			// WP-EMISSIVE (P1-3): bind variable stage image & fractal slot-0 BEFORE GlowStagePasses so all 3
+			// cinematic branches in BindVariableStageImage select their base shader first and upgrade cleanly to GlowTwin().
 			idImage* fractalImg = NULL;
 			if( fractalMaterialPass != nullptr && !viewDef->is2Dgui && ( surf->extraGLState & GLS_OVERRIDE ) == 0 &&
 					pStage->lighting == SL_AMBIENT && pStage->texture.texgen == TG_EXPLICIT &&
@@ -1748,6 +2118,72 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				GL_SelectTexture( 0 );
 			}
 
+			// ---- WP-J21 + WP-SFX5 (SFX-D11 / Site 3 & Carbon P1-2): exclude heavy cube/sky/screen texgens
+			// from entering the glow branch and unbind _msaaGlow/_hdrGlow before them or non-glow BUILTIN_BINK ----
+			const bool heavyTexGen = ( pStage->texture.texgen == TG_REFLECT_CUBE || pStage->texture.texgen == TG_REFLECT_CUBE2
+									|| pStage->texture.texgen == TG_SKYBOX_CUBE || pStage->texture.texgen == TG_WOBBLESKY_CUBE
+									|| pStage->texture.texgen == TG_SCREEN || pStage->texture.texgen == TG_SCREEN2 );
+			if( !softDebugActive && !heavyTexGen && glowGateView && GlowStagePasses( shader, pStage, surf, stageGLState )
+					&& idRenderProgManager::GlowTwin( renderProgManager.CurrentProgram() ) >= 0 )
+			{
+				glowMaskWritten = true;
+				// WP-EMISSIVE (P1-4): separate MSAA vs single-sampled glow mask clear tracking
+				if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
+				{
+					if( !msaaGlowMaskCleared )
+					{
+						msaaGlowMaskCleared = true;
+						// TRACK J ( WP-J17 ): the multisampled mask, resolved into _glowMask with the colour ( MsaaResolveColor )
+						commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+						ResetGraphicsStateCache();
+					}
+				}
+				else if( !glowMaskCleared )
+				{
+					glowMaskCleared = true;
+					commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+					ResetGraphicsStateCache();
+				}
+				if( !r_useScissor.GetBool() || surf->scissorRect.IsEmpty() )
+				{
+					idScreenRect glowSurfRect;
+					glowSurfRect.x1 = viewDef->viewport.x1;
+					glowSurfRect.y1 = viewDef->viewport.y1;
+					glowSurfRect.x2 = viewDef->viewport.x2;
+					glowSurfRect.y2 = viewDef->viewport.y2;
+					glowMaskRect.Union( glowSurfRect );
+				}
+				else
+				{
+					idScreenRect glowSurfRect;
+					glowSurfRect.x1 = Max( ( int )viewDef->viewport.x1, viewDef->viewport.x1 + surf->scissorRect.x1 );
+					glowSurfRect.x2 = Min( ( int )viewDef->viewport.x2, viewDef->viewport.x1 + surf->scissorRect.x2 );
+					glowSurfRect.y1 = Max( ( int )viewDef->viewport.y1, viewDef->viewport.y2 - surf->scissorRect.y2 );
+					glowSurfRect.y2 = Min( ( int )viewDef->viewport.y2, viewDef->viewport.y2 - surf->scissorRect.y1 );
+					if( !glowSurfRect.IsEmpty() )
+					{
+						glowMaskRect.Union( glowSurfRect );
+					}
+				}
+				Framebuffer* glowFramebuffer = ( msaaActive && globalFramebuffers.msaaGlowFBO != NULL ) ? globalFramebuffers.msaaGlowFBO : globalFramebuffers.hdrGlowFBO;		// TRACK J ( WP-J17 )
+				if( Framebuffer::GetActiveFramebuffer() != glowFramebuffer )
+				{
+					glowFramebuffer->Bind();
+					glowFramebufferBound = true;
+					noteGlowFboBind();
+				}
+				renderProgManager.BindShader_GlowTwin();
+				// WP-J27: the source's own bloom, by its slot ( 0: the view's )
+				glowStyleDrawSlot = ( float )GlowStyleSlot( surf->space, stageGLState );
+			}
+			else if( heavyTexGen || renderProgManager.CurrentProgram() == BUILTIN_BINK )
+			{
+				unbindGlowForHeavyNonGlow();
+			}
+			// ---- END WP-J21 ----
+
+			RB_SetVertexColorParms( svc );
+
 			// set privatePolygonOffset if necessary
 			if( pStage->privatePolygonOffset )
 			{
@@ -1758,7 +2194,21 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			// set the state
 			GL_State( stageGLState );
 
-			PrepareStageTexturing( pStage, surf, fogKind );		// TRACK V ( V5e ): the blend kind for a fog twin
+			// WP-EMISSIVE (SFX-D2) + WP-SFX1/WP-SFX2 (F2 P1-2): centralized post-program-selection stage color & Set 4 upload
+			const bool useLinearStageColor =
+				linearColorCandidate && !softDebugActive &&
+				R_ProgramIsNonSrgbTextureColor( renderProgManager.CurrentProgram(), renderProgManager.BindingLayoutType() );
+			if( useLinearStageColor )
+			{
+				GL_ColorLinear( linearStageColor );
+				linearStageColorDirty = true;
+			}
+			else
+			{
+				GL_Color( color );
+			}
+			const uint32 extraStageFlags = useLinearStageColor ? STAGE_FLAG_LINEAR_COLOR : 0u;
+			PrepareStageTexturing( pStage, surf, fogKind, extraStageFlags, stageSoftActive, stageSoftRule, stageSoftDebug );		// TRACK V ( V5e ) + WP-SFX1/WP-SFX2
 			glowStyleDrawSlot = 0.0f;		// WP-J27: sent with this draw's parms; every later draw sends 0
 
 			// draw it
@@ -1799,7 +2249,12 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 	// targets while a multisampled main view's multisampled part lasts )
 	if( glowFramebufferBound )
 	{
-		( ( msaaActive && globalFramebuffers.msaaFBO != NULL ) ? globalFramebuffers.msaaFBO : globalFramebuffers.hdrFBO )->Bind();
+		Framebuffer* sceneFB = ( msaaActive && globalFramebuffers.msaaFBO != NULL ) ? globalFramebuffers.msaaFBO : globalFramebuffers.hdrFBO;
+		if( sceneFB != NULL )
+		{
+			sceneFB->Bind();
+			noteGlowFboBind();
+		}
 	}
 
 	// ---- TRACK T ( WP-T1 ) & WP-E1: the extended lanes of rpAlphaTest back to zero, as every other pass leaves it ----
@@ -1812,6 +2267,11 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 	{
 		SetVertexParm( RENDERPARM_ENABLE_SKINNING, vec4_zero.ToFloatPtr() );
 		postSkinningParmDirty = false;
+	}
+	if( linearStageColorDirty )
+	{
+		SetVertexParm( RENDERPARM_TEXGEN_0_ENABLED, vec4_zero.ToFloatPtr() );
+		linearStageColorDirty = false;
 	}
 	// ---- END TRACK T & WP-E1 ----
 	portalSkyStage = false;		// TRACK K ( review K-b, stage 2, 4 )
@@ -1850,6 +2310,11 @@ bool idRenderBackend::GlowStagePasses( const idMaterial* shader, const shaderSta
 		return false;
 	}
 	if( pStage->glowMark != GLOW_MARK_NONE )
+	{
+		return true;
+	}
+	// Exempt additive projectile stages (e.g. BFG/electric beams) from R_GlowDoubtName suppression while keeping map light-shafts untouched
+	if( R_IsProjectileAdditiveEmittingStage( surf, shader, pStage, stageGLState ) )
 	{
 		return true;
 	}
@@ -1955,9 +2420,22 @@ bool idRenderBackend::ViewHasActiveGlowStage( const drawSurf_t* const* drawSurfs
 			}
 			if( pStage->isEmissive != 0 && shader->IsEmissive() && pStage->texture.texgen == TG_EXPLICIT
 					&& !surf->space->isGuiSurface && !shader->HasGui() && !pStage->texture.cinematic
-					&& R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef ) <= 0.0f )
+					&& R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef, surf ) <= 0.0f )
 			{
 				continue;
+			}
+			const bool untaggedOrProjAdd = R_IsUntaggedEmittingStage( shader, pStage )
+					|| ( !shader->IsEmissive() && !shader->IsFxSpriteLaneA()
+						 && R_IsProjectileAdditiveEmittingStage( surf, shader, pStage, stageGLState ) );
+			if( untaggedOrProjAdd
+					&& !viewDef->is2Dgui && !surf->space->isGuiSurface && !viewDef->targetRender
+					&& R_StageEligibleForLinearColor( shader, pStage, regs, stageGLState, surf ) )
+			{
+				idVec4 linearColor;
+				if( !R_EvalLinearStageColor( shader, pStage, regs, viewDef, R_ViewIsIrradianceBake( viewDef ), linearColor, surf ) )
+				{
+					continue;
+				}
 			}
 			if( GlowStagePasses( shader, pStage, surf, stageGLState ) )
 			{

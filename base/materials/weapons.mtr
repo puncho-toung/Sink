@@ -3941,6 +3941,7 @@ models/weapons/rocketlauncher/rocketfin
 
 models/weapons/rocketlauncher/rocket
 {
+	emissive 1.5
         noselfShadow
 		noshadows
 	renderbump  -size 128 128 -aa 4  models/weapons/rocketlauncher/rocket_local.tga models/weapons/rocketlauncher/rocket_hi.lwo

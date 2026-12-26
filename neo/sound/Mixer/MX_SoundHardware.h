@@ -272,6 +272,10 @@ private:
 	idDebugGraph*		vuMeterRMS;
 	idDebugGraph*		vuMeterPeak;
 	int					lastResetTime;
+#if !defined( MX_NO_XAUDIO2 )
+	bool				endpointNotifyPending;
+	int					endpointNotifyTime;
+#endif
 	float				settingValues[NUM_SETTINGS];
 	bool				hdrOn;
 	bool				meters;

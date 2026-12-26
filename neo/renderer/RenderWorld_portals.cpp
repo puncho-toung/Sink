@@ -121,6 +121,7 @@ viewEntity_t* R_SetEntityDefViewEntity( idRenderEntityLocal* def )
 
 	viewEntity_t* vModel = ( viewEntity_t* )R_ClearedFrameAlloc( sizeof( *vModel ), FRAME_ALLOC_VIEW_ENTITY );
 	vModel->entityDef = def;
+	vModel->isStaticWorldModel = ( def->parms.hModel != NULL && def->parms.hModel->IsStaticWorldModel() );
 
 	// the scissorRect will be expanded as the model bounds is accepted into visible portal chains
 	// It will remain clear if the model is only needed for shadows.
@@ -386,7 +387,7 @@ bool R_CullEntityDistance( const idRenderEntityLocal* entity, const viewDef_t* v
 {
 	reason = 0;
 	if( !r_distanceCull.GetBool() || entity->parms.weaponDepthHack || entity->parms.modelDepthHack != 0.0f ||
-		( entity->parms.hModel != NULL && entity->parms.hModel->IsStaticWorldModel() ) )
+		( entity->parms.hModel != NULL && ( entity->parms.hModel->IsStaticWorldModel() || entity->parms.hModel->DepthHack() != 0.0f ) ) )
 	{
 		return false;
 	}
@@ -792,6 +793,11 @@ void idRenderWorldLocal::AddAreaViewLights( int areaNum, const portalStack_t* ps
 	for( areaReference_t* lref = area->lightRefs.areaNext; lref != &area->lightRefs; lref = lref->areaNext )
 	{
 		idRenderLightLocal* light = lref->light;
+
+		if( IsLightHandleEmissiveProxy( light->index ) && ( !AreEmissiveProxiesActive() || !emissiveProxyInteractionsBuilt ) )
+		{
+			continue;
+		}
 
 		// debug tool to allow viewing of only one light at a time
 		// RB: use this elsewhere in the backend debug drawing code

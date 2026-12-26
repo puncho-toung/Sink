@@ -22,6 +22,7 @@ struct PS_IN
 	float3 texcoord0	: TEXCOORD0_centroid;
 	float4 color		: COLOR0;
 	float  viewZ		: TEXCOORD1;
+	nointerpolation uint framePack : TEXCOORD2;
 };
 
 struct PS_OUT
@@ -83,9 +84,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	#endif
 #endif
 
-	const float4 rawColor = t_BaseColor.SampleGrad( s_Material, uv, uvDdx, uvDdy ) * fragment.color;
-	clip( rawColor.a - draw.alphaTestParms.x );
-	float4 color = sRGBAToLinearRGBA( rawColor );
+	float rawAlpha;
+	float4 color = AvboitSampleStageTexture( t_BaseColor, s_Material, uv, uvDdx, uvDdy, fragment.framePack, draw, fragment.color, rawAlpha );
+	clip( rawAlpha - draw.alphaTestParms.x );
+	// WP-SFX3: HDR emissiveScale (1.0 default for non-emissive stages)
+	color.rgb *= draw.alphaTestParms.y;
 
 	if( draw.softStageParms.y > 0.0 )
 	{
@@ -160,8 +163,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	#if defined( USE_GLOW ) && USE_GLOW
 	if( draw.miscParms.w >= -0.5 )
 	{
-		const float glowLuma = dot( color.rgb, float3( 0.2126, 0.7152, 0.0722 ) );
-		result.glow = float4( glowLuma, glowLuma * exp2( draw.miscParms.w ), 0.0, 1.0 );
+		const float glowPeak = min( max( color.r, max( color.g, color.b ) ), 1024.0 );
+		result.glow = float4( glowPeak, glowPeak * exp2( draw.miscParms.w ), 0.0, 1.0 );
 	}
 	else
 	{
@@ -179,8 +182,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	#if defined( USE_GLOW ) && USE_GLOW
 	if( draw.miscParms.w >= -0.5 )
 	{
-		const float glowLuma = dot( color.rgb, float3( 0.2126, 0.7152, 0.0722 ) );
-		result.glow = T_vox * float2( glowLuma, glowLuma * exp2( draw.miscParms.w ) );
+		const float glowPeak = min( max( color.r, max( color.g, color.b ) ), 1024.0 );
+		result.glow = T_vox * float2( glowPeak, glowPeak * exp2( draw.miscParms.w ) );
 	}
 	else
 	{

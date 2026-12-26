@@ -88,11 +88,23 @@ void idRenderWorldLocal::FreeWorld()
 	// this will free all the lightDefs and entityDefs
 	FreeDefs();
 	tightSpotBoundsState = -1;
+	lightGridHasBakedFile = false;
+	lightGridEmissiveProxiesBaked = false;
+	loadedLightGridHasMapCRC = false;
+	loadedLightGridMapCRC = 0;
+	loadedLightGridSourceVersion = 0;
+	emissiveProxyBakeOverride = false;
+	isExternalBridge = false;
 
 	// ---- TRACK J ( WP-J29 ): the light sets and their live atlases, before the areas go ----
 	extern void R_LightSetsFree( idRenderWorldLocal* world );
 	R_LightSetsFree( this );
 	// ---- END TRACK J ----
+
+	// ---- WP-RR11: sparse world-space splat atlas ----
+	extern void R_WorldSplatsFree( idRenderWorldLocal* world );
+	R_WorldSplatsFree( this );
+	// ---- END WP-RR11 ----
 
 	// free all the portals and check light/model references
 	for( int i = 0; i < numPortalAreas; i++ )
@@ -844,6 +856,123 @@ void idRenderWorldLocal::ClearWorld()
 	numAreaNodes = 0;	//puncho - SB1b (S3-1): the dummy node is never counted, whatever count a dropped load left
 }
 
+/*
+=================
+idRenderWorldLocal::InitForExternalBridge
+
+Initializes a synthetic single-area world suitable for dynamic uncompiled
+external-app geometry (SinkBroom, FX/material studios) with valid bounds,
+portal state, and ShadowCache serial isolation.
+=================
+*/
+bool idRenderWorldLocal::InitForExternalBridge( const char* sceneName, const idBounds& initialBounds )
+{
+	FreeWorld();
+	isExternalBridge = true;
+	if( sceneName != NULL && sceneName[0] != '\0' )
+	{
+		if( idStr::Icmpn( sceneName, "_bridge/", 8 ) == 0 )
+		{
+			mapName = sceneName;
+		}
+		else
+		{
+			mapName = va( "_bridge/%s", sceneName );
+		}
+	}
+	else
+	{
+		mapName = "_bridge/scene";
+	}
+	mapTimeStamp = 0;
+	shadowCacheWorldSerial++;
+
+	ClearWorld();
+	CommonChildrenArea_r( &areaNodes[0] );
+	ClearPortalStates();
+
+	if( portalAreas != NULL && numPortalAreas > 0 )
+	{
+		if( initialBounds.IsCleared() )
+		{
+			portalAreas[0].globalBounds = idBounds( idVec3( -16384.0f, -16384.0f, -16384.0f ), idVec3( 16384.0f, 16384.0f, 16384.0f ) );
+		}
+		else
+		{
+			portalAreas[0].globalBounds = initialBounds;
+		}
+	}
+
+	tr.invalidateViewHistory = true;
+	return true;
+}
+
+/*
+=================
+idRenderWorldLocal::SetExternalBridgeWorldBounds
+=================
+*/
+void idRenderWorldLocal::SetExternalBridgeWorldBounds( const idBounds& bounds )
+{
+	if( portalAreas == NULL || numPortalAreas <= 0 || bounds.IsCleared() )
+	{
+		return;
+	}
+	if( portalAreas[0].globalBounds == bounds )
+	{
+		return;
+	}
+	portalAreas[0].globalBounds = bounds;
+
+	// Refresh live envprobes so their box-projection globalProbeBounds stay in sync
+	for( int i = 0; i < envprobeDefs.Num(); i++ )
+	{
+		RenderEnvprobeLocal* probe = envprobeDefs[i];
+		if( probe != NULL )
+		{
+			R_FreeEnvprobeDefDerivedData( probe );
+			R_CreateEnvprobeRefs( probe );
+		}
+	}
+}
+
+/*
+=================
+idRenderWorldLocal::SetExternalBridgeMapName
+=================
+*/
+void idRenderWorldLocal::SetExternalBridgeMapName( const char* sceneName )
+{
+	if( !isExternalBridge || sceneName == NULL || sceneName[0] == '\0' )
+	{
+		return;
+	}
+	idStr nextName;
+	if( idStr::Icmpn( sceneName, "_bridge/", 8 ) == 0 )
+	{
+		nextName = sceneName;
+	}
+	else
+	{
+		nextName = va( "_bridge/%s", sceneName );
+	}
+	if( mapName.Icmp( nextName ) == 0 )
+	{
+		return;
+	}
+	mapName = nextName;
+	shProbesLoadedForMap.Clear();
+	for( int i = 0; i < envprobeDefs.Num(); i++ )
+	{
+		RenderEnvprobeLocal* probe = envprobeDefs[i];
+		if( probe != NULL )
+		{
+			R_FreeEnvprobeDefDerivedData( probe );
+			R_CreateEnvprobeRefs( probe );
+		}
+	}
+}
+
 // ---- WP-E3 ( Wave 2C ): emissive panel table, .proc / .bproc v6 serialization, and .map dials ----
 
 void idRenderWorldLocal::ParseEmissivePanels( idLexer* src, idFile* fileOut )
@@ -1062,6 +1191,7 @@ void idRenderWorldLocal::RebuildEmissivePanelLookup()
 
 void idRenderWorldLocal::ResetEmissivePanelDials()
 {
+	emissivePanelDialSerial++;
 	for( int i = 0; i < emissivePanels.Num(); i++ )
 	{
 		emissivePanels[i].color.Set( 1.0f, 1.0f, 1.0f );
@@ -1111,6 +1241,7 @@ void idRenderWorldLocal::SetEmissivePanelDials( const char* name, unsigned int g
 		p.scale = Max( 0.0f, scale );
 		p.bake = Max( 0.0f, bake );
 		p.matched = true;
+		emissivePanelDialSerial++;
 		return;
 	}
 	common->Warning( "func_emissive '%s' (CRC %u): geometry not found in compiled .proc; re-run dmap to update", label, geometryCRC );
@@ -1118,6 +1249,7 @@ void idRenderWorldLocal::SetEmissivePanelDials( const char* name, unsigned int g
 
 void idRenderWorldLocal::FinishEmissivePanelDials()
 {
+	emissivePanelDialSerial++;
 	for( int i = 0; i < emissivePanels.Num(); i++ )
 	{
 		if( !emissivePanels[i].matched )
@@ -1126,6 +1258,9 @@ void idRenderWorldLocal::FinishEmissivePanelDials()
 			common->Warning( "idRenderWorld: compiled emissive panel '%s' (CRC %u) missing from .map; re-run dmap", label, emissivePanels[i].geometryCRC );
 		}
 	}
+	// WP-EMISSIVE-LIGHTS (SFX-D13, F1 P0-5): build Tier-1 proxy lights pre-first-view (before BeginInteractionTable)
+	// so every proxy gets uniqueId < s.mapStartId (SHADOWCACHE_LONG_AGO) and fits interactionTableHeight cleanly.
+	BuildEmissiveProxyLights();
 }
 
 int idRenderWorldLocal::AreaNumForWorldModel( const idRenderModel* worldModel ) const
@@ -2425,6 +2560,8 @@ void idRenderWorldLocal::FreeDefs()
 			lightDefs[i] = NULL;
 		}
 	}
+	// WP-EMISSIVE-LIGHTS (F1 P0-2): lightDefs are already freed above; clear proxy metadata without re-freeing stale handles.
+	ClearEmissiveProxyLights( false );
 
 	// free all entityDefs
 	for( int i = 0; i < entityDefs.Num(); i++ )
@@ -2443,6 +2580,11 @@ void idRenderWorldLocal::FreeDefs()
 	{
 		memset( cullHot, 0, ( size_t )cullHotCap * sizeof( renderEntityCullHot_t ) );
 	}
+	ResetEntityWounds();
+
+	// WP-RR11: retained-map reload clears active splats and areaHasSplats flags
+	extern void R_WorldSplatsClear( idRenderWorldLocal* world );
+	R_WorldSplatsClear( this );
 
 	// RB: free all envprobeDefs
 	for( int i = 0; i < envprobeDefs.Num(); i++ )

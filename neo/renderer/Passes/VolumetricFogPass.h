@@ -104,6 +104,8 @@ public:
 	nvrhi::ITexture* GetResolved() const { return m_Resolved[ m_ResolvedIndex ].Get(); }
 	nvrhi::ITexture* GetSkyMask( const viewDef_t* viewDef ) const { return ( m_SkyMaskView == viewDef ) ? m_SkyMask : NULL; }
 	void	ClearSkyMask();
+	void	ResetForLevelLoad();
+	void	WarmUpPipelines( nvrhi::IFramebuffer* applyColorFB, nvrhi::Format applyColorFmt, uint32_t applySamples, nvrhi::IFramebuffer* skyMaskFB, nvrhi::Format skyMaskFmt );
 	bool	GetCurrentFogParms( const viewDef_t* viewDef, froxelFogParms_t& out ) const;
 	static void FillRtFogFallback( const viewDef_t* viewDef, idVec4& outFallback0, idVec4& outFallback1 );
 
@@ -262,6 +264,8 @@ private:
 	nvrhi::BindingLayoutHandle		m_ApplyLayout;
 	nvrhi::FramebufferHandle		m_ApplyTarget;		// the colour attachment of the view's framebuffer alone
 	nvrhi::ITexture*				m_ApplyColor;		// the texture that target was made for
+	nvrhi::Format					m_ApplyColorFormat = nvrhi::Format::UNKNOWN;
+	uint32_t						m_ApplySampleCount = 0;
 	nvrhi::GraphicsPipelineHandle	m_ApplyPipelines[3];
 
 	const viewDef_t*				m_RenderedView;		// the view Render() filled the volumes for: its apply alone may read them
@@ -293,6 +297,7 @@ private:
 	nvrhi::BindingLayoutHandle		m_SkyMaskResolveLayout;
 	nvrhi::FramebufferHandle		m_SkyMaskResolveTarget;
 	nvrhi::ITexture*				m_SkyMaskResolveColor;
+	nvrhi::Format					m_SkyMaskResolveFormat = nvrhi::Format::UNKNOWN;
 	nvrhi::GraphicsPipelineHandle	m_SkyMaskResolvePipelines[3];
 
 	// the probe ( the console command fogProbe ): three columns of the integrated volume and the centre pixel of the

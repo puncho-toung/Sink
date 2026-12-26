@@ -5,6 +5,7 @@ table candled3xp 		{ { .5 , 1 , .6 , .8 , .5 , 1 , .7 , .62 , .9 , .71 , 1 , .48
 
 textures\helld3xp\candlewax
 {
+	emissive 1.5
 
 	noShadows
       	noselfShadow
@@ -26,6 +27,7 @@ textures\helld3xp\candlewax
 
 textures\helld3xp\candlewaxb
 {
+	emissive 1.5
 	noShadows
       	noselfShadow
 	nonsolid
@@ -46,6 +48,7 @@ textures\helld3xp\candlewaxb
 models\mapobjects\hell\catacomb\candles\candle_a
 
 {
+	emissive 1.5
 		noShadows
       		noselfShadow
 		nonsolid
@@ -77,6 +80,7 @@ models\mapobjects\hell\catacomb\candles\candle_a
 models\mapobjects\hell\catacomb\candles\candle_b
 
 {
+	emissive 1.5
 		noShadows
       		noselfShadow
 		nonsolid
@@ -105,6 +109,7 @@ models\mapobjects\hell\catacomb\candles\candle_b
 models\mapobjects\hell\catacomb\candles\candle_c
 
 {
+	emissive 1.5
 		noShadows
       		noselfShadow
 		nonsolid
@@ -131,6 +136,7 @@ models\mapobjects\hell\catacomb\candles\candle_c
 models\mapobjects\hell\catacomb\candles\candle_d
 
 {
+	emissive 1.5
 		noShadows
       		noselfShadow
 		nonsolid

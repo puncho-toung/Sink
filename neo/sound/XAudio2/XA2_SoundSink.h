@@ -3,6 +3,11 @@
 #define __XA2_SOUNDSINK_H__
 
 #include <atomic>
+#if defined(USE_WINRT)
+#include <string>
+struct IMMDeviceEnumerator;
+class XA2EndpointNotificationClient;
+#endif
 //puncho - DL8b2 (AXDL6R2-1): SND_MIX_CLOSE_*; snd_local.h includes this header before MX_SoundHardware.h
 #include "../snd_mixer.h"
 
@@ -12,12 +17,15 @@ class idSoundSink_XAudio2 : private IXAudio2EngineCallback, private IXAudio2Voic
 {
 public:
 						idSoundSink_XAudio2();
+						~idSoundSink_XAudio2();
 	bool				Open( idSoundHardware_Mixer* owner );
 	void				Close();
 	bool				IsOpen() const { return pSourceVoice != NULL; }
 	int					OutputChannels() const { return outputChannels; }
 	int					ChannelMask() const { return channelMask; }
-	bool				Lost();
+	bool				Lost( HRESULT* outError = nullptr );
+	bool				ConsumeEndpointNotify();
+	bool				ShouldRestartForEndpointChange() const;
 	void				SetMasterVolume( float volume );
 	int					LatencyFrames() const;
 	IXAudio2*			GetIXAudio2() const { return pXAudio2; }
@@ -66,6 +74,15 @@ private:
 	int					channelMask;
 	bool				classicInitialized;
 	std::atomic<bool>	lost;
+	std::atomic<HRESULT>	criticalErrorHr;
+#if defined(USE_WINRT)
+	IMMDeviceEnumerator*			pNotifyEnum;
+	XA2EndpointNotificationClient*	pNotifyClient;
+	std::wstring					openedDeviceId;
+	std::wstring					openedDeviceName;
+	bool							openedExplicitPreference;
+	mutable bool					endpointWentEmpty;
+#endif
 	//puncho - DL8b2: the closing buffer (SND_MIX_CLOSE_*), and the glitches: the callback's counts and the device count of
 	// the engines already released (Close adds each one's before it goes)
 	std::atomic<unsigned int>	closing;

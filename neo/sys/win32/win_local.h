@@ -59,6 +59,15 @@ void	IN_DeactivateMouse();
 void	IN_ActivateMouse();
 
 void	IN_Frame();
+bool	IN_IsRawMouseActive();
+bool	IN_IsRawMouseGrabbed();
+void	IN_HandleRawInputMessage( LPARAM lParam );
+void	IN_DrainRawInputBuffer();
+void	IN_UpdateRawMouseClip();
+
+void	GLimp_OnDisplayChanged();
+
+extern idCVar in_rawMouse;
 
 void	DisableTaskKeys( BOOL bDisable, BOOL bBeep, BOOL bTaskMgr );
 
@@ -78,6 +87,8 @@ struct Win32Vars_t
 	bool			mouseReleased;		// when the game has the console down or is doing a long operation
 	bool			movingWindow;		// inhibit mouse grab when dragging the window
 	bool			mouseGrabbed;		// current state of grab and hide
+	bool			rawMouseRegistered;	// WM_INPUT mouse device registered
+	bool			rawMouseActive;		// using RawInput instead of DirectInput8 for mouse
 
 	OSVERSIONINFOEX	osversion;
 

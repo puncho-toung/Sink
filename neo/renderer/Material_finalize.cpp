@@ -176,7 +176,14 @@ static int R_GlowStageMark( const shaderStage_t* stage, bool lit, bool doubtName
 	{
 		return GLOW_MARK_VIDEO;
 	}
-	if( src != GLS_SRCBLEND_ONE || dst != GLS_DSTBLEND_ONE )
+	// WP-E1 / Sprite-Emissive: an explicit `emissive' stage is the author saying the surface emits, so neither the
+	// additive blend-mode gate (e.g. gl_src_alpha, gl_one or unlit blend blend) nor the name's doubt shuts it;
+	// "noGlow" and R_GlowStageNever above still keep it out.
+	if( stage->isEmissive != 0 )
+	{
+		return lit ? GLOW_MARK_SELFLIT : GLOW_MARK_UNLIT_ADD;
+	}
+	if( ( src != GLS_SRCBLEND_ONE && src != GLS_SRCBLEND_SRC_ALPHA ) || dst != GLS_DSTBLEND_ONE )
 	{
 		return GLOW_MARK_NONE;
 	}
@@ -184,9 +191,7 @@ static int R_GlowStageMark( const shaderStage_t* stage, bool lit, bool doubtName
 	{
 		return GLOW_MARK_SELFLIT;
 	}
-	// WP-E1: an explicit `emissive' stage is the author saying the surface emits, so the name's doubt does not shut it:
-	// it reaches the glow mask on the same terms as any other unlit additive stage. "noGlow" above still keeps it out
-	if( stage->isEmissive == 0 && ( doubtName || ( image != NULL && R_GlowDoubtName( image->GetName() ) ) ) )
+	if( doubtName || ( image != NULL && R_GlowDoubtName( image->GetName() ) ) )
 	{
 		return GLOW_MARK_NONE;
 	}
@@ -1198,6 +1203,15 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	}
 	// ---- END WP-RETRO ----
 
+	// ---- WP-RR10: retroEyeGlow shares rpDiffuseModifier.w sign with retroreflective ----
+	if( TestMaterialFlag( MF_RETRO_EYE_GLOW ) && retroEyeGlow > 0.0f && TestMaterialFlag( MF_RETROREFLECTIVE ) && retroWeight > 0.0f )
+	{
+		common->Warning( "material '%s': 'retroEyeGlow' is mutually exclusive with 'retroreflective'; 'retroEyeGlow' ignored", GetName() );
+		ClearMaterialFlag( MF_RETRO_EYE_GLOW );
+		retroEyeGlow = 0.0f;
+	}
+	// ---- END WP-RR10 ----
+
 	// ---- WP-DL0 ( Wave 3D ): dual-layer Form (c) validation ( opaque/perforated 1-interaction Forward+ only; SSR allowed ) ----
 	if( TestMaterialFlag( MF_DUAL_LAYER ) )
 	{
@@ -1451,6 +1465,95 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	}
 	// ---- TRACK K end ----
 
+	// ---- WP-RR10: Dual-Phase FLOWMAP & Sludge validation ----
+	if( TestMaterialFlag( MF_SLUDGE ) && ( !TestMaterialFlag( MF_FLOWMAP ) || flowMapImage == NULL ) )
+	{
+		common->Warning( "material '%s': 'sludgeMap' requires 'flowMap'; ignored", GetName() );
+		ClearMaterialFlag( MF_SLUDGE );
+		sludgeMapImage = NULL;
+	}
+	if( TestMaterialFlag( MF_FLOWMAP ) )
+	{
+		if( flowMapImage == NULL )
+		{
+			ClearMaterialFlag( MF_FLOWMAP );
+			ClearMaterialFlag( MF_SLUDGE );
+			flowNoiseImage = NULL;
+			sludgeMapImage = NULL;
+		}
+		else if( TestMaterialFlag( MF_REFRACT ) )
+		{
+			// Translucent refractive water/sludge surface: valid!
+			flowParams.y = Max( flowParams.y, 0.05f );
+#if !defined( DMAP )
+			if( flowNoiseImage == NULL )
+			{
+				flowNoiseImage = globalImages->blueNoiseImage256;
+			}
+#endif
+		}
+		else if( coverage != MC_TRANSLUCENT )
+		{
+			bool flowOk = true;
+			const bool retroActive = TestMaterialFlag( MF_RETROREFLECTIVE ) && retroWeight > 0.0f;
+			if( TestMaterialFlag( MF_DUAL_LAYER ) || TestMaterialFlag( MF_UNLIT ) || TestMaterialFlag( MF_DECAL_NORMALS )
+				|| TestMaterialFlag( MF_PPR ) || TestMaterialFlag( MF_SSS ) || HasActiveSlotFamily() || retroActive )
+			{
+				common->Warning( "material '%s': opaque 'flowMap' is mutually exclusive with 'dualHeightBlend', 'unlit', 'decalNormals', 'ppr', 'subsurface'/'transmission', 'slot', and 'retroreflective'; ignored", GetName() );
+				flowOk = false;
+			}
+			else
+			{
+				int counts[3] = { 0, 0, 0 };
+				for( i = 0; i < numStages; i++ )
+				{
+					counts[0] += ( pd->parseStages[i].lighting == SL_BUMP ) ? 1 : 0;
+					counts[1] += ( pd->parseStages[i].lighting == SL_DIFFUSE ) ? 1 : 0;
+					counts[2] += ( pd->parseStages[i].lighting == SL_SPECULAR ) ? 1 : 0;
+				}
+				if( counts[0] > 1 || counts[1] > 1 || counts[2] > 1 || ( counts[0] + counts[1] + counts[2] == 0 ) )
+				{
+					common->Warning( "material '%s': opaque 'flowMap' needs one lit interaction ( %i bump, %i diffuse, %i specular ); ignored", GetName(), counts[0], counts[1], counts[2] );
+					flowOk = false;
+				}
+				else if( deform != DFRM_NONE || !R_EvaluateCanForwardList( pd->parseStages, numStages, pd->shaderOps, numOps, pd->shaderRegisters, numRegisters ) )
+				{
+					common->Warning( "material '%s': opaque 'flowMap' requires Forward+-eligible single-interaction base stages without deform or vertexColor/texmatrix; ignored", GetName() );
+					flowOk = false;
+				}
+			}
+			if( !flowOk )
+			{
+				ClearMaterialFlag( MF_FLOWMAP );
+				ClearMaterialFlag( MF_SLUDGE );
+				flowMapImage = NULL;
+				flowNoiseImage = NULL;
+				sludgeMapImage = NULL;
+			}
+			else
+			{
+				flowParams.y = Max( flowParams.y, 0.05f );
+				SetMaterialFlag( MF_FORWARD );
+#if !defined( DMAP )
+				if( flowNoiseImage == NULL )
+				{
+					flowNoiseImage = globalImages->blueNoiseImage256;
+				}
+#endif
+			}
+		}
+		else
+		{
+			common->Warning( "material '%s': translucent 'flowMap' requires 'program refract'; ignored", GetName() );
+			ClearMaterialFlag( MF_FLOWMAP );
+			ClearMaterialFlag( MF_SLUDGE );
+			flowMapImage = NULL;
+			flowNoiseImage = NULL;
+			sludgeMapImage = NULL;
+		}
+	}
+	// ---- END WP-RR10 ----
+
 	// ---- WP-BC7-SLOTS ( Stage 2 ): validate metallic / diffuseSlot / specSlot against the final material ----
 	{
 		bool anyAlphaTest = false;
@@ -1476,9 +1579,9 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 		const bool anySlotKeyword = diffuseSlotMode != DIFFUSE_SLOT_NONE || specGSlotMode != SPEC_G_SLOT_METALLIC || metallicOverride >= 0.0f;
 		if( anySlotKeyword && ( coverage == MC_TRANSLUCENT || TestMaterialFlag( MF_UNLIT ) || TestMaterialFlag( MF_DUAL_LAYER )
-								|| TestMaterialFlag( MF_DECAL_NORMALS ) || TestMaterialFlag( MF_REFRACT ) ) )
+								|| TestMaterialFlag( MF_FLOWMAP ) || TestMaterialFlag( MF_DECAL_NORMALS ) || TestMaterialFlag( MF_REFRACT ) ) )
 		{
-			common->Warning( "material '%s': 'metallic' / 'diffuseSlot' / 'specSlot' require an opaque/perforated lit PBR material without 'unlit', 'dualHeightBlend', 'decalNormals', or 'program refract'; ignored", GetName() );
+			common->Warning( "material '%s': 'metallic' / 'diffuseSlot' / 'specSlot' require an opaque/perforated lit PBR material without 'unlit', 'dualHeightBlend', 'flowMap', 'decalNormals', or 'program refract'; ignored", GetName() );
 			diffuseSlotMode = DIFFUSE_SLOT_NONE;
 			specGSlotMode = SPEC_G_SLOT_METALLIC;
 			metallicOverride = -1.0f;
@@ -1593,6 +1696,66 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	*/
 
+	// ---- WP-SFX4 (Lane A): Synthesize canonical SL_AMBIENT stage for pure-sprite fxVolumeSpec materials ----
+	// Runs BEFORE WP-E1 emissive finalization, BEFORE WP-EMISSIVE colorUsesEntityParms DAG walk, and BEFORE R_GlowStageMark.
+	if( fxVolumeSpec != NULL && numStages == 0 && fxVolumeSpec->spriteImage != NULL
+			&& fxVolumeSpec->bottom.type == FX_LAYER_NONE && fxVolumeSpec->top.type == FX_LAYER_NONE
+			&& ( fxVolumeSpec->blendMode == FX_BLEND_ADD || fxVolumeSpec->blendMode == FX_BLEND_ALPHA ) )
+	{
+		shaderStage_t& st = pd->parseStages[0];
+		ClearStage( &st );
+		st.lighting = SL_AMBIENT;
+		st.vertexColor = SVC_MODULATE;
+		st.texture.texgen = TG_EXPLICIT;
+		st.texture.dynamic = DI_STATIC;
+		st.texture.image = fxVolumeSpec->spriteImage;
+		const bool isAdd = ( fxVolumeSpec->blendMode == FX_BLEND_ADD );
+		st.drawStateBits = GLS_DEPTHMASK | ( isAdd
+				? ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE )
+				: ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA ) );
+		st.color.registers[0] = EXP_REG_PARM0;
+		st.color.registers[1] = EXP_REG_PARM1;
+		st.color.registers[2] = EXP_REG_PARM2;
+		st.color.registers[3] = EXP_REG_PARM3;
+		pd->stageColorExplicit[0] = true;
+		pd->registersAreConstant = false;
+
+		numStages = 1;
+		numAmbientStages = 1;
+		cullType = CT_TWO_SIDED;
+		coverage = MC_TRANSLUCENT;
+		sort = SS_MEDIUM;
+		softParticleDistance = fxVolumeSpec->depthFeather;
+		isFxSpriteLaneA = true;
+
+		// F2 P0-7: enable bloom gate for Lane A additive or explicit-emissive fxSprite unless explicitly opted out via noGlow
+		if( ( isAdd || pd->hasEmissive ) && glowKey == GLOW_KEY_NONE )
+		{
+			glowKey = GLOW_KEY_GLOW;
+		}
+
+		if( spriteSheetSpec == NULL )
+		{
+			spriteSheetSpec = ( spriteSheetSpec_t* )Mem_Alloc( sizeof( spriteSheetSpec_t ), TAG_MATERIAL );
+		}
+		spriteSheetSpec->cols = ( uint16 )idMath::ClampInt( 1, 64, fxVolumeSpec->cols );
+		spriteSheetSpec->rows = ( uint16 )idMath::ClampInt( 1, 64, fxVolumeSpec->rows );
+		spriteSheetSpec->frameCount = ( uint16 )idMath::ClampInt( 1, ( int )spriteSheetSpec->cols * ( int )spriteSheetSpec->rows, fxVolumeSpec->frameCount );
+		switch( fxVolumeSpec->playMode )
+		{
+			case FX_PLAY_ONCE:		spriteSheetSpec->playMode = SPRITE_PLAY_ONCE;		break;
+			case FX_PLAY_PINGPONG:	spriteSheetSpec->playMode = SPRITE_PLAY_PINGPONG;	break;
+			case FX_PLAY_SHADERVAR:	spriteSheetSpec->playMode = SPRITE_PLAY_SCRUB;		break;
+			case FX_PLAY_LOOP:
+			default:				spriteSheetSpec->playMode = SPRITE_PLAY_LOOP;		break;
+		}
+		spriteSheetSpec->crossFade = fxVolumeSpec->crossFade ? 1 : 0;
+		spriteSheetSpec->fps = fxVolumeSpec->fps;
+		spriteSheetSpec->phase = fxVolumeSpec->phase;
+		spriteSheetSpec->scrubParm = ( uint8 )idMath::ClampInt( 0, MAX_ENTITY_SHADER_PARMS - 1, fxVolumeSpec->scrubParm );
+	}
+	// ---- END WP-SFX4 (Lane A) ----
+
 	// ---- WP-E1 ( Wave 2C ): the `emissive' keyword's finalization. It runs here, after the whole material is parsed,
 	// because the mask needs the specular stage the material may declare after the keyword, and a stage's colour can only
 	// be defaulted once the author's own colour words are known. It emits its registers before the ops and registers are
@@ -1601,33 +1764,77 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	{
 		const shaderStage_t*	specStage = NULL;
 		int						emissiveStageCount = 0;
+		bool					hasLitStage = false;
 
+		// Pass 1: additive ambient stages (ONE, ONE or SRC_ALPHA, ONE)
 		for( int e = 0 ; e < numStages ; e++ )
 		{
 			shaderStage_t* s = &pd->parseStages[e];
+			if( s->lighting == SL_DIFFUSE || s->lighting == SL_BUMP || s->lighting == SL_SPECULAR )
+			{
+				hasLitStage = true;
+			}
 			if( specStage == NULL && s->lighting == SL_SPECULAR )
 			{
 				specStage = s;
 			}
-			// an emissive stage is a plain additive ambient one: nothing lit, no program, no movie, surface coordinates
+			const uint64 src = s->drawStateBits & GLS_SRCBLEND_BITS;
+			const uint64 dst = s->drawStateBits & GLS_DSTBLEND_BITS;
+			const uint64 op = s->drawStateBits & GLS_BLENDOP_BITS;
 			if( s->lighting == SL_AMBIENT && s->newStage == NULL && s->texture.cinematic == NULL
 					&& s->texture.texgen == TG_EXPLICIT
-					&& ( s->drawStateBits & GLS_SRCBLEND_BITS ) == GLS_SRCBLEND_ONE
-					&& ( s->drawStateBits & GLS_DSTBLEND_BITS ) == GLS_DSTBLEND_ONE
-					&& ( s->drawStateBits & GLS_BLENDOP_BITS ) == GLS_BLENDOP_ADD )
+					&& ( src == GLS_SRCBLEND_ONE || src == GLS_SRCBLEND_SRC_ALPHA )
+					&& dst == GLS_DSTBLEND_ONE
+					&& op == GLS_BLENDOP_ADD )
 			{
 				s->isEmissive = 1;
 				emissiveStageCount++;
 			}
 		}
 
+		// Pass 2: fallback for unlit alpha-blended emissive sprites (e.g. blend blend particles/explosions or Lane A fxBlend alpha)
+		if( emissiveStageCount == 0 && !hasLitStage )
+		{
+			for( int e = 0 ; e < numStages ; e++ )
+			{
+				shaderStage_t* s = &pd->parseStages[e];
+				const uint64 src = s->drawStateBits & GLS_SRCBLEND_BITS;
+				const uint64 dst = s->drawStateBits & GLS_DSTBLEND_BITS;
+				const uint64 op = s->drawStateBits & GLS_BLENDOP_BITS;
+				if( s->lighting == SL_AMBIENT && s->newStage == NULL && s->texture.cinematic == NULL
+						&& s->texture.texgen == TG_EXPLICIT
+						&& ( src == GLS_SRCBLEND_SRC_ALPHA || src == GLS_SRCBLEND_ONE )
+						&& dst == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA
+						&& op == GLS_BLENDOP_ADD )
+				{
+					s->isEmissive = 1;
+					emissiveStageCount++;
+				}
+			}
+		}
+
 		emissiveSpecImage = ( specStage != NULL ) ? specStage->texture.image : NULL;
-		if( specStage != NULL && specStage->texture.hasMatrix )
+		if( pd->hasEmissiveMask && pd->emissiveMaskMode != EMISSIVE_MASK_NONE && specStage != NULL && specStage->texture.hasMatrix )
 		{
 			common->Warning( "material '%s': emissiveMask reads specular map at glow stage coordinates; specular stage texture matrix ignored", GetName() );
 		}
 
-		if( emissiveStageCount == 0 )
+		if( emissiveStageCount == 0 && fxVolumeSpec != NULL && !isFxSpriteLaneA )
+		{
+			// Lane B FxVolume emissive support: emit registers directly without warning
+			emissiveBaseReg = pd->emissiveExprReg;
+			const int scaleFactor = EmitOp( GetExpressionConstant( 1.0f ), EXP_REG_PARM6, OP_TYPE_ADD );
+			emissiveScaleReg = EmitOp( pd->emissiveExprReg, scaleFactor, OP_TYPE_MULTIPLY );
+			emissiveBakeReg = EmitOp( GetExpressionConstant( 1.0f ), EXP_REG_PARM10, OP_TYPE_ADD );
+			pd->registersAreConstant = false;
+			emissiveMaskMode = EMISSIVE_MASK_NONE;
+			emissiveMaskStrength = 0.0f;
+			if( glowKey == GLOW_KEY_NONE )
+			{
+				glowKey = GLOW_KEY_GLOW;
+			}
+		}
+		else if( emissiveStageCount == 0 )
 		{
 			// nothing to scale: leave the three registers at -1, so IsEmissive() stays false
 			common->Warning( "material '%s': 'emissive' has no additive ambient stage", GetName() );
@@ -1654,8 +1861,9 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			emissiveScaleReg = EmitOp( pd->emissiveExprReg, scaleFactor, OP_TYPE_MULTIPLY );
 			emissiveBakeReg = EmitOp( GetExpressionConstant( 1.0f ), EXP_REG_PARM10, OP_TYPE_ADD );
 			pd->registersAreConstant = false;
-			emissiveMaskMode = ( byte )( pd->hasEmissiveMask ? pd->emissiveMaskMode : EMISSIVE_MASK_AUTO );
-			emissiveMaskStrength = pd->hasEmissiveMask ? pd->emissiveMaskStrength : 1.0f;
+			// WP-EMISSIVE (SFX-D1): omitted emissiveMask defaults to EMISSIVE_MASK_NONE (0.0 strength); explicit declarations keep their mode/strength
+			emissiveMaskMode = ( byte )( pd->hasEmissiveMask ? pd->emissiveMaskMode : EMISSIVE_MASK_NONE );
+			emissiveMaskStrength = pd->hasEmissiveMask ? pd->emissiveMaskStrength : 0.0f;
 		}
 	}
 	// ---- END WP-E1 ----
@@ -1695,6 +1903,96 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	}
 	// ---- END WP-DEC1 ----
+
+#if !defined( DMAP )
+	// ---- WP-SFX1 (P1-7 / R2 P1-4): ensure spriteSheet stage textures use TR_CLAMP (preserving filter & usage, keeping retail TD_DEFAULT) ----
+	if( spriteSheetSpec != NULL )
+	{
+		for( i = 0; i < numStages; i++ )
+		{
+			shaderStage_t& ss = pd->parseStages[i];
+			idImage* img = ss.texture.image;
+			if( ss.lighting != SL_AMBIENT || img == NULL || ss.texture.cinematic != NULL
+					|| ss.texture.dynamic != DI_STATIC || ss.texture.texgen != TG_EXPLICIT )
+			{
+				continue;
+			}
+			const char* imgName = img->GetName();
+			if( imgName == NULL || imgName[0] == '\0' || imgName[0] == '_' || img->GetCubeFiles() != CF_2D )
+			{
+				continue;
+			}
+			if( img->GetRepeat() != TR_CLAMP )
+			{
+				idImage* clamped = globalImages->ImageFromFile( imgName, img->GetFilter(), TR_CLAMP, img->GetUsage(), CF_2D );
+				if( clamped != NULL )
+				{
+					ss.texture.image = clamped;
+				}
+			}
+		}
+	}
+	// ---- END WP-SFX1 ----
+#endif
+
+	// ---- WP-EMISSIVE (SFX-D2): classify whether each stage's RGB color expression depends on entity _color (EXP_REG_PARM0..2) ----
+	// Computed AFTER implicit emissive EXP_REG_PARM0..2 assignment and BEFORE R_GlowStageMark.
+	{
+		bool regUsesEntityColor[MAX_EXPRESSION_REGISTERS];
+		const int regCount = Min( numRegisters, MAX_EXPRESSION_REGISTERS );
+		memset( regUsesEntityColor, 0, regCount * sizeof( regUsesEntityColor[0] ) );
+		if( EXP_REG_PARM0 < regCount )
+		{
+			regUsesEntityColor[EXP_REG_PARM0] = true;
+		}
+		if( EXP_REG_PARM1 < regCount )
+		{
+			regUsesEntityColor[EXP_REG_PARM1] = true;
+		}
+		if( EXP_REG_PARM2 < regCount )
+		{
+			regUsesEntityColor[EXP_REG_PARM2] = true;
+		}
+		for( int opIdx = 0; opIdx < numOps; opIdx++ )
+		{
+			const expOp_t& op = pd->shaderOps[opIdx];
+			if( op.c < 0 || op.c >= regCount )
+			{
+				continue;
+			}
+			bool uses = false;
+			if( op.opType == OP_TYPE_TABLE )
+			{
+				if( op.b >= 0 && op.b < regCount )
+				{
+					uses = regUsesEntityColor[op.b];
+				}
+			}
+			else if( op.opType != OP_TYPE_SOUND )
+			{
+				if( op.a >= 0 && op.a < regCount && regUsesEntityColor[op.a] )
+				{
+					uses = true;
+				}
+				if( op.b >= 0 && op.b < regCount && regUsesEntityColor[op.b] )
+				{
+					uses = true;
+				}
+			}
+			regUsesEntityColor[op.c] = uses;
+		}
+		for( i = 0; i < numStages; i++ )
+		{
+			const int r0 = pd->parseStages[i].color.registers[0];
+			const int r1 = pd->parseStages[i].color.registers[1];
+			const int r2 = pd->parseStages[i].color.registers[2];
+			pd->parseStages[i].colorUsesEntityParms =
+				( r0 >= 0 && r0 < regCount && regUsesEntityColor[r0] ) ||
+				( r1 >= 0 && r1 < regCount && regUsesEntityColor[r1] ) ||
+				( r2 >= 0 && r2 < regCount && regUsesEntityColor[r2] );
+		}
+	}
+	// ---- END WP-EMISSIVE ----
 
 	// ---- WP-J21: each stage's glow mark, by the conservative rule ( R_GlowStageMark ) ----
 	for( i = 0 ; i < numStages ; i++ )

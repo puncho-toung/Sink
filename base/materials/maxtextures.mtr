@@ -37,6 +37,7 @@ textures/base_door/cold_door_ed
 
 textures/base_light/bulb_ed
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	
@@ -113,6 +114,7 @@ textures/base_trim/bluetex3k2_ed
 
 textures/base_light/trimlight_ed
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 
 	diffusemap	textures/base_light/trimlight_d.tga
@@ -181,6 +183,7 @@ textures/decals/sprinklercap_ed
 
 textures/lab/labwall1d_ed
 {
+	emissive 1.5
 	
 	bumpmap 		models/seneca/labtex/labwall1d_local.tga
 	diffusemap		models/seneca/labtex/labwall1d_d.tga
@@ -206,6 +209,7 @@ textures/architecture/offtrim01_ed
 
 textures/seneca/shinymonitor1_ed
 {
+	emissive 1.5
 	bumpmap			models/seneca/textures/shinymonitor1_local.tga
 	diffusemap			models/seneca/textures/shinymonitor1_d.tga
 	specularmap			models/seneca/textures/shinymonitor1_s.tga

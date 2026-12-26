@@ -496,7 +496,7 @@ legacy frustum fields and joint-space axis if a 1-save is loaded with the cvar o
 static void Weapon_ConfigureOrRestoreSpotEmitter( renderLight_t& rl, const idVec3& flashTarget, const idVec3& flashRight, const idVec3& flashUp, float flashRadius, bool isFlashlight, idMat3& outBeamFrame )
 {
 	const bool wasSpot = rl.emitter.enabled && rl.emitter.shape == EM_SPOT;
-	const float penumbra = isFlashlight ? 0.34f : 0.50f;
+	const float penumbra = isFlashlight ? 1.0f : 0.50f;
 	const float opticalStrength = isFlashlight ? 0.85f : 0.0f;
 	if( Game_ConfigureDynamicSpotEmitter( rl, flashTarget, flashRight, flashUp, outBeamFrame, 0.20f, penumbra, opticalStrength ) )
 	{
@@ -638,6 +638,17 @@ void idWeapon::Restore( idRestoreGame* savefile )
 		Game_ConfigureDynamicOmniEmitter( muzzleFlash );
 		Game_ConfigureDynamicOmniEmitter( worldMuzzleFlash );
 	}
+	idVec3 defFlashColor( 0.65f, 0.65f, 0.65f );
+	if( isFlashlightDef && weaponDef != NULL )
+	{
+		defFlashColor = weaponDef->dict.GetVector( "flashColor", "0.65 0.65 0.65" );
+		muzzleFlash.shaderParms[ SHADERPARM_RED ] = defFlashColor[0];
+		muzzleFlash.shaderParms[ SHADERPARM_GREEN ] = defFlashColor[1];
+		muzzleFlash.shaderParms[ SHADERPARM_BLUE ] = defFlashColor[2];
+		worldMuzzleFlash.shaderParms[ SHADERPARM_RED ] = defFlashColor[0];
+		worldMuzzleFlash.shaderParms[ SHADERPARM_GREEN ] = defFlashColor[1];
+		worldMuzzleFlash.shaderParms[ SHADERPARM_BLUE ] = defFlashColor[2];
+	}
 	if( !isFlashlightDef )
 	{
 		muzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
@@ -653,6 +664,10 @@ void idWeapon::Restore( idRestoreGame* savefile )
 	}
 
 	savefile->ReadVec3( flashColor );
+	if( isFlashlightDef && weaponDef != NULL )
+	{
+		flashColor = defFlashColor;
+	}
 	savefile->ReadInt( muzzleFlashEnd );
 	savefile->ReadInt( flashTime );
 
@@ -1282,7 +1297,7 @@ void idWeapon::GetWeaponDef( const char* objectname, int ammoinclip )
 		muzzleFlash.up									= flashUp;
 		muzzleFlash.right								= flashRight;
 		muzzleFlash.end									= flashTarget;
-		Game_ConfigureDynamicSpotEmitter( muzzleFlash, flashTarget, flashRight, flashUp, flashBeamFrame, 0.20f, isFlashlightDef ? 0.34f : 0.50f, isFlashlightDef ? 0.85f : 0.0f );
+		Game_ConfigureDynamicSpotEmitter( muzzleFlash, flashTarget, flashRight, flashUp, flashBeamFrame, 0.20f, isFlashlightDef ? 1.0f : 0.50f, isFlashlightDef ? 0.85f : 0.0f );
 	}
 	else if( flashRadius > 0.0f )
 	{
@@ -1683,7 +1698,7 @@ void idWeapon::UpdateFlashPosition()
 			if( isFlashlightDef )
 			{
 				const bool wantOptical = g_flashlightOpticalPattern.GetBool();
-				muzzleFlash.emitter.penumbra = 0.34f;
+				muzzleFlash.emitter.penumbra = 1.0f;
 				muzzleFlash.emitter.pattern = wantOptical ? EMP_OPTICAL : EMP_NONE;
 				muzzleFlash.emitter.patternStrength = wantOptical ? 0.85f : 0.0f;
 				muzzleFlash.emitter.patternScale = 1.0f;
@@ -1701,7 +1716,7 @@ void idWeapon::UpdateFlashPosition()
 			if( isFlashlightDef )
 			{
 				const bool wantOptical = g_flashlightOpticalPattern.GetBool();
-				worldMuzzleFlash.emitter.penumbra = 0.34f;
+				worldMuzzleFlash.emitter.penumbra = 1.0f;
 				worldMuzzleFlash.emitter.pattern = wantOptical ? EMP_OPTICAL : EMP_NONE;
 				worldMuzzleFlash.emitter.patternStrength = wantOptical ? 0.85f : 0.0f;
 				worldMuzzleFlash.emitter.patternScale = 1.0f;
@@ -1738,7 +1753,9 @@ void idWeapon::MuzzleFlashLight()
 	worldMuzzleFlash.shaderParms[ SHADERPARM_DIVERSITY ]	= renderEntity.shaderParms[ SHADERPARM_DIVERSITY ];
 
 	// the light will be removed at this time
-	muzzleFlashEnd = gameLocal.time + flashTime;
+	// WP-RR8 (T1.2): ensure transient muzzle flashes keep at least 16 ms (~1 60 Hz frame) of display persistence at 120-360+ Hz
+	const int effectiveFlashMs = ( !lightOn && flashTime > 0 && flashTime < 16 ) ? 16 : flashTime;
+	muzzleFlashEnd = gameLocal.time + effectiveFlashMs;
 
 	if( muzzleFlashHandle != -1 )
 	{

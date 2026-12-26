@@ -106,6 +106,7 @@ bool DeviceManager::CreateWindowDeviceAndSwapChain( const glimpParms_t& parms, c
 	m_DeviceParams.backBufferWidth = parms.width;
 	m_DeviceParams.backBufferHeight = parms.height;
 	m_DeviceParams.backBufferSampleCount = parms.multiSamples;
+	m_RequestedVSync = r_swapInterval.GetInteger();
 	m_DeviceParams.vsyncEnabled = m_RequestedVSync;
 	m_DeviceParams.enableRayTracingExtensions = r_rayTracing.GetBool() || r_bakeRayTracing.GetBool();	// TRACK J ( WP-J33 ) + WP-RTSSR
 
@@ -123,8 +124,13 @@ void DeviceManager::UpdateWindowSize( const glimpParms_t& parms )
 
 	if( int( m_DeviceParams.backBufferWidth ) != parms.width ||
 			int( m_DeviceParams.backBufferHeight ) != parms.height ||
-			( m_DeviceParams.vsyncEnabled != m_RequestedVSync && GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN ) )
+			( ( m_DeviceParams.vsyncEnabled != m_RequestedVSync || NeedsSwapChainRecreate() ) && GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN ) )
 	{
+		if( parms.width <= 0 || parms.height <= 0 || !CanResizeSwapChain() )
+		{
+			return;
+		}
+
 		// window is not minimized, and the size has changed
 
 		BackBufferResizing();

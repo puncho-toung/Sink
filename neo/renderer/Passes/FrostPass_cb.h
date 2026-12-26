@@ -25,9 +25,9 @@ GNU General Public License for more details.
 // WP-J15 ( Wave 4C ): push constants for builtin/post/frost_down.ps.hlsl ( 64 bytes, 16-byte aligned ).
 struct FrostDownConstants
 {
-	idVec4	srcRect;		// xy = viewport origin in source pixels, zw = viewport size in source pixels
-	idVec4	srcInvSize;		// xy = 1 / srcTexW, 1 / srcTexH; zw = minU, minV clamp in source UV
-	idVec4	srcMaxUV;		// xy = maxU, maxV clamp in source UV; zw = dstW, dstH ( mip dimensions )
-	idVec4	pad;			// unused ( 0 )
+	idVec4	srcRect;		// xy = scissor/clamp origin in source pixels, zw = scissor/clamp size in source pixels
+	idVec4	srcInvSize;		// FIRST=0: xy = 1/srcTexW, 1/srcTexH, zw = minU, minV; FIRST=1: xy = fullVpOrigin, zw = invFullVpSize
+	idVec4	srcMaxUV;		// FIRST=0: xy = maxU, maxV; FIRST=1: xy = obliqueTerms (P[2]/P[0], P[6]/P[5]); zw = dstW, dstH
+	idVec4	pad;			// FIRST=1: x = depthValid (0/1), y = weaponDepthThresh, z = projZScale, w = projZOffset
 };
 compile_time_assert( sizeof( FrostDownConstants ) == 64 );

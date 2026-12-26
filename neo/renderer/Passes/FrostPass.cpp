@@ -129,6 +129,75 @@ void FrostPass::ReleaseImages()
 	ReleaseChain( true );
 }
 
+void FrostPass::ResetForLevelLoad()
+{
+	// WP-SFX5 (P0-8): clear external binding set & raw input pointers while preserving compiled Frost PSOs
+	m_FirstSet.Reset();
+	m_CachedSource = NULL;
+	m_CachedDepth = NULL;
+	m_UsedThisFrame = false;
+	m_IdleFrames = 0;
+}
+
+void FrostPass::WarmUpPipelines()
+{
+	if( m_Dead || !m_Device )
+	{
+		return;
+	}
+	bool needPipelines = ( !m_FirstPipeline );
+	for( int m = 1; m < FROST_MIP_LEVELS && !needPipelines; m++ )
+	{
+		needPipelines = ( !m_DownPipelines[m - 1] );
+	}
+	if( !needPipelines )
+	{
+		return;
+	}
+	nvrhi::TextureDesc dummyDesc;
+	dummyDesc.dimension = nvrhi::TextureDimension::Texture2D;
+	dummyDesc.width = 1u;
+	dummyDesc.height = 1u;
+	dummyDesc.mipLevels = 1u;
+	dummyDesc.format = m_ChainFormat;
+	dummyDesc.isRenderTarget = true;
+	dummyDesc.initialState = nvrhi::ResourceStates::RenderTarget;
+	dummyDesc.keepInitialState = true;
+	dummyDesc.debugName = "Frost/WarmDummy";
+	nvrhi::TextureHandle dummyTex = m_Device->createTexture( dummyDesc );
+	if( !dummyTex )
+	{
+		return;
+	}
+	nvrhi::FramebufferHandle dummyFB = m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( dummyTex ) );
+	if( !dummyFB )
+	{
+		return;
+	}
+	nvrhi::GraphicsPipelineDesc psoDesc;
+	psoDesc.VS = m_VS;
+	psoDesc.primType = nvrhi::PrimitiveType::TriangleStrip;
+	psoDesc.renderState.rasterState.setCullNone();
+	psoDesc.renderState.depthStencilState.depthTestEnable = false;
+	psoDesc.renderState.depthStencilState.depthWriteEnable = false;
+	psoDesc.renderState.depthStencilState.stencilEnable = false;
+	psoDesc.bindingLayouts = { m_FirstLayout };
+	if( !m_FirstPipeline )
+	{
+		psoDesc.PS = m_FirstPS;
+		m_FirstPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummyFB );
+	}
+	psoDesc.bindingLayouts = { m_Layout };
+	psoDesc.PS = m_DownPS;
+	for( int m = 1; m < FROST_MIP_LEVELS; m++ )
+	{
+		if( !m_DownPipelines[m - 1] )
+		{
+			m_DownPipelines[m - 1] = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, dummyFB );
+		}
+	}
+}
+
 void FrostPass::BeginFrame()
 {
 	m_UsedThisFrame = false;
@@ -230,7 +299,7 @@ bool FrostPass::EnsureChain( int srcTexW, int srcTexH )
 		if( !m_FirstPipeline )
 		{
 			psoDesc.PS = m_FirstPS;
-			m_FirstPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[0] );
+			m_FirstPipeline = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_Frames[0] );
 		}
 		psoDesc.bindingLayouts = { m_Layout };
 		psoDesc.PS = m_DownPS;
@@ -239,7 +308,7 @@ bool FrostPass::EnsureChain( int srcTexW, int srcTexH )
 		{
 			if( !m_DownPipelines[m - 1] )
 			{
-				m_DownPipelines[m - 1] = m_Device->createGraphicsPipeline( psoDesc, m_Frames[m] );
+				m_DownPipelines[m - 1] = R_CreateGraphicsPipelineTimed( m_Device, psoDesc, m_Frames[m] );
 			}
 			if( !m_DownPipelines[m - 1] )
 			{
@@ -401,21 +470,33 @@ nvrhi::ITexture* FrostPass::Render( nvrhi::ICommandList* commandList,
 	OPTICK_GPU_EVENT( "Frost_Prefilter" );
 	renderLog.OpenBlock( "Frost_Prefilter" );
 
-	// Mip 0: 16 integer Load taps with per-texel NaN/Inf/neg scrub + A-m2 depth/weapon rejection.
+	// Mip 0: 16 integer Load taps with per-texel NaN/Inf/neg scrub + A-m2 depth/weapon rejection + WP-RR0 (T1.1) oblique depth decode.
 	{
+		const int fullVpX = viewDef->viewport.x1;
+		const int fullVpY = viewDef->viewport.y1;
+		const int fullVpW = Max( 1, viewDef->viewport.x2 - viewDef->viewport.x1 + 1 );
+		const int fullVpH = Max( 1, viewDef->viewport.y2 - viewDef->viewport.y1 + 1 );
+		const float projX = viewDef->projectionMatrix[0 * 4 + 0];
+		const float projY = viewDef->projectionMatrix[1 * 4 + 1];
+		const float obliqueX = ( fabsf( projX ) > 1e-6f ) ? ( viewDef->projectionMatrix[0 * 4 + 2] / projX ) : 0.0f;
+		const float obliqueY = ( fabsf( projY ) > 1e-6f ) ? ( viewDef->projectionMatrix[1 * 4 + 2] / projY ) : 0.0f;
+		const float projZOffset = viewDef->projectionMatrix[2 * 4 + 2]
+								  - obliqueX * viewDef->projectionMatrix[2 * 4 + 0]
+								  - obliqueY * viewDef->projectionMatrix[2 * 4 + 1];
+		const float projZScale = viewDef->projectionMatrix[3 * 4 + 2];
+
 		FrostDownConstants cb = {};
 		cb.srcRect.Set( ( float )vpX, ( float )vpY, ( float )vpW, ( float )vpH );
-		cb.srcInvSize.Set( 1.0f / ( float )srcW, 1.0f / ( float )srcH, 0.0f, 0.0f );
-		cb.srcMaxUV.Set( ( float )srcW, ( float )srcH, ( float )m_MipW[0], ( float )m_MipH[0] );
+		cb.srcInvSize.Set( ( float )fullVpX, ( float )fullVpY, 1.0f / ( float )fullVpW, 1.0f / ( float )fullVpH );
+		cb.srcMaxUV.Set( obliqueX, obliqueY, ( float )m_MipW[0], ( float )m_MipH[0] );
 		const float weaponThresh =
 #if ID_REVERSED_Z
 			0.75f;
 #else
 			0.25f;
 #endif
-		const float projZScale = viewDef->projectionMatrix[3 * 4 + 2];
-		const float projZOffset = viewDef->projectionMatrix[2 * 4 + 2];
-		cb.pad.Set( depthValid ? 1.0f : 0.0f, weaponThresh, projZScale, projZOffset );
+		const float effWeaponThresh = ( viewDef->isSubview || viewDef->isObliqueProjection ) ? 0.0f : weaponThresh;
+		cb.pad.Set( depthValid ? 1.0f : 0.0f, effWeaponThresh, projZScale, projZOffset );
 		DrawMip( commandList, m_FirstPipeline, m_FirstSet, 0, nvrhi::Rect( rx0[0], rx1[0], ry0[0], ry1[0] ), cb );
 	}
 

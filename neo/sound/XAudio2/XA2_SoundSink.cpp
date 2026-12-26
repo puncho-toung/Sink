@@ -63,12 +63,16 @@ HRESULT GetAudioDeviceDetails( _In_ IMMDevice* immDevice, _Out_ AudioDevice* pIn
 
 	if( SUCCEEDED( hResult ) )
 	{
-		assert( varId.vt == VT_LPWSTR );
-		assert( varName.vt == VT_LPWSTR );
-
-		// Now save somewhere the device display name & id
-		pInfo->name = varName.pwszVal;
-		pInfo->id = varId.pwszVal;
+		if( varId.vt == VT_LPWSTR && varId.pwszVal != nullptr && varName.vt == VT_LPWSTR && varName.pwszVal != nullptr )
+		{
+			// Now save somewhere the device display name & id
+			pInfo->name = varName.pwszVal;
+			pInfo->id = varId.pwszVal;
+		}
+		else
+		{
+			hResult = E_FAIL;
+		}
 	}
 
 	PropVariantClear( &varName );
@@ -157,6 +161,90 @@ std::vector<AudioDevice> EnumerateAudioDevices( _Out_opt_ AudioDevice* defaultDe
 
 	return std::move( vAudioDevices );
 }
+
+class XA2EndpointNotificationClient final : public IMMNotificationClient
+{
+public:
+	XA2EndpointNotificationClient() : refCount( 1 ), defaultChanged( false ), stateChanged( false ) {}
+
+	HRESULT STDMETHODCALLTYPE QueryInterface( REFIID riid, void** ppvObject ) override
+	{
+		if( ppvObject == nullptr )
+		{
+			return E_POINTER;
+		}
+		if( riid == IID_IUnknown || riid == __uuidof( IMMNotificationClient ) )
+		{
+			*ppvObject = static_cast<IMMNotificationClient*>( this );
+			AddRef();
+			return S_OK;
+		}
+		*ppvObject = nullptr;
+		return E_NOINTERFACE;
+	}
+
+	ULONG STDMETHODCALLTYPE AddRef() override
+	{
+		return ( ULONG )( refCount.fetch_add( 1, std::memory_order_relaxed ) + 1 );
+	}
+
+	ULONG STDMETHODCALLTYPE Release() override
+	{
+		const LONG count = refCount.fetch_sub( 1, std::memory_order_acq_rel ) - 1;
+		if( count == 0 )
+		{
+			delete this;
+			return 0;
+		}
+		return ( ULONG )count;
+	}
+
+	HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged( EDataFlow flow, ERole role, LPCWSTR ) override
+	{
+		if( flow == eRender && role == eConsole )
+		{
+			defaultChanged.store( true, std::memory_order_release );
+		}
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE OnDeviceStateChanged( LPCWSTR, DWORD ) override
+	{
+		stateChanged.store( true, std::memory_order_release );
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE OnDeviceAdded( LPCWSTR ) override
+	{
+		stateChanged.store( true, std::memory_order_release );
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE OnDeviceRemoved( LPCWSTR ) override
+	{
+		stateChanged.store( true, std::memory_order_release );
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE OnPropertyValueChanged( LPCWSTR, const PROPERTYKEY ) override
+	{
+		return S_OK;
+	}
+
+	bool Consume()
+	{
+		const bool def = defaultChanged.exchange( false, std::memory_order_acq_rel );
+		const bool st = stateChanged.exchange( false, std::memory_order_acq_rel );
+		return def || st;
+	}
+
+private:
+	~XA2EndpointNotificationClient() = default;
+
+	std::atomic<LONG>	refCount;
+	std::atomic<bool>	defaultChanged;
+	std::atomic<bool>	stateChanged;
+};
 #endif
 
 void idSoundSink_XAudio2::ListDevices( const idCmdArgs& args )
@@ -309,7 +397,7 @@ void idSoundSink_XAudio2::ListDevices( const idCmdArgs& args )
 }
 
 //puncho - DL8b2: no closing buffer, no glitch yet (the counts run for the program's life, across restarts)
-idSoundSink_XAudio2::idSoundSink_XAudio2() : lost( false ), closing( SND_MIX_CLOSE_NONE ), shortPasses( 0 ), refused( 0 ), errors( 0 )
+idSoundSink_XAudio2::idSoundSink_XAudio2() : lost( false ), criticalErrorHr( S_OK ), closing( SND_MIX_CLOSE_NONE ), shortPasses( 0 ), refused( 0 ), errors( 0 )
 {
 	owner = NULL;
 	pXAudio2 = NULL;
@@ -318,13 +406,25 @@ idSoundSink_XAudio2::idSoundSink_XAudio2() : lost( false ), closing( SND_MIX_CLO
 	buffers = NULL;
 	nextBuffer = outputChannels = channelMask = 0;
 	classicInitialized = false;
+#if defined(USE_WINRT)
+	pNotifyEnum = nullptr;
+	pNotifyClient = nullptr;
+	openedExplicitPreference = false;
+	endpointWentEmpty = false;
+#endif
 	deviceGlitchesClosed = 0;
 }
+
+idSoundSink_XAudio2::~idSoundSink_XAudio2() = default;
 
 bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 {
 	assert( pXAudio2 == NULL );
 	owner = owner_;
+#if defined(USE_WINRT)
+	endpointWentEmpty = false;
+#endif
+	criticalErrorHr.store( S_OK, std::memory_order_relaxed );
 	lost.store( false, std::memory_order_seq_cst );
 	closing.store( SND_MIX_CLOSE_NONE, std::memory_order_seq_cst );	//puncho - DL8b2 (AXDL6R2-1): no request's buffer
 	DWORD xAudioCreateFlags = 0;
@@ -348,6 +448,7 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 			if( FAILED( XAudio2Create( &pXAudio2, xAudioCreateFlags, xAudioProcessor ) ) )
 			{
 				idLib::Warning( "Failed to create XAudio2 engine.  Try installing the latest DirectX." );
+				Close();
 				return false;
 			}
 		}
@@ -356,6 +457,7 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 // RB end
 		{
 			idLib::Warning( "Failed to create XAudio2 engine.  Try installing the latest DirectX." );
+			Close();
 			return false;
 		}
 	}
@@ -402,13 +504,29 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 			selectedDevice = vAudioDevices[0];
 		}
 
-		if( SUCCEEDED( pXAudio2->CreateMasteringVoice( &pMasterVoice,
+		const LPCWSTR targetDeviceId = ( !validPreference && !defaultDevice.id.empty() ) ? nullptr : selectedDevice.id.c_str();
+		LPCWSTR activeDeviceId = targetDeviceId;
+		HRESULT masterHr = pXAudio2->CreateMasteringVoice( &pMasterVoice,
+						   XAUDIO2_DEFAULT_CHANNELS,
+						   outputSampleRate,
+						   0,
+						   activeDeviceId,
+						   NULL,
+						   AudioCategory_GameEffects );
+		if( FAILED( masterHr ) && activeDeviceId == nullptr )
+		{
+			pMasterVoice = NULL;
+			activeDeviceId = selectedDevice.id.c_str();
+			masterHr = pXAudio2->CreateMasteringVoice( &pMasterVoice,
 					   XAUDIO2_DEFAULT_CHANNELS,
 					   outputSampleRate,
 					   0,
-					   selectedDevice.id.c_str(),
+					   activeDeviceId,
 					   NULL,
-					   AudioCategory_GameEffects ) ) )
+					   AudioCategory_GameEffects );
+		}
+
+		if( SUCCEEDED( masterHr ) )
 		{
 			XAUDIO2_VOICE_DETAILS deviceDetails;
 			pMasterVoice->GetVoiceDetails( &deviceDetails );
@@ -425,20 +543,25 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 				pMasterVoice->DestroyVoice();
 				pMasterVoice = NULL;
 				if( FAILED( pXAudio2->CreateMasteringVoice( &pMasterVoice, SND_MIX_MAX_OUT, outputSampleRate, 0,
-					selectedDevice.id.c_str(), NULL, AudioCategory_GameEffects ) ) )
+					activeDeviceId, NULL, AudioCategory_GameEffects ) ) )
 				{
 					idLib::Warning( "Failed to create 8-channel master voice" );
+					Close();
 					return false;
 				}
 				outputChannels = SND_MIX_MAX_OUT;
 				channelMask = SPEAKER_7POINT1_SURROUND;
 				pMasterVoice->SetVolume( DBtoLinear( s_volume_dB.GetFloat() ) );
 			}
+			openedDeviceId = selectedDevice.id;
+			openedDeviceName = selectedDevice.name;
+			openedExplicitPreference = validPreference;
 			idLib::Printf( "Using device: %S\n", selectedDevice.name.c_str() );
 		}
 		else
 		{
 			idLib::Warning( "Failed to create master voice" );
+			Close();
 			return false;
 		}
 	}
@@ -448,6 +571,7 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 	if( pXAudio2->GetDeviceCount( &deviceCount ) != S_OK || deviceCount == 0 )
 	{
 		idLib::Warning( "No audio devices found" );
+		Close();
 		return false;
 	}
 
@@ -487,6 +611,7 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 		// One way this could happen is if a device is removed between the loop and this line of code
 		// Highly unlikely but possible
 		idLib::Warning( "Failed to get device details" );
+		Close();
 		return false;
 	}
 
@@ -494,6 +619,7 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 	if( FAILED( pXAudio2->CreateMasteringVoice( &pMasterVoice, XAUDIO2_DEFAULT_CHANNELS, outputSampleRate, 0, preferredDevice, NULL ) ) )
 	{
 		idLib::Warning( "Failed to create master voice" );
+		Close();
 		return false;
 	}
 	pMasterVoice->SetVolume( DBtoLinear( s_volume_dB.GetFloat() ) );
@@ -507,6 +633,7 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 		if( FAILED( pXAudio2->CreateMasteringVoice( &pMasterVoice, SND_MIX_MAX_OUT, outputSampleRate, 0, preferredDevice, NULL ) ) )
 		{
 			idLib::Warning( "Failed to create 8-channel master voice" );
+			Close();
 			return false;
 		}
 		outputChannels = SND_MIX_MAX_OUT;
@@ -520,6 +647,7 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 	if( pMasterVoice == NULL || outputChannels < 1 || outputChannels > SND_MIX_MAX_OUT )
 	{
 		idLib::Warning( "sound mixer: no supported output device (1 to 8 channels required)" );
+		Close();
 		return false;
 	}
 #if defined( USE_DOOMCLASSIC )
@@ -530,6 +658,7 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 	if( buffers == NULL )
 	{
 		idLib::Warning( "sound mixer: could not allocate stream buffers" );
+		Close();
 		return false;
 	}
 	nextBuffer = 0;
@@ -549,6 +678,7 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 	if( FAILED( pXAudio2->CreateSourceVoice( &pSourceVoice, &format.Format, 0, 1.0f, this, &sends ) ) )
 	{
 		idLib::Warning( "sound mixer: could not create stream voice" );
+		Close();
 		return false;
 	}
 	float matrix[SND_MIX_MAX_OUT * SND_MIX_MAX_OUT] = {};
@@ -560,8 +690,27 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 		FAILED( pSourceVoice->Start( 0 ) ) )
 	{
 		idLib::Warning( "sound mixer: could not route or start stream voice" );
+		Close();
 		return false;
 	}
+#if defined(USE_WINRT)
+	if( SUCCEEDED( CoCreateInstance( __uuidof( MMDeviceEnumerator ), NULL, CLSCTX_ALL,
+									 __uuidof( IMMDeviceEnumerator ), ( void** )&pNotifyEnum ) ) )
+	{
+		pNotifyClient = new XA2EndpointNotificationClient();
+		if( FAILED( pNotifyEnum->RegisterEndpointNotificationCallback( pNotifyClient ) ) )
+		{
+			pNotifyClient->Release();
+			pNotifyClient = nullptr;
+			pNotifyEnum->Release();
+			pNotifyEnum = nullptr;
+		}
+	}
+	else
+	{
+		pNotifyEnum = nullptr;
+	}
+#endif
 	return true;
 }
 
@@ -580,6 +729,28 @@ void idSoundSink_XAudio2::Close()
 		I_ShutdownSoundHardware();
 		classicInitialized = false;
 	}
+#endif
+#if defined(USE_WINRT)
+	if( pNotifyEnum != nullptr )
+	{
+		if( pNotifyClient != nullptr )
+		{
+			pNotifyEnum->UnregisterEndpointNotificationCallback( pNotifyClient );
+			pNotifyClient->Release();
+			pNotifyClient = nullptr;
+		}
+		pNotifyEnum->Release();
+		pNotifyEnum = nullptr;
+	}
+	else if( pNotifyClient != nullptr )
+	{
+		pNotifyClient->Release();
+		pNotifyClient = nullptr;
+	}
+	openedDeviceId.clear();
+	openedDeviceName.clear();
+	openedExplicitPreference = false;
+	endpointWentEmpty = false;
 #endif
 	if( pXAudio2 != NULL )
 	{
@@ -604,13 +775,85 @@ void idSoundSink_XAudio2::Close()
 		Mem_Free16( buffers );
 		buffers = NULL;
 	}
+	lost.store( false, std::memory_order_seq_cst );
+	criticalErrorHr.store( S_OK, std::memory_order_relaxed );
 	owner = NULL;
 	outputChannels = channelMask = nextBuffer = 0;
 }
 
-bool idSoundSink_XAudio2::Lost()
+bool idSoundSink_XAudio2::Lost( HRESULT* outError )
 {
-	return lost.exchange( false, std::memory_order_seq_cst );
+	if( !lost.exchange( false, std::memory_order_seq_cst ) )
+	{
+		return false;
+	}
+	const HRESULT hr = criticalErrorHr.exchange( S_OK, std::memory_order_relaxed );
+	if( outError != nullptr )
+	{
+		*outError = hr;
+	}
+	return true;
+}
+
+bool idSoundSink_XAudio2::ConsumeEndpointNotify()
+{
+#if defined(USE_WINRT)
+	if( pNotifyClient != nullptr )
+	{
+		return pNotifyClient->Consume();
+	}
+#endif
+	return false;
+}
+
+bool idSoundSink_XAudio2::ShouldRestartForEndpointChange() const
+{
+#if defined(USE_WINRT)
+	AudioDevice defaultDevice;
+	std::vector<AudioDevice> vAudioDevices = EnumerateAudioDevices( &defaultDevice );
+	if( vAudioDevices.empty() )
+	{
+		endpointWentEmpty = true;
+		return false;
+	}
+
+	const int preferredDevice = s_device.GetInteger();
+	const bool validPreference = ( preferredDevice >= 0 && preferredDevice < ( int )vAudioDevices.size() );
+	AudioDevice candidate;
+	if( validPreference )
+	{
+		candidate = vAudioDevices[preferredDevice];
+	}
+	else if( !defaultDevice.id.empty() )
+	{
+		candidate = defaultDevice;
+	}
+	else
+	{
+		candidate = vAudioDevices[0];
+	}
+
+	if( openedExplicitPreference )
+	{
+		endpointWentEmpty = false;
+		return false;
+	}
+	if( endpointWentEmpty || validPreference || candidate.id != openedDeviceId )
+	{
+		const bool recoveredFromEmpty = endpointWentEmpty;
+		endpointWentEmpty = false;
+		if( recoveredFromEmpty && candidate.id == openedDeviceId )
+		{
+			idLib::Printf( "sound sink: audio endpoint returned (%S); scheduling restart\n", candidate.name.c_str() );
+		}
+		else
+		{
+			idLib::Printf( "sound sink: audio endpoint changed (%S -> %S); scheduling restart\n", openedDeviceName.c_str(), candidate.name.c_str() );
+		}
+		return true;
+	}
+#endif
+	return false;
 }
 
 void idSoundSink_XAudio2::SetMasterVolume( float volume )
@@ -634,6 +877,7 @@ int idSoundSink_XAudio2::LatencyFrames() const
 
 void STDMETHODCALLTYPE idSoundSink_XAudio2::OnCriticalError( HRESULT error )
 {
+	criticalErrorHr.store( error, std::memory_order_relaxed );
 	lost.store( true, std::memory_order_seq_cst );
 }
 

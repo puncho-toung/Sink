@@ -29,6 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "global_inc.hlsl"
 #include "renderParmSet10.inc.hlsl"
+#include "wind_sway.inc.hlsl"
+#include "wound_cutout.inc.hlsl"
 
 // *INDENT-OFF*
 #if USE_GPU_SKINNING && !( defined( USE_PRESKINNED ) && USE_PRESKINNED )
@@ -53,7 +55,7 @@ struct VS_IN
 
 struct VS_OUT
 {
-	float4 position		: SV_Position;
+	precise float4 position		: SV_Position;
 		//float4 texcoord0	: TEXCOORD0_centroid;
 	float4 texcoord1	: TEXCOORD1_centroid;
 	float4 texcoord2	: TEXCOORD2_centroid;
@@ -62,6 +64,8 @@ struct VS_OUT
 	float4 texcoord5	: TEXCOORD5_centroid;
 	float4 texcoord6	: TEXCOORD6_centroid;
 	float4 color		: COLOR0;
+	float3 woundPos0	: TEXCOORD10;
+	float3 woundPos1	: TEXCOORD11;
 };
 
 // *INDENT-ON*
@@ -69,6 +73,8 @@ struct VS_OUT
 void main( VS_IN vertex, out VS_OUT result )
 {
 #if defined( USE_PRESKINNED ) && USE_PRESKINNED
+	result.woundPos0 = float3( 1e6, 0.0, 0.0 );
+	result.woundPos1 = float3( 1e6, 0.0, 0.0 );
 	float4 modelPosition = vertex.position;
 	float3 normal = vertex.normal.xyz;
 	float3 tangent = vertex.tangent.xyz;
@@ -76,6 +82,7 @@ void main( VS_IN vertex, out VS_OUT result )
 	const float skinBLen2 = dot( skinB, skinB );
 	float3 bitangent = ( skinBLen2 > 1e-20 ) ? ( skinB * rsqrt( skinBLen2 ) * vertex.tangent.w ) : float3( 0.0, 0.0, 0.0 );
 #elif USE_GPU_SKINNING
+	WoundEvalVertex( vertex.position.xyz, asuint( pc.rpJointOffset.y ), result.woundPos0, result.woundPos1 );
 	float4 vNormal = vertex.normal * 2.0 - 1.0;
 	float4 vTangent = vertex.tangent * 2.0 - 1.0;
 
@@ -194,10 +201,12 @@ void main( VS_IN vertex, out VS_OUT result )
 	modelPosition.w = 1.0;
 
 #else
+	WoundEvalVertex( vertex.position.xyz, asuint( pc.rpJointOffset.y ), result.woundPos0, result.woundPos1 );
 	float4 vNormal = vertex.normal * 2.0 - 1.0;
 	float4 vTangent = vertex.tangent * 2.0 - 1.0;
 	float3 vBitangent = cross( vNormal.xyz, vTangent.xyz ) * vTangent.w;
 	float4 modelPosition = vertex.position;
+	modelPosition = float4( ApplyWindSwayOS( modelPosition.xyz, vNormal.xyz, vertex.color, pc.rpWindDirPhaseOS, pc.rpWindAmpsAndTime ), 1.0 );
 	float3 normal = vNormal.xyz;
 	float3 tangent = vTangent.xyz;
 	float3 bitangent = vBitangent.xyz;

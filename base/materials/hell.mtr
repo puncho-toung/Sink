@@ -195,6 +195,7 @@ textures/hell/vpillar
 
 textures/hell/lavalanrockblend
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	stone
 	   noSelfShadow
@@ -378,6 +379,7 @@ textures/hell/htorch
 
 textures/hell/lava21hell_hub
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/hell/lava1movenoshadow.tga
 	 noSelfShadow
@@ -412,6 +414,7 @@ textures/hell/lava21hell_hub
 
 textures/hell/lavasharpyblend2
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   qer_editorimage		textures/hell/lavaboneyblend.tga
 	   noSelfShadow
@@ -457,6 +460,7 @@ textures/hell/lavasharpyblend2
 
 textures/hell/lavasharpyblend
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   qer_editorimage		textures/hell/lavaboneyblend.tga
 	   noSelfShadow
@@ -583,6 +587,7 @@ textures/hell/dirtysharpyblend
 
 textures/hell/lavaboneyblend
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   qer_editorimage		textures/hell/lavaboneyblend.tga
 	   noSelfShadow
@@ -810,6 +815,7 @@ textures/hell/hellbark
 
 textures/hell/pentabase2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   noSelfShadow
 	    noshadows
@@ -1107,6 +1113,7 @@ textures/hell/lava1sharprock02noshadow
 
 textures/hell/lava1move2sharprock02noshadow
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   qer_editorimage		textures/hell/lava1move2sharprock02noshadow.tga
 	   noSelfShadow
@@ -1216,6 +1223,7 @@ textures/hell/lava1move3sharprock02ns
 
 textures/hell/lava1movenoshadow
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/lava1movenoshadow.tga
 	 noSelfShadow
@@ -1354,6 +1362,7 @@ textures/hell/sharprock2noshadow
 
 textures/hell/pentagram2
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/pentagram2.tga
 	stone
@@ -1373,6 +1382,7 @@ textures/hell/pentagram2
 
 textures/hell/lava2
 {
+	emissive 2.5
 	qer_editorimage		textures/hell/lava2.tga
 				{
 				map     textures/hell/lava2.tga
@@ -1400,6 +1410,7 @@ textures/hell/lava2
 
 textures/hell/lava1
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/lava1.tga
 	    diffusemap		textures/hell/lava1.tga
@@ -1857,6 +1868,7 @@ textures/hell/stone2fx
 
 textures/hell/cracked2lava
 {
+	emissive 2.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/cracked2lava.tga
 	    diffusemap		textures/hell/cracked2lava.tga

@@ -654,6 +654,7 @@ textures/base_light/red3
 
 textures/base_light/senescroll2
 {
+	emissive 2.5
 	qer_editorimage textures/base_light/senescroll2.tga
 	noshadows
 	{
@@ -680,6 +681,7 @@ textures/base_light/senescroll2
 
 textures/base_light/testglow
 {
+	emissive 2.5
 	qer_editorimage textures/base_light/testglow.tga
 	twoSided
 	{

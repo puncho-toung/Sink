@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __RENDERWORLDLOCAL_H__
 #define __RENDERWORLDLOCAL_H__
 
+#include <atomic>
 #include "BoundsTrack.h"
 
 //puncho - render defs (2R R4.3): the caps of the three lists of definitions, named as bit counts. They are capacities,
@@ -179,7 +180,10 @@ enum renderEntityHotFlags_t : uint32
 	REHF_HAS_CALLBACK            = 1u << 12,
 	REHF_CULL_SHADOW             = 1u << 13,
 	REHF_SHADOW_LIGHT_SUPPRESS   = 1u << 14,
-	REHF_SHADOW_CACHEABLE_STATIC = 1u << 15
+	REHF_SHADOW_CACHEABLE_STATIC = 1u << 15,
+	REHF_RT_STATIC_MODEL         = 1u << 16,
+	REHF_RT_SKINNED_MODEL        = 1u << 17,
+	REHF_MOC_CANDIDATE           = 1u << 18
 };
 
 struct renderEntityCullHot_t
@@ -208,7 +212,6 @@ struct portalAreaEntityPack_t
 	int               num;
 	int               cap;
 	int               live;
-	uint32            packRevision;
 };
 
 ID_INLINE int16 HotPackViewID( int id )
@@ -252,6 +255,7 @@ typedef struct portalArea_s
 	areaReference_t	lightRefs;		// head/tail of doubly linked list, may change
 	areaReference_t	envprobeRefs;	// head/tail of doubly linked list, may change
 	portalAreaEntityPack_t entityPack;	// WP-AD2: POD dense forward-iterating entity index array (zero-init safe)
+	bool			areaHasSplats;	// WP-RR11: true when any world-splat tile overlaps this area (0-cost clean-room skip)
 } portalArea_t;
 
 // ParseModel moves each world area model to a chunk origin, so the model's vertices and
@@ -315,6 +319,35 @@ struct interactionIndexLight_t
 	int					entries;	// occupied slots: one stays empty, so every probe chain ends
 };
 
+// ---- WP-EMISSIVE-LIGHTS ( SFX-D13 ): Tier-1 zero-entity-slot shadow-casting emissive proxy lights ----
+extern idCVar r_emissiveLights;
+extern idCVar r_emissiveLightMinArea;
+extern idCVar r_emissiveLightMaxClusterSpan;
+extern idCVar r_emissiveLightCone;
+extern idCVar r_emissiveLightShadowSoftness;
+extern idCVar r_emissiveLightSpecular;
+extern idCVar r_emissiveLightMaxDist;
+extern idCVar r_emissiveLightsVolumetric;
+
+struct emissiveProxyLight_t
+{
+	qhandle_t				lightHandle;		// index in lightDefs[]
+	int						areaNum;			// portal area owning the cluster
+	int						emissivePanelId;	// >= 0 if bound to a func_emissive panel dial, else -1
+	const idMaterial*		shader;				// emissive world material
+	idVec3					bulbOrigin;			// validated PointInArea(bulb) == areaNum
+	idVec3					normal;				// unit cluster emission normal
+	idMat3					axis;				// emitter basis (+X = normal)
+	float					area;				// total cluster surface area (sq u)
+	float					diskRadius;			// R = sqrt(area / pi)
+	float					range;				// fixed reference cutoff range [64, 768]
+	idVec3					baseLinearRGB;		// UV-footprint-integrated mean texture*mask linear RGB
+	idList<int, TAG_RENDER>	surfaceNums;		// area surface indices covered by this proxy (for ray-bake skip)
+	bool					materialIsConstant;	// true if shader color/emissive regs have no time/global dependence
+	idVec3					lastUploadedRGB;	// cached last shaderParms[0..2] to skip redundant updates
+};
+// ---- END WP-EMISSIVE-LIGHTS ----
+
 class idRenderWorldLocal : public idRenderWorld
 {
 public:
@@ -328,6 +361,11 @@ public:
 	virtual	void			UpdateEntityDef( qhandle_t entityHandle, const renderEntity_t* re );
 	virtual	void			FreeEntityDef( qhandle_t entityHandle );
 	virtual const renderEntity_t* GetRenderEntity( qhandle_t entityHandle ) const;
+	virtual void			SetEntityPbrStatus( qhandle_t entityHandle, const renderEntityPbrStatus_t& status ) override;
+	virtual void			ClearEntityPbrStatus( qhandle_t entityHandle ) override;
+	virtual uint32			GetEntityPbrStatusPacked( qhandle_t entityHandle ) const override;
+	virtual void			SetEntityWounds( qhandle_t entityHandle, const renderWoundDesc_t* desc ) override;
+	virtual bool			HasEntityWounds( qhandle_t entityHandle ) const override;
 
 	virtual	qhandle_t		AddLightDef( const renderLight_t* rlight );
 	virtual	void			UpdateLightDef( qhandle_t lightHandle, const renderLight_t* rlight );
@@ -425,6 +463,7 @@ public:
 
 	idStr					mapName;				// ie: maps/tim_dm2.proc, written to demoFile
 	ID_TIME_T				mapTimeStamp;			// for fast reloads of the same level
+	bool					isExternalBridge = false; // Sink Render Bridge synthetic world
 
 	areaNode_t* 			areaNodes;
 	int						numAreaNodes;
@@ -741,7 +780,85 @@ public:
 	bool					IsBprocReferencedModel( const idRenderModel* model ) const;
 	void					TrackBprocStampedTri( srfTriangles_t* tri );
 	// ---- END WP-SL5 ----
+
+	// ---- WP-RR10 ( RR-D6 ): sparse per-world ellipsoid gore cutout pool (RenderWorld_wounds.cpp; slot 0 = inactive sentinel) ----
+	idList<gpuWoundRecord_t, TAG_RENDER>		entityWounds;
+	idList<int16, TAG_RENDER>					entityWoundSlot;	// indexed by entityHandle (-1 = unwounded)
+	idList<uint16, TAG_RENDER>					freeEntityWoundSlots;
+
+	void					ResetEntityWounds();
+	void					ClearEntityWoundSlot( qhandle_t entityHandle );
+	// ---- END WP-RR10 ----
+
+	// ---- WP-RR11 ( RR-D8 ): sparse world-space splat atlas ----
+	std::atomic<class idWorldSplatAtlas*>	worldSplats{ nullptr };
+	virtual bool				ProjectWorldSplat( const idVec3& origin, const idVec3& dir, float radius, byte splatType, float strength = 1.0f ) override;
+	virtual void				ClearWorldSplats() override;
+	virtual bool				HasAnyWorldSplats() const override;
+	bool						BoundsTouchWorldSplats( int areaIndex, const idBounds& worldBounds ) const;
+	virtual void				SerializeWorldSplatsRLE( idList<byte>& outBytes ) const override;
+	virtual bool				DeserializeWorldSplatsRLE( const byte* data, int len ) override;
+	// ---- END WP-RR11 ----
+
+	// Sink Render Bridge: synthetic single-area world
+	virtual bool				InitForExternalBridge( const char* sceneName, const idBounds& initialBounds ) override;
+	virtual void				SetExternalBridgeWorldBounds( const idBounds& bounds ) override;
+	virtual void				SetExternalBridgeMapName( const char* sceneName ) override;
+
+	// ---- WP-EMISSIVE-LIGHTS ( SFX-D13 ): authoritative world-owned Tier-1 emissive proxy tables ----
+	idList<emissiveProxyLight_t, TAG_RENDER>		emissiveProxyLights;
+	idList<byte, TAG_RENDER>						lightHandleIsEmissiveProxy;
+	idList<int, TAG_RENDER>							lightHandleToEmissiveProxy;
+	idList<idList<byte, TAG_RENDER>, TAG_RENDER>	areaSurfaceHasEmissiveProxy;
+	bool											emissiveProxyLightsBuilt;
+	bool											lightGridHasBakedFile;
+	bool											lightGridEmissiveProxiesBaked;
+	bool											emissiveProxyBakeOverride;
+	int												emissivePanelDialSerial;
+	int												emissiveProxyCachedPanelSerial;
+	float											emissiveProxyCachedMinArea;
+	float											emissiveProxyCachedMaxSpan;
+	float											emissiveProxyCachedCone;
+	int												emissiveProxyCachedMode;
+	bool											emissiveProxyCachedActive;
+	float											emissiveProxyCachedScale;
+	float											emissiveProxyCachedLightScale;
+	float											emissiveProxyCachedShadowSoftness;
+	bool											emissiveProxyCachedSpecular;
+	float											emissiveProxyCachedMaxDist;
+	bool											emissiveProxyCachedVolumetric;
+	int												emissiveProxyLastUpdateFrame;
+	bool											emissiveProxyInteractionsBuilt;
+	int												emissiveProxyRebuildPendingFrames;
+	bool											emissiveProxyInteractBuildPending;
+	bool											emissiveProxyCachedIsBake;
+	int												emissiveProxyCachedMaterialFrees;
+
+	bool						AreEmissiveProxiesActive() const;
+	bool						HasEmissiveProxyLights() const
+	{
+		return emissiveProxyLights.Num() > 0;
+	}
+	ID_INLINE bool				IsLightHandleEmissiveProxy( qhandle_t lightHandle ) const
+	{
+		return lightHandle >= 0 && lightHandle < lightHandleIsEmissiveProxy.Num() && lightHandleIsEmissiveProxy[lightHandle] != 0;
+	}
+	const emissiveProxyLight_t*	FindEmissiveProxyByLightHandle( qhandle_t lightHandle ) const;
+	bool						IsAreaSurfaceCoveredByEmissiveProxy( int areaNum, int surfaceNum ) const;
+	idVec3						EvaluateEmissiveProxyRadiance( const emissiveProxyLight_t& proxy, const renderView_t* view, bool isBake, bool reference ) const;
+	void						ClearEmissiveProxyLights( bool freeLightDefs );
+	void						BuildEmissiveProxyLights();
+	void						UpdateEmissiveProxyLights( const viewDef_t* viewDef, const renderView_t* fallbackView = NULL );
+	void						FlushPendingEmissiveProxyWork( bool immediate = false );
+	// ---- END WP-EMISSIVE-LIGHTS ----
 };
+
+// WP-EMISSIVE-LIGHTS (SFX-G4, F1 P0-2): 0 B growth on viewLight_t and idRenderLightLocal;
+// survives R_ReCreateWorldReferences automatically via authoritative idRenderWorldLocal::lightHandleIsEmissiveProxy.
+ID_INLINE bool R_IsEmissiveProxyLight( const idRenderLightLocal* light )
+{
+	return light != NULL && light->world != NULL && light->world->IsLightHandleEmissiveProxy( light->index );
+}
 
 // if an entity / light combination has been evaluated and found to not genrate any surfaces or shadows,
 // the constant INTERACTION_EMPTY will be stored in the interaction table, int contrasts to NULL, which
@@ -776,8 +893,16 @@ void R_ListRenderDefCounts_f( const idCmdArgs& args );	//puncho - render defs (2
 void R_ListEmissivePanels_f( const idCmdArgs& args );		// WP-E3 (Wave 2C)
 void R_ProcVerifyBinary_f( const idCmdArgs& args );			// WP-BC2
 void R_ProcDumpText_f( const idCmdArgs& args );				// WP-BC2
+void R_TestWorldSplats_f( const idCmdArgs& args );			// WP-RR11
+void R_ClearWorldSplats_f( const idCmdArgs& args );			// WP-RR11
+void R_WorldSplatInfo_f( const idCmdArgs& args );			// WP-RR11
+bool R_WorldSplatsNeedsFlush( const idRenderWorldLocal* world );	// WP-RR11
+void R_WorldSplatsShutdownWorlds();							// WP-RR11
 
 // X0 ( D42, D73 ): flags the one parallel light of the world that is its sun; per world, never per view
 void R_PickPrimarySun( idRenderWorldLocal* world );
+
+// WP-RR9 (A-P2-17): conservative local-space wind sway displacement pad for entity bounds & portal culling
+float R_ComputeEntityWindSwayPad( const idRenderEntityLocal* entity, float windIntensity );
 
 #endif /* !__RENDERWORLDLOCAL_H__ */

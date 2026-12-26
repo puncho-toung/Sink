@@ -17,6 +17,7 @@ struct PS_IN
 	float3 texcoord0	: TEXCOORD0_centroid;
 	float4 color		: COLOR0;
 	float  viewZ		: TEXCOORD1;
+	nointerpolation uint framePack : TEXCOORD2;
 };
 
 struct PS_OUT
@@ -65,9 +66,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #endif
 
-	const float4 rawColor = t_BaseColor.SampleGrad( s_Material, uv, uvDdx, uvDdy ) * fragment.color;
-	clip( rawColor.a - draw.alphaTestParms.x );
-	float4 color = sRGBAToLinearRGBA( rawColor );
+	float rawAlpha;
+	float4 color = AvboitSampleStageTexture( t_BaseColor, s_Material, uv, uvDdx, uvDdy, fragment.framePack, draw, fragment.color, rawAlpha );
+	clip( rawAlpha - draw.alphaTestParms.x );
 
 	if( draw.softStageParms.y > 0.0 )
 	{

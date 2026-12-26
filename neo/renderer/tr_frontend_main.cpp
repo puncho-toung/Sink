@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "precompiled.h"
 #pragma hdrstop
 
+#include <cmath>
+
 #include "RenderCommon.h"
 #include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 )
 #include "VolumetricFog.h"			// WP-R5: R_VolumetricFogGatherLightGridAreas
@@ -725,12 +727,17 @@ static void R_FindClosestEnvironmentProbes()
 	}
 	// ---- END TRACK J ----
 
-	const int probeCapacity = tr.primaryWorld->envprobeDefs.Num();
+	if( tr.viewDef->renderWorld == NULL )
+	{
+		return;
+	}
+
+	const int probeCapacity = tr.viewDef->renderWorld->envprobeDefs.Num();
 	RenderEnvprobeLocal** viewEnvprobes = ( RenderEnvprobeLocal** )R_FrameAlloc( probeCapacity * sizeof( viewEnvprobes[0] ) );
 	int numViewEnvprobes = 0;
-	for( int i = 0; i < tr.primaryWorld->envprobeDefs.Num(); i++ )
+	for( int i = 0; i < tr.viewDef->renderWorld->envprobeDefs.Num(); i++ )
 	{
-		RenderEnvprobeLocal* vProbe = tr.primaryWorld->envprobeDefs[i];
+		RenderEnvprobeLocal* vProbe = tr.viewDef->renderWorld->envprobeDefs[i];
 		if( vProbe )
 		{
 			// check for being closed off behind a door
@@ -758,12 +765,12 @@ static void R_FindClosestEnvironmentProbes()
 	RenderEnvprobeLocal* nearest = viewEnvprobes[0];
 	tr.viewDef->probeBoundsRel = nearest->globalProbeBounds;
 
-	if( nearest->irradianceImage->IsLoaded() && !nearest->irradianceImage->IsDefaulted() )
+	if( nearest->irradianceImage != NULL && nearest->irradianceImage->IsLoaded() && !nearest->irradianceImage->IsDefaulted() && nearest->irradianceImage->GetTextureID() != NULL )
 	{
 		tr.viewDef->irradianceImage = nearest->irradianceImage;
 	}
 	
-	if (nearest->depthImage && nearest->depthImage->IsLoaded() && !nearest->depthImage->IsDefaulted())
+	if (nearest->depthImage && nearest->depthImage->IsLoaded() && !nearest->depthImage->IsDefaulted() && nearest->depthImage->GetTextureID() != NULL)
 	{
 		tr.viewDef->depthImage = nearest->depthImage;
 	}
@@ -815,39 +822,89 @@ static void R_FindClosestEnvironmentProbes()
 		? Max(probeDist[3], 1e-4f)
 		: Max(probeDist[Max(0, numProbes - 1)] * 1.5f, 1e-4f);
 
-	idVec3 bary(0.0f, 0.0f, 0.0f);
-	float  weightSum = 0.0f;
-	for (int i = 0; i < 3 && i < numProbes; i++)
+	// OB-06: Decouple diffuse L2 SH weights (shBary, over all valid irradiance probes) from
+	// specular radiance cube weights (radBary, zeroing missing _spec probes).
+	idVec3 shBary( 0.0f, 0.0f, 0.0f );
+	float  shWeightSum = 0.0f;
+	int    firstValidShProbe = -1;
+	idVec3 radBary( 0.0f, 0.0f, 0.0f );
+	float  radWeightSum = 0.0f;
+	int    firstValidRadProbe = -1;
+	for( int i = 0; i < 3 && i < numProbes; i++ )
 	{
-		float w = Max(0.0f, 1.0f - probeDist[i] / dCut);
+		float w = Max( 0.0f, 1.0f - probeDist[i] / dCut );
 		w *= w;												// squared -> weight AND its slope reach 0 at dCut (tunable)
-		bary[i] = w;
-		weightSum += w;
+
+		const idImage* irrImg = viewEnvprobes[i]->irradianceImage;
+		const bool hasShData = ( irrImg != NULL && !irrImg->IsDefaulted() )
+							   || ( viewEnvprobes[i]->shIrradiance[0].LengthSqr() > 0.0f );
+		if( hasShData )
+		{
+			if( firstValidShProbe < 0 )
+			{
+				firstValidShProbe = i;
+			}
+			shBary[i] = w;
+			shWeightSum += w;
+		}
+
+		idImage* radImg = viewEnvprobes[i]->radianceImage;
+		if( radImg != NULL && !radImg->IsDefaulted() && ( !radImg->IsLoaded() || radImg->GetTextureID() != NULL ) )
+		{
+			if( firstValidRadProbe < 0 )
+			{
+				firstValidRadProbe = i;
+			}
+			radBary[i] = w;
+			radWeightSum += w;
+		}
 	}
 
-	if (weightSum > 1e-4f)
+	if( shWeightSum > 1e-4f )
 	{
-		bary /= weightSum;
+		shBary /= shWeightSum;
+	}
+	else if( firstValidShProbe >= 0 )
+	{
+		shBary[firstValidShProbe] = 1.0f;
 	}
 	else
 	{
-		bary.Set(1.0f, 0.0f, 0.0f);							// degenerate -> nearest probe only
+		shBary.Set( 1.0f, 0.0f, 0.0f );
 	}
 
-	// Diffuse SH irradiance: blend the L2 coefficients with the SAME weights, every
-	// frame. Fixes the black-probe-diffuse bug where the non-degenerate triangle path
-	// left tr.viewDef->shIrradiance at the zeroed defaults.
+	if( radWeightSum > 1e-4f )
+	{
+		radBary /= radWeightSum;
+	}
+	else if( firstValidRadProbe >= 0 )
+	{
+		radBary[firstValidRadProbe] = 1.0f;					// degenerate -> nearest valid radiance probe only
+	}
+	else
+	{
+		radBary.Set( 1.0f, 0.0f, 0.0f );					// all radiance probes defaulted -> fallback to default slot 0
+	}
+
+	// Diffuse SH irradiance: blend the L2 coefficients with shBary (independent of _spec radiance cube presence).
 	for (int i = 0; i < 9; i++)
 	{
 		idVec3 s(0.0f, 0.0f, 0.0f);
 		for (int p = 0; p < 3 && p < numProbes; p++)
 		{
-			s += viewEnvprobes[p]->shIrradiance[i] * bary[p];
+			const idVec3& c = viewEnvprobes[p]->shIrradiance[i];
+			if (std::isfinite(c.x) && std::isfinite(c.y) && std::isfinite(c.z))
+			{
+				s += c * shBary[p];
+			}
 		}
+		if (!std::isfinite(s.x)) s.x = 0.0f;
+		if (!std::isfinite(s.y)) s.y = 0.0f;
+		if (!std::isfinite(s.z)) s.z = 0.0f;
 		tr.viewDef->shIrradiance[i].Set(s.x, s.y, s.z, 0.0f);
 	}
 
-	tr.viewDef->radianceImageBlends.Set(bary.x, bary.y, bary.z, 0.0f);
+	tr.viewDef->radianceImageBlends.Set(radBary.x, radBary.y, radBary.z, 0.0f);
 
 	// ---- TRACK J ( WP-J35 ): the guard's numbers. For each of the three probes p ( the order of bary, probePositionsRel,
 	// radianceImages and the depth cubes ), the Rec. 709 luminance of each of its nine harmonic coefficients, folded with the
@@ -887,10 +944,8 @@ static void R_FindClosestEnvironmentProbes()
 		}
 
 		// K ( slot 3's .w ): the most WP-J8's per-channel clamp of the camera blend can add to the blend's luminance for any
-		// normal, sum_c W_c max( 0, -min_n B_c( n ) ), B the blended RGB harmonics J8 uploads ( shIrradiance, folded here ).
-		// The shader takes max( its per-probe clamped sum, the unclamped blend + K ) as its copy of D2's denominator, which is
-		// then never below J8's; K = 0 ( no channel of the blend below zero for any normal ) leaves the picture as without it.
-		// A blend that is not finite gives a huge K: the copy of D2's ratio goes to 0, as J8's does ( review stage 2 )
+		// normal, sum_c W_c max( 0, -min_n B_c( n ) ). Compute B using radBary (matching the shader's eBlendRaw = dot(e, cameraBlend)
+		// where cameraBlend == radianceImageBlends == radBary) rather than shBary.
 		const double lumW[3] = { 0.2126, 0.7152, 0.0722 };
 		double K = 0.0;
 		for( int c = 0; c < 3; c++ )
@@ -898,7 +953,16 @@ static void R_FindClosestEnvironmentProbes()
 			double a[9];
 			for( int j = 0; j < 9; j++ )
 			{
-				a[j] = ( double )tr.viewDef->shIrradiance[j][c] * fold[j];
+				double blended = 0.0;
+				for( int p = 0; p < 3 && p < numProbes; p++ )
+				{
+					const float coeff = viewEnvprobes[p]->shIrradiance[j][c];
+					if( std::isfinite( coeff ) )
+					{
+						blended += ( double )coeff * ( double )radBary[p];
+					}
+				}
+				a[j] = blended * fold[j];
 			}
 			K += lumW[c] * Max( 0.0, -R_J35SphereMinLowerBound( a ) );
 		}
@@ -909,16 +973,17 @@ static void R_FindClosestEnvironmentProbes()
 
 	for( int i = 0; i < numViewEnvprobes && i < 3; i++ )
 	{
-		if( !viewEnvprobes[i]->radianceImage->IsDefaulted() )
+		idImage* radImg = viewEnvprobes[i]->radianceImage;
+		if( radImg != NULL && !radImg->IsDefaulted() && ( !radImg->IsLoaded() || radImg->GetTextureID() != NULL ) )
 		{
-			tr.viewDef->radianceImages[i] = viewEnvprobes[i]->radianceImage;
+			tr.viewDef->radianceImages[i] = radImg;
 		}
 	}
 
 	// depth cubes for radiance probes 1 and 2 (probe 0 == nearest == depthImage)
 	for (int i = 1; i < numViewEnvprobes && i < 3; i++)
 	{
-		if (viewEnvprobes[i]->depthImage && viewEnvprobes[i]->depthImage->IsLoaded() && !viewEnvprobes[i]->depthImage->IsDefaulted())
+		if (viewEnvprobes[i]->depthImage && viewEnvprobes[i]->depthImage->IsLoaded() && !viewEnvprobes[i]->depthImage->IsDefaulted() && viewEnvprobes[i]->depthImage->GetTextureID() != NULL)
 		{
 			tr.viewDef->probeDepthImages[i - 1] = viewEnvprobes[i]->depthImage;
 		}
@@ -978,10 +1043,15 @@ static void R_FindClosestEnvironmentProbes2()
 		return;
 	}
 
-	idList<RenderEnvprobeLocal*, TAG_RENDER_ENVPROBE> viewEnvprobes;
-	for( int i = 0; i < tr.primaryWorld->envprobeDefs.Num(); i++ )
+	if( tr.viewDef->renderWorld == NULL )
 	{
-		RenderEnvprobeLocal* vProbe = tr.primaryWorld->envprobeDefs[i];
+		return;
+	}
+
+	idList<RenderEnvprobeLocal*, TAG_RENDER_ENVPROBE> viewEnvprobes;
+	for( int i = 0; i < tr.viewDef->renderWorld->envprobeDefs.Num(); i++ )
+	{
+		RenderEnvprobeLocal* vProbe = tr.viewDef->renderWorld->envprobeDefs[i];
 		if( vProbe )
 		{
 			// check for being closed off behind a door
@@ -1239,15 +1309,29 @@ void R_RenderView( viewDef_t* parms )
 	parms->hasHeroMirrorPlane = false;
 	parms->heroMirrorPlane.Zero();
 	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-RR10 ( RR-D6 ): subviews never inherit parent wound snapshot ----
+	parms->woundRecords = NULL;
+	parms->numWoundRecords = 0;
+	// ---- END WP-RR10 ----
 	// ---- TRACK K end ----
 
-	// Parse once before entity jobs; every worker reads the same immutable thresholds.
-	if( sscanf( r_modelLodPixels.GetString(), "%f %f %f", &parms->modelLodPixels[0], &parms->modelLodPixels[1], &parms->modelLodPixels[2] ) != 3 )
+	// Parse once before entity jobs; cached until r_modelLodPixels changes (WP-RR6 / F-09).
+	static float cachedModelLodPixels[3] = { 256.0f, 128.0f, 64.0f };
+	static bool cachedModelLodPixelsInit = false;
+	if( !cachedModelLodPixelsInit || r_modelLodPixels.IsModified() )
 	{
-		parms->modelLodPixels[0] = 256.0f;
-		parms->modelLodPixels[1] = 128.0f;
-		parms->modelLodPixels[2] = 64.0f;
+		if( sscanf( r_modelLodPixels.GetString(), "%f %f %f", &cachedModelLodPixels[0], &cachedModelLodPixels[1], &cachedModelLodPixels[2] ) != 3 )
+		{
+			cachedModelLodPixels[0] = 256.0f;
+			cachedModelLodPixels[1] = 128.0f;
+			cachedModelLodPixels[2] = 64.0f;
+		}
+		r_modelLodPixels.ClearModified();
+		cachedModelLodPixelsInit = true;
 	}
+	parms->modelLodPixels[0] = cachedModelLodPixels[0];
+	parms->modelLodPixels[1] = cachedModelLodPixels[1];
+	parms->modelLodPixels[2] = cachedModelLodPixels[2];
 	parms->modelLodScale = Max( 0.0f, r_modelLodScale.GetFloat() );
 
 	// every view, subviews included, measures its relative quantities from its own eye; a subview
@@ -1267,6 +1351,25 @@ void R_RenderView( viewDef_t* parms )
 
 	// use this same frame index for the projection matrix jittering here and in the backend!
 	tr.viewDef->taaFrameCount = tr.frameCount;
+
+	// ---- WP-RR9: deterministic per-view GPU procedural wind sway snapshot ----
+	{
+		static float s_prevMainWindTime = 10.0f;
+		const float curWindTime = ( float )Max( 0, parms->renderView.time[0] ) * 0.001f + 10.0f;
+		tr.viewDef->windDirWorld.Set( 0.8f, 0.6f, 0.0f );
+		tr.viewDef->windIntensity = r_windSway.GetBool() ? 1.0f : 0.0f;
+		tr.viewDef->windTime = curWindTime;
+		if( tr.viewDef->isMainView )
+		{
+			tr.viewDef->prevWindTime = tr.viewDef->invalidateHistory ? curWindTime : s_prevMainWindTime;
+			s_prevMainWindTime = curWindTime;
+		}
+		else
+		{
+			tr.viewDef->prevWindTime = curWindTime;
+		}
+	}
+	// ---- END WP-RR9 ----
 
 	// setup the matrix for world space to eye space. The frontend culls keep this absolute view
 	// ( a zero origin ); worldSpace is then rebuilt relative to the render origin unless it is zero
@@ -1383,6 +1486,9 @@ void R_RenderView( viewDef_t* parms )
 
 	// build up the GUIs on world surfaces
 	R_AddInGameGuis( tr.viewDef->drawSurfs, tr.viewDef->numDrawSurfs );
+
+	// WP-SFX4 (Lane A): emit standard frontend quad drawSurfs for pure-sprite fx_volume defs before R_SortDrawSurfs
+	R_EmitLaneAFxVolumeDrawSurfs( tr.viewDef );
 
 	//puncho start - R5 join: the cut of a view above the sort's space comes before the light lists are built, so a
 	// surface that is cut takes no pool words, no upload and keeps no light's shadow maps alive ( the cut stood behind

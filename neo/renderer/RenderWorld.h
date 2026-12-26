@@ -218,8 +218,70 @@ enum renderEntityFlags_t
 	RE_FLAG_NO_STATIC_SHADOW_CACHE	= BIT( 0 ),	// H7: exclude from r_shadowCache 2 static shadow maps (destructibles, adaptive subdiv)
 	RE_FLAG_STRUCTURAL_OCCLUDER		= BIT( 1 ),	// H7: admit intact non-world structural occluder to MOC isStructuralOpaque
 	RE_FLAG_GPU_CLOTH				= BIT( 2 ),	// H7: GPU-simulated cloth panel (excluded from static shadow cache and MOC)
-	RE_FLAG_DEBRIS_PIECE			= BIT( 3 )	// H7: transient debris shard (excluded from static shadow cache, MOC, and WP-PPR0)
+	RE_FLAG_DEBRIS_PIECE			= BIT( 3 ),	// H7: transient debris shard (excluded from static shadow cache, MOC, and WP-PPR0)
+	RE_FLAG_PBR_STATUS				= BIT( 4 ),	// WP-RR1 (T1.8 / RR-D6): entity carries ephemeral runtime PBR status overrides (0 B renderEntity_t growth, not saved)
+	RE_FLAG_PROJECTILE				= BIT( 5 )	// projectile visual entity: mesh, particle, beam, or explosion model (0 B growth, not saved)
 };
+
+// WP-RR1 ( T1.8 / RR-D6 ): ephemeral per-entity runtime PBR status overrides ( packed R8G8B8A8_UNORM into rpJointOffset.z )
+struct renderEntityPbrStatus_t
+{
+	float	wetness;		// [0, 1]: darkens dielectric albedo, lowers roughness toward 0.06
+	float	bloodSoak;		// [0, 1]: arterial crimson coat, lowers roughness toward 0.07, dielectric F0
+	float	charAmount;		// [0, 1]: carbonized matte coat, raises roughness toward 0.88, suppresses metallic
+	float	frostAmount;	// [0, 1]: icy/frosty coat tint and roughness modulation
+};
+
+ID_INLINE uint32 R_PackPbrStatusRGBA8( const renderEntityPbrStatus_t& status )
+{
+	const uint32 r = ( uint32 )idMath::ClampInt( 0, 255, idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, status.wetness ) * 255.0f + 0.5f ) );
+	const uint32 g = ( uint32 )idMath::ClampInt( 0, 255, idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, status.bloodSoak ) * 255.0f + 0.5f ) );
+	const uint32 b = ( uint32 )idMath::ClampInt( 0, 255, idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, status.charAmount ) * 255.0f + 0.5f ) );
+	const uint32 a = ( uint32 )idMath::ClampInt( 0, 255, idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, status.frostAmount ) * 255.0f + 0.5f ) );
+	return r | ( g << 8u ) | ( b << 16u ) | ( a << 24u );
+}
+
+// WP-RR10 ( RR-D6 ): dual bind-pose object-space ellipsoid gore cutout + wet-blood rim descriptors.
+// Stored sparsely on idRenderWorldLocal ( 0 B renderEntity_t growth, ephemeral across save/load ).
+struct renderWoundEllipsoid_t
+{
+	idVec3	center;			// bind-pose local center
+	idMat3	axis;			// orthonormal local orientation rows (identity if uninitialized)
+	idVec3	radii;			// positive semi-axes (> 0); <= 0 disables ellipsoid
+	float	cutoutBias;		// [0.05, 0.95] splatter threshold (default 0.55)
+	float	rimWidth;		// [0.0, 0.5] wet-blood rim width (default 0.22)
+	float	bloodRoughness;	// [0.02, 0.4] wet-blood rim roughness (default 0.06)
+	int		cullType;		// 0 = clean ellipsoid kill, 1 = organic splatter mask cut
+};
+
+struct renderWoundDesc_t
+{
+	renderWoundEllipsoid_t	ellipsoids[2];
+	int						numEllipsoids;	// 0 = clear, 1 or 2 = active
+};
+
+struct alignas( 16 ) gpuWoundRecord_t
+{
+	idVec4	e0Row0;			// affine bind-pose -> ellipsoid 0 local X row
+	idVec4	e0Row1;			// affine bind-pose -> ellipsoid 0 local Y row
+	idVec4	e0Row2;			// affine bind-pose -> ellipsoid 0 local Z row
+	idVec4	e0Parms;		// ( rimWidth, cutoutBias, cullType, bloodRoughness ) — matches wound_cutout.inc.hlsl
+	idVec4	e1Row0;			// affine bind-pose -> ellipsoid 1 local X row
+	idVec4	e1Row1;			// affine bind-pose -> ellipsoid 1 local Y row
+	idVec4	e1Row2;			// affine bind-pose -> ellipsoid 1 local Z row
+	idVec4	e1Parms;		// ( rimWidth, cutoutBias, cullType, bloodRoughness ) — matches wound_cutout.inc.hlsl
+};
+static_assert( sizeof( gpuWoundRecord_t ) == 128, "gpuWoundRecord_t must stay 128 bytes to match HLSL StructuredBuffer stride" );
+
+ID_INLINE gpuWoundRecord_t R_MakeInactiveWoundRecord()
+{
+	gpuWoundRecord_t rec = {};
+	rec.e0Row0.Set( 0.0f, 0.0f, 0.0f, 1e6f );
+	rec.e0Parms.Set( 0.0f, 0.0f, 0.0f, 0.06f );
+	rec.e1Row0.Set( 0.0f, 0.0f, 0.0f, 1e6f );
+	rec.e1Parms.Set( 0.0f, 0.0f, 0.0f, 0.06f );
+	return rec;
+}
 
 typedef struct renderEntity_s
 {
@@ -756,6 +818,30 @@ public:
 	virtual void			PrepareModelTrace( qhandle_t entityHandle ) const = 0;
 	virtual bool			ModelTraceReadOnly( modelTrace_t& trace, qhandle_t entityHandle, const idVec3& start, const idVec3& end, const float radius, bool& outNeedsSerialPrepare ) const = 0;
 	// ---- END WP-CQ4 ----
+
+	// ---- WP-RR1 ( T1.8 / RR-D6 ): ephemeral per-entity runtime PBR status overrides (0 B renderEntity_t growth, not saved) ----
+	virtual void			SetEntityPbrStatus( qhandle_t entityHandle, const renderEntityPbrStatus_t& status ) {}
+	virtual void			ClearEntityPbrStatus( qhandle_t entityHandle ) {}
+	virtual uint32			GetEntityPbrStatusPacked( qhandle_t entityHandle ) const { return 0u; }
+	// ---- END WP-RR1 ----
+
+	// ---- WP-RR10 ( RR-D6 ): ephemeral per-entity dual bind-pose ellipsoid gore cutouts (0 B renderEntity_t growth, not saved) ----
+	virtual void			SetEntityWounds( qhandle_t entityHandle, const renderWoundDesc_t* desc ) {}
+	virtual bool			HasEntityWounds( qhandle_t entityHandle ) const { return false; }
+	// ---- END WP-RR10 ----
+
+	// ---- WP-RR11 ( RR-D8 ): decoupled sparse world-space splat atlas (default no-op keeps rbdmap clean) ----
+	virtual bool			ProjectWorldSplat( const idVec3& origin, const idVec3& dir, float radius, byte splatType, float strength = 1.0f ) { return false; }
+	virtual void			ClearWorldSplats() {}
+	virtual bool			HasAnyWorldSplats() const { return false; }
+	virtual void			SerializeWorldSplatsRLE( idList<byte>& outBytes ) const { outBytes.Clear(); }
+	virtual bool			DeserializeWorldSplatsRLE( const byte* data, int len ) { return false; }
+	// ---- END WP-RR11 ----
+
+	// Sink Render Bridge: synthetic single-area world for uncompiled external editor scenes
+	virtual bool			InitForExternalBridge( const char* sceneName, const idBounds& initialBounds ) { return false; }
+	virtual void			SetExternalBridgeWorldBounds( const idBounds& bounds ) {}
+	virtual void			SetExternalBridgeMapName( const char* sceneName ) {}
 };
 
 #endif /* !__RENDERWORLD_H__ */

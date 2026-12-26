@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "framework/Common_local.h"
 #include "RenderCommon.h"
+#include "RenderWorld_splats.h"
 #include "Framebuffer.h"
 
 #include "imgui/ImGui_Hooks.h"
@@ -64,8 +65,12 @@ idCVar r_aoMicroShadows( "r_aoMicroShadows", "1", CVAR_RENDERER | CVAR_FLOAT | C
 // track F ( F7k ): neighbouring draws of one static vertex block whose index ranges touch, drawn as one
 idCVar r_joinDraws( "r_joinDraws", "1", CVAR_RENDERER | CVAR_BOOL, "draw neighbouring surfaces of one static vertex block whose indexes touch as one draw ( the depth pre-pass, shadow maps, the G-buffer fill ); 0 = a draw each" );
 
+// WP-RR9: DX12/Vulkan-safe cross-entity depth/shadow instancing (promoted to "1" after multi-batch DX12+VK Gate RR9-1 passed)
+idCVar r_depthShadowInstancing( "r_depthShadowInstancing", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RR9: batch repeated non-skinned static/mover meshes across entities into instanced depth and shadow draws" );
+
 // Wave 4 cvars ( default on, toggleable 0 for A/B and #off gates )
 idCVar r_depthOnlyPrepass( "r_depthOnlyPrepass", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (M1/M2): draw MSAA Pass-1 and single-sampled Pass-2 opaque prepass on depth-only FBO with PS=nullptr, weapon-first" );
+idCVar r_gbufferMergeDepth( "r_gbufferMergeDepth", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RR5 5C: merge single-sampled Pass-2 depth write into G-buffer normals pass under MSAA (keep 0 unless Gate RR5-3 proves net GPU-ms win)" );
 idCVar r_coalescePostBlits( "r_coalescePostBlits", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (T4): coalesce redundant ldrImage->swapchain blits, guard ldrImage->postProcFBO copy, skip unscaled SS_SUBVIEW tonemap, and skip idle CRTPostProcess" );
 idCVar r_hiZFastDispatch( "r_hiZFastDispatch", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (H1): fix per-pass Hi-Z dispatch scaling, clear _cszBuffer once per resize, and cap mips dynamically to actual consumers" );
 idCVar r_stagePassOptimize( "r_stagePassOptimize", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (H2/H3/H4/H5/H7/H8a): skip redundant G-buffer clears/parms/passes, coalesce empty stage splits, pre-clear glow mask, and cache blood SSR matrices" );
@@ -477,6 +482,143 @@ void RB_BakeTextureMatrixIntoTexgen( idPlane lightProject[3], const float* textu
 	lightProject[1][3] = final[3 * 4 + 1];
 }
 
+// ---- WP-RR9: GPU Procedural Wind Sway uniform helpers ----
+static ID_INLINE uint16_t R_WindFloatToHalfNonNeg( float v )
+{
+	if( !( v > 0.0f ) )
+	{
+		return 0u;
+	}
+	if( v >= 65504.0f )
+	{
+		return 0x7BFFu;
+	}
+	uint32_t fbits = 0u;
+	memcpy( &fbits, &v, sizeof( fbits ) );
+	const int exp = ( int )( ( fbits >> 23 ) & 0xFFu ) - 127 + 15;
+	const uint32_t mant = fbits & 0x7FFFFFu;
+	if( exp <= 0 )
+	{
+		if( exp < -10 )
+		{
+			return 0u;
+		}
+		return ( uint16_t )( ( mant | 0x800000u ) >> ( 14 - exp ) );
+	}
+	if( exp >= 31 )
+	{
+		return 0x7BFFu;
+	}
+	return ( uint16_t )( ( ( uint32_t )exp << 10 ) | ( mant >> 13 ) );
+}
+
+float idRenderBackend::RB_ComputeWindWorldBaseZ( const drawSurf_t* surf )
+{
+	if( surf != NULL && surf->frontEndGeo != NULL && !surf->frontEndGeo->bounds.IsCleared() )
+	{
+		return surf->frontEndGeo->bounds[0].z;
+	}
+	return 0.0f;
+}
+
+void idRenderBackend::RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewEntity_t* space, idVec4& outDirPhase, bool useWorldBaseZ, float worldBaseZ )
+{
+	if( vd == NULL || space == NULL || vd->windIntensity <= 0.0f )
+	{
+		outDirPhase.Zero();
+		return;
+	}
+	if( space == &vd->worldSpace )
+	{
+		const idVec3 dir = vd->windDirWorld * vd->windIntensity;
+		outDirPhase.Set( dir.x, dir.y, dir.z, useWorldBaseZ ? worldBaseZ : 0.0f );
+		return;
+	}
+	const float* m = space->modelMatrixAbs;
+	const idVec3& w = vd->windDirWorld;
+	idVec3 localDir(
+		w.x * m[0] + w.y * m[1] + w.z * m[2],
+		w.x * m[4] + w.y * m[5] + w.z * m[6],
+		w.x * m[8] + w.y * m[9] + w.z * m[10] );
+	const float len = localDir.Length();
+	if( len > 1e-6f )
+	{
+		localDir *= ( vd->windIntensity / len );
+	}
+	else
+	{
+		localDir = w * vd->windIntensity;
+	}
+	// Keep phase continuously unwrapped so moving entities never snap on non-integer harmonics in wind_sway.inc.hlsl.
+	const float phase = useWorldBaseZ ? worldBaseZ : ( m[12] * 0.037f + m[13] * 0.053f + m[14] * 0.029f );
+	outDirPhase.Set( localDir.x, localDir.y, localDir.z, phase );
+}
+
+void idRenderBackend::RB_ComputeWindAmpsTime( const viewDef_t* vd, const idMaterial* material, idVec4& outAmpsTime )
+{
+	if( vd == NULL || material == NULL || !r_windSway.GetBool() || !material->HasWindSway() || vd->windIntensity <= 0.0f )
+	{
+		outAmpsTime.Zero();
+		return;
+	}
+	const idVec4& p = material->GetWindSwayParms();
+	if( material->GetWindSwayMode() == 2 )
+	{
+		// Mode 2: corner-pinned tarp (bit 31 of .z set to 1)
+		const uint32_t mode2Bits = 0x80000000u;
+		outAmpsTime.x = p.x;
+		outAmpsTime.y = p.y;
+		memcpy( &outAmpsTime.z, &mode2Bits, sizeof( mode2Bits ) );
+		outAmpsTime.w = vd->windTime;
+	}
+	else
+	{
+		// Mode 1: tree 3-tier sway (bit 31 of .z = 0; lo16 = flutterAmp, hi15 = invHeightScale)
+		const float invHeightScale = 1.0f / Max( 1.0f, p.w );
+		const uint32_t packedZ = ( uint32_t )R_WindFloatToHalfNonNeg( p.z )
+								 | ( ( uint32_t )R_WindFloatToHalfNonNeg( invHeightScale ) << 16 );
+		outAmpsTime.x = p.x;
+		outAmpsTime.y = p.y;
+		memcpy( &outAmpsTime.z, &packedZ, sizeof( packedZ ) );
+		outAmpsTime.w = vd->windTime;
+	}
+}
+
+void idRenderBackend::RB_SetWindSwayParms( const drawSurf_t* surf, const idMaterial* material )
+{
+	const viewEntity_t* space = ( surf != NULL ) ? surf->space : NULL;
+	const bool wantWind = r_windSway.GetBool() && viewDef != NULL && viewDef->viewEntitys != NULL
+						  && space != NULL && !space->isGuiSurface
+						  && material != NULL && material->HasWindSway() && viewDef->windIntensity > 0.0f;
+	if( !wantWind )
+	{
+		if( lastWindSwayActive )
+		{
+			renderProgManager.SetRenderParm( RENDERPARM_WIND_AMPS_TIME, vec4_zero.ToFloatPtr() );
+			lastWindSwayActive = false;
+		}
+		return;
+	}
+	const bool worldBrushMode1 = ( material->GetWindSwayMode() == 1 && R_IsWorldBrushSpace( viewDef, space ) );
+	const float worldBaseZ = worldBrushMode1 ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f;
+	idVec4 dirPhase;
+	idVec4 ampsTime;
+	RB_ComputeWindDirPhaseOS( viewDef, space, dirPhase, worldBrushMode1, worldBaseZ );
+	RB_ComputeWindAmpsTime( viewDef, material, ampsTime );
+	if( worldBrushMode1 )
+	{
+		// Bit 15 of packedZ (unused sign bit of non-negative f16 flutterAmp) flags static world-space .proc brushes.
+		uint32_t packedZ = 0u;
+		memcpy( &packedZ, &ampsTime.z, sizeof( packedZ ) );
+		packedZ |= 0x00008000u;
+		memcpy( &ampsTime.z, &packedZ, sizeof( packedZ ) );
+	}
+	renderProgManager.SetRenderParm( RENDERPARM_WIND_DIR_PHASE_OS, dirPhase.ToFloatPtr() );
+	renderProgManager.SetRenderParm( RENDERPARM_WIND_AMPS_TIME, ampsTime.ToFloatPtr() );
+	lastWindSwayActive = true;
+}
+// ---- END WP-RR9 ----
+
 // RB: moved this up because we need to call this several times for shadow mapping
 void idRenderBackend::ResetViewportAndScissorToDefaultCamera( const viewDef_t* _viewDef )
 {
@@ -627,17 +769,20 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	//puncho - include command-list opening, uploads and submission in the frame edges.
 	const bool collectConcurrencyStats = com_concurrencyStats.GetBool();
 	concurrencyStats = collectConcurrencyStats || ( skinProfileMode > 0 );
-	if( unlikely( skinProfileMode > 0 ) )
-	{
-		SkinProfileBeginBackendFrame();
-	}
 	if( concurrencyStats )
 	{
 		currentPass = BP_START;
 		passStartDraws = pc.c_drawElements + pc.c_shadowElements;
 		passStartMicroSec = Sys_Microseconds();
 	}
-	GL_StartFrame();
+	if( !GL_StartFrame() )
+	{
+		return;
+	}
+	if( unlikely( skinProfileMode > 0 ) )
+	{
+		SkinProfileBeginBackendFrame();
+	}
 	//puncho
 	if( concurrencyStats )
 	{
@@ -748,7 +893,8 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 		}
 	}
 
-	if( r_coalescePostBlits.GetBool() && swapchainNeedsBlit )
+	if( r_coalescePostBlits.GetBool() && swapchainNeedsBlit
+		&& ( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() ) )
 	{
 		OPTICK_GPU_EVENT( "Blit_Rendered2SwapChain" );
 		renderLog.OpenBlock( "Blit_Rendered2SwapChain", colorBlue );
@@ -764,7 +910,10 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 		renderLog.CloseBlock();
 	}
 
-	DrawFlickerBox();
+	if( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() )
+	{
+		DrawFlickerBox();
+	}
 
 	// stop rendering on this thread
 	uint64 backEndFinishTime = Sys_Microseconds();
@@ -1079,6 +1228,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	glowGateView = is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && globalFramebuffers.hdrGlowFBO != NULL
 				   && BloomPass::GateWantedForView( _viewDef );
 	glowMaskWritten = false;
+	msaaGlowMaskCleared = false;
 	glowMaskCleared = false;
 	glowMaskRect.Clear();
 	bloodViewCached = NULL;
@@ -1161,6 +1311,11 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		parm[3] = idMath::ClampFloat( 0.0f, 1.0f, r_aoMicroShadows.GetFloat() );
 
 		SetVertexParm( RENDERPARM_PSX_DISTORTIONS, parm );
+
+		// WP-RR9: guarantee wind sway uniforms start cleanly zeroed at every view (2D/HUD and 3D)
+		renderProgManager.SetRenderParm( RENDERPARM_WIND_DIR_PHASE_OS, vec4_zero.ToFloatPtr() );
+		renderProgManager.SetRenderParm( RENDERPARM_WIND_AMPS_TIME, vec4_zero.ToFloatPtr() );
+		lastWindSwayActive = false;
 
 		// make sure rpWindowCoord is set even without post processing surfaces in the view
 		int x = viewDef->viewport.x1;
@@ -1300,13 +1455,20 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// ---- TRACK K end ----
 
 		const float shading[4] = { ( float )diffuseModel, modelValue, ( float )switchBits, contrastScale };
-		// w: T1's filter variance, Tokuyoshi's 1 / ( 2 pi ) times r_specularAAStrength ( 2026-11-30 ); S2's steepness, which held
-		// this lane, is the shaders' constant MS_FACING_STEEPNESS ( 8 )
+		// z: WP-RR1 (R-16) probe contact floor (reuses retired S4 lane); w: T1's filter variance, Tokuyoshi's 1 / ( 2 pi ) times r_specularAAStrength
 		const float specAAStrength = idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() );
-		const float shadingTune[4] = { bendStrength, bendOffset, 0.0f, 0.15915494f * specAAStrength };
+		const float probeContactFloor = idMath::ClampFloat( 0.0f, 1.0f, r_probeContactFloor.GetFloat() );
+		const float shadingTune[4] = { bendStrength, bendOffset, probeContactFloor, 0.15915494f * specAAStrength };
 		SetFragmentParm( RENDERPARM_SHADING, shading );
 		SetFragmentParm( RENDERPARM_SHADING_TUNE, shadingTune );
 		// ---- END MS ----
+
+		// Global PBR texture roughness multiplier carried in pc.rpJointOffset.w (preserved across draws by RenderBackend_NVRHI)
+		uint32_t jointBits[4];
+		memcpy( jointBits, renderProgManager.GetUniformValue( RENDERPARM_JOINT_OFFSET ), sizeof( jointBits ) );
+		const float roughScale = idMath::ClampFloat( 0.1f, 2.0f, r_roughnessScale.GetFloat() );
+		memcpy( &jointBits[3], &roughScale, sizeof( float ) );
+		renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, reinterpret_cast<const float*>( jointBits ) );
 	}
 
 	// ---- TRACK K ( WP-K4 ): whether this view records the reflections' inputs ----
@@ -1377,6 +1539,33 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		ResetGraphicsStateCache();
 	}
 
+	// ---- WP-RR10 ( RR-D6 ): ensure dummy wound buffer exists and upload active per-view wound SSBO once before depth & shadow passes ----
+	if( is3D )
+	{
+		RB_UploadEntityWounds( _viewDef );
+	}
+	// ---- END WP-RR10 ----
+
+	// ---- WP-RR11: flush dirty world-splat atlas sub-rects, pendingGpuClear, & per-view renderOrigin before any render pass ----
+	// Do NOT gate on HasAnyWorldSplats() here: pendingGpuClear after a retained-map reload has activeTileCount == 0
+	// and must flush immediately rather than staying dead code until the first new splat hitches.
+	worldSplatAtlasTex = worldSplatDummyAtlas.Get();
+	worldSplatTileTableBuf = worldSplatDummyTable.Get();
+	worldSplatActiveView = false;
+	if( is3D && _viewDef->renderWorld != NULL && R_WorldSplatsNeedsFlush( _viewDef->renderWorld ) )
+	{
+		nvrhi::ITexture* atlasTex = NULL;
+		nvrhi::IBuffer* tableBuf = NULL;
+		R_WorldSplatsFlushForView( _viewDef->renderWorld, commandList, _viewDef, atlasTex, tableBuf );
+		if( atlasTex != NULL && tableBuf != NULL )
+		{
+			worldSplatAtlasTex = atlasTex;
+			worldSplatTileTableBuf = tableBuf;
+			worldSplatActiveView = true;
+		}
+	}
+	// ---- END WP-RR11 ----
+
 	//-------------------------------------------------
 	// fill the depth buffer and clear color buffer to black except on subviews
 	//-------------------------------------------------
@@ -1436,13 +1625,15 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		msaaSubviewRect.Union( rect );
 	}
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
+	// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else (0,0,0,1)
+	float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+	const bool debugClear = R_DebugClearColor( clear );
+	const bool nonBlackDebugClear = debugClear && ( clear[0] != 0.0f || clear[1] != 0.0f || clear[2] != 0.0f );
 	if( msaaView )
 	{
 		globalFramebuffers.msaaFBO->Bind();
-		// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else (0,0,0,1)
-		float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-		const bool debugClear = R_DebugClearColor( clear );
-		if( ( !r_depthOnlyPrepass.GetBool() || msaaSeed ) && !debugClear )
+		if( ( !r_depthOnlyPrepass.GetBool() || msaaSeed ) && !nonBlackDebugClear )
 		{
 			clear[3] = 0.0f;
 		}
@@ -1464,7 +1655,26 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		}
 		ResetGraphicsStateCache();
 		msaaActive = true;
-		msaaDepthOnlyEligible = !msaaSeed && !debugClear;
+		msaaDepthOnlyEligible = !msaaSeed && !nonBlackDebugClear;
+	}
+	else
+	{
+		// WP-RR5 Step 5B (RR-D2): capture-safe non-MSAA depth-only prepass into hdrDepthFBO
+		const bool hasSubview = ( numDrawSurfs > 0 && drawSurfs[0]->material->GetSort() == SS_SUBVIEW );
+		hdrDepthOnlyEligible = r_depthOnlyPrepass.GetBool()
+			&& globalFramebuffers.hdrDepthFBO != NULL
+			&& Framebuffer::GetActiveFramebuffer() == globalFramebuffers.hdrFBO
+			&& is3D
+			&& !_viewDef->isSubview
+			&& _viewDef->targetRender == NULL
+			&& ( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0
+			&& !bakeCaptureView
+			&& !hasSubview
+			&& !nonBlackDebugClear;
+		if( hdrDepthOnlyEligible )
+		{
+			GL_Clear( true, false, false, 0, 0.0f, 0.0f, 0.0f, 1.0f );
+		}
 	}
 	// ---- END TRACK J ----
 	const bool optStages = r_stagePassOptimize.GetBool();
@@ -1481,6 +1691,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 	FillDepthBufferFast( drawSurfs, numDrawSurfs );
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
 	if( msaaView && unlikely( skinProfileMode > 0 ) )
 	{
 		const uint64 msaaEndUs = Sys_Microseconds();
@@ -1498,22 +1709,39 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// Track B.1a: when G-buffer and motion vectors are not needed (and sampleRateShading is supported for per-sample fog),
 	// resolve conservative farthest depth from _msaaDepth instead of re-rasterizing Pass-2 geometry ----
 	bool msaaDepthResolved = false;
+	bool gbufferFilledInDepthPass = false;
 	if( msaaView )
 	{
 		msaaActive = false;
 		const bool motionWanted = MotionVectorsWanted();
 		const bool sampleRateOk = ( deviceManager != NULL && deviceManager->GetSampleRateShadingSupported() );
 		const bool allowDepthResolve = ( r_msaaDepthResolve.GetInteger() >= 1 ) && !needGbuffer && !motionWanted && sampleRateOk && ( r_showLightCount.GetInteger() == 0 );
+		const bool mergeDepthGbuffer = !allowDepthResolve
+			&& needGbuffer
+			&& r_gbufferMergeDepth.GetBool()
+			&& r_gbufferNormalFix.GetBool()
+			&& !ssrCensusView
+			&& !motionWanted
+			&& globalFramebuffers.geometryBufferFBO != NULL
+			&& globalFramebuffers.hdrDepthFBO != NULL
+			&& ( _viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_PROBECAPTURE ) ) == 0;
 		if( allowDepthResolve && MsaaResolveDepth( _viewDef ) )
 		{
 			msaaDepthResolved = true;
+		}
+		else if( mergeDepthGbuffer )
+		{
+			globalFramebuffers.hdrFBO->Bind();
+			ResetGraphicsStateCache();
+			FillDepthAndGbufferMerged( drawSurfs, numDrawSurfs );
+			gbufferFilledInDepthPass = true;
 		}
 		else
 		{
 			globalFramebuffers.hdrFBO->Bind();
 			ResetGraphicsStateCache();
 			depthFillMask = GLS_COLORMASK | GLS_ALPHAMASK;
-			FillDepthBufferFast( drawSurfs, numDrawSurfs );
+			FillDepthBufferFast( drawSurfs, numDrawSurfs, true );
 			depthFillMask = 0;
 		}
 		if( _viewDef->isMainView && is3D )
@@ -1671,25 +1899,28 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	if( needGbuffer )
 	{
-		//OPTICK_EVENT( "Render_GeometryBuffer" );
-		OPTICK_GPU_EVENT( "Render_GeometryBuffer" );
+		if( !gbufferFilledInDepthPass )
+		{
+			//OPTICK_EVENT( "Render_GeometryBuffer" );
+			OPTICK_GPU_EVENT( "Render_GeometryBuffer" );
 
-		// ---- TRACK K ( WP-K4 ): a census's counters, cleared right before the G-buffer that adds into them ----
-		if( ssrCensusView )
-		{
-			ssrCensusView = ssrPass->CensusBegin( commandList );
-			ResetGraphicsStateCache();
+			// ---- TRACK K ( WP-K4 ): a census's counters, cleared right before the G-buffer that adds into them ----
+			if( ssrCensusView )
+			{
+				ssrCensusView = ssrPass->CensusBegin( commandList );
+				ResetGraphicsStateCache();
+			}
+			// ---- TRACK K end ----
+			AmbientPass( drawSurfs, numDrawSurfs, true );
+			// ---- TRACK K ( WP-K4 ) ----
+			ssrRoughSurf = false;
+			if( ssrCensusView )
+			{
+				ssrPass->CensusEnd( commandList, tr.frameCount );
+				ssrCensusView = false;
+			}
+			// ---- TRACK K end ----
 		}
-		// ---- TRACK K end ----
-		AmbientPass( drawSurfs, numDrawSurfs, true );
-		// ---- TRACK K ( WP-K4 ) ----
-		ssrRoughSurf = false;
-		if( ssrCensusView )
-		{
-			ssrPass->CensusEnd( commandList, tr.frameCount );
-			ssrCensusView = false;
-		}
-		// ---- TRACK K end ----
 		// ---- WP-DEC1 / H5 ( Wave 3A ): stamp runtime decalNormals + H5 G-buffer stamps before GTAO and SSR read _currentNormals ----
 		RB_StampDecalNormals( drawSurfs, numDrawSurfs );
 		RB_RunH5GbufferStamps( _viewDef );
@@ -1921,18 +2152,23 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 	if( drawShaderPasses )
 	{
-		if( optStages && glowGateView && !glowMaskCleared && ViewHasActiveGlowStage( drawSurfs, numDrawSurfs, stereoEye ) )
+		if( optStages && glowGateView && ViewHasActiveGlowStage( drawSurfs, numDrawSurfs, stereoEye ) )
 		{
-			glowMaskCleared = true;
 			if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
 			{
-				commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+				if( !msaaGlowMaskCleared )
+				{
+					msaaGlowMaskCleared = true;
+					commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+					ResetGraphicsStateCache();
+				}
 			}
-			else
+			else if( !glowMaskCleared )
 			{
+				glowMaskCleared = true;
 				commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+				ResetGraphicsStateCache();
 			}
-			ResetGraphicsStateCache();
 		}
 
 		OPTICK_GPU_EVENT( "Render_GenericShaderPasses" );
@@ -2015,27 +2251,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			volumetricFogPass->ClearSkyMask();
 		}
 
-		// ---- WP-R8 ( Wave 4D ): render particleQuads AVBOIT after pre-translucent reflections capture, before refract/translucent passes ----
-		if( hasAvboitParticles && processed < numDrawSurfs )
-		{
-			avboitRanThisView = avboitPass->Render( commandList, _viewDef, drawSurfs + processed, numDrawSurfs - processed, stereoEye, guiScreenOffset );
-			if( avboitRanThisView )
-			{
-				// Force subsequent refract glass / translucent PPR to re-capture post-AVBOIT smoke into _currentRender,
-				// while opaque _pprPrevColor / _ssrColor stay particle-free.
-				pprCapturedSceneColor = NULL;
-				if( r_particleOIT.GetInteger() >= 2 && avboitPass->HasAlphaThisView() && _viewDef->viewport.x1 == 0 && _viewDef->viewport.y1 == 0 )
-				{
-					avboitDistortionValid = true;
-					avboitDistortionParms = avboitPass->GetHeatHazeParms( _viewDef );
-				}
-			}
-		}
-		// ---- END WP-R8 ----
-
-		// Scan active refract surfaces upfront to compute tight slice bound (lastActiveRefractIdx) and scissor union.
-		// Everything after lastActiveRefractIdx (foreground SS_MEDIUM translucents in front of the nearest window,
-		// plus SS_CLOSE..SS_NEAREST) stays in [processed, numDrawSurfs) and composites cleanly on top of glass.
+		// WP-SFX3 (P0-6): Scan active refract surfaces BEFORE AVBOIT so Pass 4b can partition additive particles
+		// cleanly into background (<= localLastRefractIdx, refracted/frosted through glass) vs foreground (> localLastRefractIdx).
 		idScreenRect refractUnionRect;
 		refractUnionRect.Clear();
 		int numActiveRefract = 0;
@@ -2082,6 +2299,25 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 				}
 			}
 		}
+
+		// ---- WP-R8 ( Wave 4D ) + WP-SFX3: render particleQuads AVBOIT after pre-translucent reflections capture, before refract/translucent passes ----
+		if( hasAvboitParticles && processed < numDrawSurfs )
+		{
+			const int localLastRefractIdx = ( numActiveRefract > 0 ) ? ( lastActiveRefractIdx - processed ) : INT_MAX;
+			avboitRanThisView = avboitPass->Render( commandList, _viewDef, drawSurfs + processed, numDrawSurfs - processed, stereoEye, guiScreenOffset, localLastRefractIdx );
+			if( avboitRanThisView )
+			{
+				// Force subsequent refract glass / translucent PPR to re-capture post-AVBOIT smoke into _currentRender,
+				// while opaque _pprPrevColor / _ssrColor stay particle-free.
+				pprCapturedSceneColor = NULL;
+				if( r_particleOIT.GetInteger() >= 2 && avboitPass->HasAlphaThisView() && _viewDef->viewport.x1 == 0 && _viewDef->viewport.y1 == 0 )
+				{
+					avboitDistortionValid = true;
+					avboitDistortionParms = avboitPass->GetHeatHazeParms( _viewDef );
+				}
+			}
+		}
+		// ---- END WP-R8 / WP-SFX3 ----
 
 		//puncho - reconcile: account for the renderer upgrade pass.
 		if( concurrencyStats )
@@ -2236,6 +2472,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 				ResetGraphicsStateCache();
 				ResetViewportAndScissorToDefaultCamera( _viewDef );
 
+				// A-P2-23: Upload blended room L2 RGB SH irradiance so refract.ps.hlsl sludge illumination
+				// reads actual room lighting even when opaque passes uploaded lightgrid probeGuardSH.
+				SetVertexParms( RENDERPARM_SH_IRRADIANCE_0, _viewDef->shIrradiance[0].ToFloatPtr(), 9 );
+
 				refractPassDrew = DrawRefractPass( drawSurfs, numDrawSurfs, stereoEye, frostMinUV, frostMaxUV, frostMip0InvSize, frostUvScale );
 				if( refractPassDrew || usedScissoredCapture )
 				{
@@ -2287,6 +2527,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			OPTICK_GPU_EVENT( "Render_GenericShaderPasses_RefractRemainder" );
 			DrawShaderPasses( drawSurfs + preRefractStart, preRefractEnd - preRefractStart, guiScreenOffset, stereoEye, DSP_REFRACT_REMAINDER );
 		}
+
+		// WP-SFX3 (SFX-D9 / F2 P0-8): draw foreground-of-glass additive particles after DrawRefractPass / DSP_REFRACT_REMAINDER
+		// (0.00 us idle fast path when m_AdditiveDrawsFg is empty, e.g., numActiveRefract == 0).
+		if( avboitRanThisView && avboitPass != nullptr )
+		{
+			avboitPass->RenderAdditiveForeground( commandList, _viewDef );
+		}
 	}
 
 	//puncho - reconcile: charge the resumed shader stages to the original interval.
@@ -2313,7 +2560,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	froxelFogTranslucent = false;
 	// ---- END TRACK V ----
 
-	// ---- TRACK T ( WP-T1 ) ----
+	// ---- TRACK T ( WP-T1 ) + WP-SFX0 (F2 P1-10): capture soft depth validity before clearing for fog/blend lights ----
+	const bool fxSoftDepthValid = softParticleDepthValid;
 	softParticleDepthValid = false;
 	// ---- END TRACK T ----
 	// ---- WP-R6 ( Wave 3A ) ----
@@ -2388,6 +2636,110 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			blitParms.targetViewport = nvrhi::Viewport( copyTarget->GetWidth(), copyTarget->GetHeight() );
 			ssSceneCopyBound = ( copyTarget != globalFramebuffers.postProcFBO );
 			// ---- END TRACK J ----
+
+			// WP-RR4 (H-03): copy only the padded union scissor of SS_POST_PROCESS surfaces when it covers < 55% of the viewport
+			const nvrhi::TextureDesc& srcDesc = blitParms.sourceTexture->getDesc();
+			const bool canScissorCopy = r_useScissor.GetBool()
+				&& !avboitDistortionValid
+				&& copyTarget->GetWidth() <= ( int )srcDesc.width
+				&& copyTarget->GetHeight() <= ( int )srcDesc.height
+				&& ( !R_ViewIsScaled( _viewDef ) || copyTarget != globalFramebuffers.postProcFBO );
+			if( canScissorCopy )
+			{
+				idScreenRect postUnionRect;
+				postUnionRect.Clear();
+				bool forceFullCopy = false;
+				int padPx = Max( 64, idMath::Ftoi( 64.0f * ( float )h / 1080.0f + 0.5f ) );
+				const int maxDim = Max( w, h );
+				for( int i = processed; i < numDrawSurfs; i++ )
+				{
+					const drawSurf_t* surf = drawSurfs[i];
+					if( surf->scissorRect.IsEmpty() )
+					{
+						forceFullCopy = true;
+						break;
+					}
+					// A-P2-11: Size copy pad from each active heatHaze stage's deformMagnitude (0.02 * mag * max(w, h) + 4)
+					// and fall back to a full copy for unknown custom post-process stages.
+					const idMaterial* mat = surf->material;
+					const float* regs = surf->shaderRegisters;
+					if( mat != NULL && regs != NULL )
+					{
+						const int numStages = mat->GetNumStages();
+						for( int s = 0; s < numStages; s++ )
+						{
+							const shaderStage_t* pStage = mat->GetStage( s );
+							if( pStage->lighting != SL_AMBIENT || pStage->newStage == NULL || regs[pStage->conditionRegister] == 0.0f )
+							{
+								continue;
+							}
+							const newShaderStage_t* ns = pStage->newStage;
+							if( ns->glslProgram < 0 )
+							{
+								continue;
+							}
+							const char* fragName = renderProgManager.GetShaderName( ns->fragmentProgram );
+							const bool isHeatHaze = ( idStr::Icmp( fragName, "heatHaze" ) == 0
+													  || idStr::Icmp( fragName, "heatHazeWithMask" ) == 0
+													  || idStr::Icmp( fragName, "heatHazeWithMaskAndVertex" ) == 0 );
+							if( isHeatHaze )
+							{
+								float mag = 0.0f;
+								if( ns->numVertexParms >= 2 )
+								{
+									const int rx = ns->vertexParms[1][0];
+									const int ry = ns->vertexParms[1][1];
+									const float mx = ( rx >= 0 ) ? idMath::Fabs( regs[rx] ) : 0.0f;
+									const float my = ( ry >= 0 ) ? idMath::Fabs( regs[ry] ) : 0.0f;
+									mag = Max( mx, my );
+								}
+								if( !( mag >= 0.0f && mag <= 50.0f ) )
+								{
+									forceFullCopy = true;
+									break;
+								}
+								const int stagePad = ( int )idMath::Ceil( 0.02f * mag * ( float )maxDim ) + 4;
+								padPx = Max( padPx, stagePad );
+							}
+							else
+							{
+								forceFullCopy = true;
+								break;
+							}
+						}
+						if( forceFullCopy )
+						{
+							break;
+						}
+					}
+					idScreenRect r;
+					r.Clear();
+					r.x1 = ( short )Max( ( int )_viewDef->viewport.x1, _viewDef->viewport.x1 + surf->scissorRect.x1 );
+					r.x2 = ( short )Min( ( int )_viewDef->viewport.x2, _viewDef->viewport.x1 + surf->scissorRect.x2 );
+					r.y1 = ( short )Max( ( int )_viewDef->viewport.y1, _viewDef->viewport.y2 - surf->scissorRect.y2 );
+					r.y2 = ( short )Min( ( int )_viewDef->viewport.y2, _viewDef->viewport.y2 - surf->scissorRect.y1 );
+					if( !r.IsEmpty() )
+					{
+						postUnionRect.Union( r );
+					}
+				}
+				if( !forceFullCopy && !postUnionRect.IsEmpty() )
+				{
+					const int rx0 = idMath::ClampInt( 0, copyTarget->GetWidth() - 1, Max( ( int )_viewDef->viewport.x1, ( int )postUnionRect.x1 - padPx ) );
+					const int ry0 = idMath::ClampInt( 0, copyTarget->GetHeight() - 1, Max( ( int )_viewDef->viewport.y1, ( int )postUnionRect.y1 - padPx ) );
+					const int rx1 = idMath::ClampInt( rx0 + 1, copyTarget->GetWidth(), Min( ( int )_viewDef->viewport.x2, ( int )postUnionRect.x2 + padPx ) + 1 );
+					const int ry1 = idMath::ClampInt( ry0 + 1, copyTarget->GetHeight(), Min( ( int )_viewDef->viewport.y2, ( int )postUnionRect.y2 + padPx ) + 1 );
+					const int64 rectArea = ( int64 )( rx1 - rx0 ) * ( int64 )( ry1 - ry0 );
+					const int64 vpArea = ( int64 )Max( 1, w ) * ( int64 )Max( 1, h );
+					if( rectArea * 100 < vpArea * 55 )
+					{
+						const float invSrcW = 1.0f / ( float )Max( 1u, srcDesc.width );
+						const float invSrcH = 1.0f / ( float )Max( 1u, srcDesc.height );
+						blitParms.targetViewport = nvrhi::Viewport( ( float )rx0, ( float )rx1, ( float )ry0, ( float )ry1, 0.0f, 1.0f );
+						blitParms.sourceBox = idVec4( ( float )rx0 * invSrcW, ( float )ry0 * invSrcH, ( float )( rx1 - rx0 ) * invSrcW, ( float )( ry1 - ry0 ) * invSrcH );
+					}
+				}
+			}
 			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 		}
 		ResetGraphicsStateCache();
@@ -2417,7 +2769,6 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 		// render the remaining surfaces
 		DrawShaderPasses( drawSurfs + processed, numDrawSurfs - processed, 0.0f /* definitely not a gui */, stereoEye, DSP_ALL );
-		avboitDistortionValid = false;
 		renderLog.CloseMainBlock( MRB_DRAW_SHADER_PASSES_POST );
 	}
 
@@ -2425,8 +2776,9 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	if( is3D && ( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0 && !bakeCaptureView && !_viewDef->isRefractMirror
 			&& _viewDef->fxVolumes != NULL && _viewDef->fxVolumes->numVolumes > 0 && !r_skipPostProcess.GetBool() )
 	{
-		DrawFxVolumePass( _viewDef, hiZBuiltThisView );
+		DrawFxVolumePass( _viewDef, hiZBuiltThisView, fxSoftDepthValid );
 	}
+	avboitDistortionValid = false;
 	// ---- END WP-SPRITE-FX ----
 
 	//-------------------------------------------------
@@ -2614,7 +2966,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	if( _viewDef->renderView.rdflags & RDF_IRRADIANCE )
 	{
 		//puncho - concurrency TB3a: a bake's capture view ( RDF_BAKE_NODISPLAY, RenderCommon.h ) is not shown
-		if( !( _viewDef->renderView.rdflags & RDF_BAKE_NODISPLAY ) )
+		if( !( _viewDef->renderView.rdflags & RDF_BAKE_NODISPLAY )
+			&& ( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() ) )
 		{
 			OPTICK_GPU_EVENT( "Blit_EnvProbeRendered" );
 
@@ -2695,7 +3048,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 #endif
 				//if( stereoEye == 1 || stereoEye == 0 )
 				// TRACK J ( WP-J32 ): not in a scaled mirror or portal subview, which left _ldr as it was ( above ); nor in WP-J25 hero mirror
-				if( !( scaledView && _viewDef->isSubview ) && !_viewDef->isRefractMirror )
+				if( !( scaledView && _viewDef->isSubview ) && !_viewDef->isRefractMirror
+					&& ( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() ) )
 				{
 					BlitParameters blitParms;
 					blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
@@ -2707,6 +3061,74 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 			renderLog.CloseBlock();
 		}
+	}
+
+	if( bridgeCapture != nullptr && bridgeCapture->active && viewDef->isMainView && bridgeCapture->colorStaging != nullptr )
+	{
+		if( bridgeCapture->wantDepth && bridgeCapture->depthStaging != nullptr
+				&& globalImages->hierarchicalZbufferImage != NULL && globalImages->currentDepthImage != NULL
+				&& globalFramebuffers.csDepthFBO[0] != NULL )
+		{
+			if( !hiZValidThisView )
+			{
+				commonPasses.BlitTexture( commandList, globalFramebuffers.csDepthFBO[0]->GetApiObject(), globalImages->currentDepthImage->GetTextureHandle(), &bindingCache );
+				ResetGraphicsStateCache();
+			}
+			nvrhi::ITexture* depthTex = globalImages->hierarchicalZbufferImage->GetTextureHandle();
+			if( depthTex != nullptr )
+			{
+				const uint32_t copyW = Min( bridgeCapture->width, depthTex->getDesc().width );
+				const uint32_t copyH = Min( bridgeCapture->height, depthTex->getDesc().height );
+				if( copyW > 0 && copyH > 0 )
+				{
+					nvrhi::TextureSlice srcSlice;
+					srcSlice.mipLevel = 0;
+					srcSlice.width = copyW;
+					srcSlice.height = copyH;
+					nvrhi::TextureSlice dstSlice;
+					dstSlice.mipLevel = 0;
+					dstSlice.width = copyW;
+					dstSlice.height = copyH;
+					commandList->copyTexture( bridgeCapture->depthStaging, dstSlice, depthTex, srcSlice );
+				}
+			}
+		}
+		if( globalImages->ldrImage != NULL )
+		{
+			nvrhi::ITexture* ldrTex = globalImages->ldrImage->GetTextureHandle();
+			if( ldrTex != nullptr )
+			{
+				const uint32_t copyW = Min( bridgeCapture->width, ldrTex->getDesc().width );
+				const uint32_t copyH = Min( bridgeCapture->height, ldrTex->getDesc().height );
+				if( copyW > 0 && copyH > 0 )
+				{
+					nvrhi::TextureSlice srcSlice;
+					srcSlice.mipLevel = 0;
+					srcSlice.width = copyW;
+					srcSlice.height = copyH;
+					nvrhi::TextureSlice dstSlice;
+					dstSlice.mipLevel = 0;
+					dstSlice.width = copyW;
+					dstSlice.height = copyH;
+					commandList->copyTexture( bridgeCapture->colorStaging, dstSlice, ldrTex, srcSlice );
+				}
+			}
+		}
+		bridgeCapture->effectiveZNear = idMath::Fabs( viewDef->projectionMatrix[3 * 4 + 2] );
+		if( bridgeCapture->effectiveZNear <= 0.0f )
+		{
+			bridgeCapture->effectiveZNear = r_znear.GetFloat();
+		}
+		bridgeCapture->jitterPx[0] = 0.0f;
+		bridgeCapture->jitterPx[1] = 0.0f;
+		bridgeCapture->numDraws = ( uint32_t )viewDef->numDrawSurfs;
+		uint32_t lightCount = 0;
+		for( const viewLight_t* vl = viewDef->viewLights; vl != NULL; vl = vl->next )
+		{
+			lightCount++;
+		}
+		bridgeCapture->numLights = lightCount;
+		bridgeCapture->capturedThisFrame = true;
 	}
 
 	pprTranslucentReady = false;
@@ -2776,6 +3198,69 @@ void idRenderBackend::DrawView( const void* data, const int stereoEye )
 		else if( viewDef->isRefractMirror && globalFramebuffers.hdrFBO != NULL )
 		{
 			nvrhi::utils::ClearColorAttachment( commandList, globalFramebuffers.hdrFBO->GetApiObject(), 0, nvrhi::Color( 0.f ) );
+		}
+		else if( bridgeCapture != nullptr && bridgeCapture->active && ( viewDef->renderView.rdflags & RDF_MAINVIEW ) != 0 )
+		{
+			if( globalFramebuffers.ldrFBO != NULL )
+			{
+				nvrhi::utils::ClearColorAttachment( commandList, globalFramebuffers.ldrFBO->GetApiObject(), 0, nvrhi::Color( 0.0f, 0.0f, 0.0f, 1.0f ) );
+			}
+			if( bridgeCapture->wantDepth && globalImages->hierarchicalZbufferImage != NULL )
+			{
+				commandList->clearTextureFloat( globalImages->hierarchicalZbufferImage->GetTextureHandle(), nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ), nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
+			}
+			if( bridgeCapture->colorStaging != nullptr && globalImages->ldrImage != NULL )
+			{
+				nvrhi::ITexture* ldrTex = globalImages->ldrImage->GetTextureHandle();
+				if( ldrTex != nullptr )
+				{
+					const uint32_t copyW = Min( bridgeCapture->width, ldrTex->getDesc().width );
+					const uint32_t copyH = Min( bridgeCapture->height, ldrTex->getDesc().height );
+					if( copyW > 0 && copyH > 0 )
+					{
+						nvrhi::TextureSlice srcSlice;
+						srcSlice.mipLevel = 0;
+						srcSlice.width = copyW;
+						srcSlice.height = copyH;
+						nvrhi::TextureSlice dstSlice;
+						dstSlice.mipLevel = 0;
+						dstSlice.width = copyW;
+						dstSlice.height = copyH;
+						commandList->copyTexture( bridgeCapture->colorStaging, dstSlice, ldrTex, srcSlice );
+					}
+				}
+			}
+			if( bridgeCapture->wantDepth && bridgeCapture->depthStaging != nullptr && globalImages->hierarchicalZbufferImage != NULL )
+			{
+				nvrhi::ITexture* depthTex = globalImages->hierarchicalZbufferImage->GetTextureHandle();
+				if( depthTex != nullptr )
+				{
+					const uint32_t copyW = Min( bridgeCapture->width, depthTex->getDesc().width );
+					const uint32_t copyH = Min( bridgeCapture->height, depthTex->getDesc().height );
+					if( copyW > 0 && copyH > 0 )
+					{
+						nvrhi::TextureSlice srcSlice;
+						srcSlice.mipLevel = 0;
+						srcSlice.width = copyW;
+						srcSlice.height = copyH;
+						nvrhi::TextureSlice dstSlice;
+						dstSlice.mipLevel = 0;
+						dstSlice.width = copyW;
+						dstSlice.height = copyH;
+						commandList->copyTexture( bridgeCapture->depthStaging, dstSlice, depthTex, srcSlice );
+					}
+				}
+			}
+			bridgeCapture->effectiveZNear = idMath::Fabs( viewDef->projectionMatrix[3 * 4 + 2] );
+			if( bridgeCapture->effectiveZNear <= 0.0f )
+			{
+				bridgeCapture->effectiveZNear = r_znear.GetFloat();
+			}
+			bridgeCapture->jitterPx[0] = 0.0f;
+			bridgeCapture->jitterPx[1] = 0.0f;
+			bridgeCapture->numDraws = 0;
+			bridgeCapture->numLights = 0;
+			bridgeCapture->capturedThisFrame = true;
 		}
 
 		return;

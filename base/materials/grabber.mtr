@@ -23,6 +23,7 @@
 */
 models/weapons/grabber/grabber
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 512 512 -aa 2 models/weapons/grabber/grabber_local.tga models/weapons/grabber/grabber_hi.ase
 	unsmoothedTangents
@@ -61,6 +62,7 @@ models/weapons/grabber/grabber_invis
  */
  models/weapons/grabber/grabber_fx
  {
+	emissive 1.5
  	renderbump	-size 128 128 -aa 2 models/weapons/grabber/grabber_fx_local.tga models/weapons/grabber/grabber_fx_hi.ase
  	diffusemap	models/weapons/grabber/grabber_fx.tga
  	bumpmap	models/weapons/grabber/grabber_fx_local.tga
@@ -223,6 +225,7 @@ lights/grabberguilightred
 */
 models/weapons/grabber/grabber_redteam
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 512 512 -aa 2 models/weapons/grabber/grabber_local.tga models/weapons/grabber/grabber_hi.ase
 	unsmoothedTangents
@@ -246,6 +249,7 @@ models/weapons/grabber/grabber_redteam
 */
 models/weapons/grabber/grabber_blueteam
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 512 512 -aa 2 models/weapons/grabber/grabber_local.tga models/weapons/grabber/grabber_hi.ase
 	unsmoothedTangents

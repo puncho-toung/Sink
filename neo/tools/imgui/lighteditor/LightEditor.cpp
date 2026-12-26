@@ -53,7 +53,7 @@ idCVar le_rotSens( "le_rotSens", "0.25", CVAR_TOOL | CVAR_FLOAT, "light editor: 
 idCVar le_rotWheelSens( "le_rotWheelSens", "5.0", CVAR_TOOL | CVAR_FLOAT, "light editor: degrees per wheel click in the R modal" );
 idCVar le_hueSens( "le_hueSens", "0.0015", CVAR_TOOL | CVAR_FLOAT, "light editor: hue turns per mouse count in the T modal (one wrap ~ 670 counts)" );
 idCVar le_intSens( "le_intSens", "0.004", CVAR_TOOL | CVAR_FLOAT, "light editor: log-intensity per mouse count in the T modal" );
-idCVar le_maxIntensity( "le_maxIntensity", "8.0", CVAR_TOOL | CVAR_FLOAT, "light editor: upper clamp of max( r, g, b ) in the T modal", 0.01f, 1000.0f );
+idCVar le_maxIntensity( "le_maxIntensity", "64.0", CVAR_TOOL | CVAR_FLOAT | CVAR_ARCHIVE, "light editor: upper clamp of max( r, g, b ) in the panel, T modal, and 3D gizmo", 0.01f, 1000.0f );
 
 namespace ImGuiTools
 {
@@ -627,7 +627,7 @@ void SeedEmitter( emitterData_t& e, ELightType type )
 	memset( &e, 0, sizeof( e ) );
 	e.enabled = true;
 	e.shape = ShapeForLightType( type );
-	e.falloff = EMF_INVSQUARE_CLAMPED;
+	e.falloff = EMF_INVSQUARE;
 	e.pattern = EMP_NONE;
 	e.effect = EME_NONE;
 	e.size = 96.0f;
@@ -641,7 +641,7 @@ void SeedEmitter( emitterData_t& e, ELightType type )
 	e.effectSpeed = 1.0f;
 	e.effectAmount = 1.0f;
 	e.effectPhase = 0.0f;
-	e.energyClamp = true;
+	e.energyClamp = false;
 }
 
 // what the type radio gives an emitter, 'before' being the light before the switch (G0 9, shape

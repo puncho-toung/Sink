@@ -9,6 +9,7 @@ models/monsters/bruiser/gui
 
 models/monsters/bruiser/bruiser3
 {
+	emissive 1.5
 	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	    noSelfShadow
 		flesh

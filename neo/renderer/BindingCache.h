@@ -37,6 +37,7 @@ public:
 
 	void                    Init( nvrhi::IDevice* _device );
 	void                    Clear();
+	int                     EraseReferencing( nvrhi::IResource* resource );
 	int                     Num();
 
 	nvrhi::BindingSetHandle GetCachedBindingSet( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout );
@@ -56,11 +57,18 @@ private:
 	};
 
 	int                     FindIndex( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout, int key );
+#ifdef _DEBUG
+	void                    AssertOwnerThread() const;
+#else
+	void                    AssertOwnerThread() const {}
+#endif
 
 	nvrhi::IDevice*                 device;
 	idList<bindingSetEntry_t>		bindingSets;
 	idHashIndex						bindingHash;
-	mutable idSysMutex              mutex;
+#ifdef _DEBUG
+	mutable uintptr_t               ownerThreadId;
+#endif
 	int								frame;
 	int								sweep;			// the entry EndFrame looks at next
 	int								numMade;		// since Clear

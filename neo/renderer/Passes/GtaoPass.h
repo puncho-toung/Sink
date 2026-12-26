@@ -157,6 +157,7 @@ public:
 
 	// the view's term into frame.dest; false where nothing was written ( the caller leaves dest cleared to 1 )
 	bool					Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, const gtaoFrame_t& frame );
+	void					ResetForLevelLoad();
 
 	void					PrintImages() const;
 	static void				ImagesCommand();		// gtaoImages: the back end's pass ( a friend of the back end )

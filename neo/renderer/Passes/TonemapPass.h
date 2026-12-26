@@ -69,6 +69,8 @@ public:
 	// empty the bloom variant's binding-set list and its hash: a set must never outlive the chain whose level
 	// it names, nor keep a dead level alive; the backend calls this where it deletes the bloom pass on the cvar
 	void ReleaseBloomSets();
+	void ResetForLevelLoad();
+	void WarmUpPipelines( nvrhi::IFramebuffer* sampleFramebuffer, bool withBloom, bool withFinish, bool withLut );
 	// ---- END TRACK G ----
 
 	// ---- TRACK J ( WP-J3 ): true where the draw is a FINISH variant ( today's tone response after the gamma; in the main
@@ -169,6 +171,8 @@ private:
 	// ---- TRACK K ( WP-K1 ): the LUT variants ( drawn as FINISH's are ), the table and the probe's readback ----
 	finishDraw_t                    lutDraws[NUM_LUT_VARIANTS];
 	nvrhi::TextureHandle            lutTexture;                 // _lutActive: 32^3 R10G10B10A2, 131 KB, made at the first graded draw; dies with the pass
+	nvrhi::TextureHandle            lutRingTextures[NUM_FRAME_DATA]; // WP-RR0 (T1.11): rotating handles so live LUT writes avoid in-flight stalls
+	int                             lutRingIndex = 0;
 	int                             lutUploadedSerial = -1;     // idColorLut::Serial() of the table lutTexture holds
 	nvrhi::StagingTextureHandle     lutProbeStaging;            // the debug strip's 1024 x 32 pixels, made at the first lutProbe
 	int                             lutProbeFrame = -1;         // tr.frameCount of the pending readback's copy; -1 = none pending

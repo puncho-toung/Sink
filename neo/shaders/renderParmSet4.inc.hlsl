@@ -56,8 +56,12 @@ struct renderParmSet4_t
 
 	float4 rpPSXDistortions;
 
-#if defined( USE_GPU_SKINNING ) && USE_GPU_SKINNING
+#if ( defined( USE_GPU_SKINNING ) && USE_GPU_SKINNING ) || ( defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT )
 	float4 rpJointOffset;
+#endif
+#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+	float4 rpWindDirPhaseOS;
+	float4 rpWindAmpsAndTime;
 #endif
 };
 

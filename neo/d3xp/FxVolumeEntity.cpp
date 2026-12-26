@@ -140,6 +140,10 @@ void idFxVolume::ParseSpawnArgsToFxVolume()
 		{
 			renderFx.blendOverride = FX_BLEND_ADDSUB;
 		}
+		else if( !idStr::Icmp( blendStr, "alpha" ) )
+		{
+			renderFx.blendOverride = FX_BLEND_ALPHA;
+		}
 		else
 		{
 			gameLocal.Warning( "fx_volume '%s': unknown fx_blend '%s'", GetName(), blendStr );
@@ -172,10 +176,32 @@ void idFxVolume::Spawn()
 {
 	ParseSpawnArgsToFxVolume();
 	GetPhysics()->SetContents( 0 );
-	Hide();
+	// Keep base entity model/collision hidden without clobbering renderFx.hidden (start_off)
+	idEntity::Hide();
 	fl.networkSync = true;
 	BecomeInactive( TH_PHYSICS | TH_UPDATEVISUALS );
 	PostEventMS( &EV_PostSpawn, 0 );
+	PresentFxVolume();
+}
+
+void idFxVolume::Hide()
+{
+	idEntity::Hide();
+	PreserveLiveOverride();
+	renderFx.hidden = true;
+	PresentFxVolume();
+}
+
+void idFxVolume::Show()
+{
+	// Keep base entity model/collision hidden; only reveal the FX volume itself
+	idEntity::Hide();
+	PreserveLiveOverride();
+	renderFx.hidden = false;
+	if( !spawnArgs.GetBool( "fx_world_clock", "0" ) )
+	{
+		renderFx.startTimeSec = ( float )gameLocal.time * 0.001f;
+	}
 	PresentFxVolume();
 }
 
@@ -248,7 +274,7 @@ void idFxVolume::Event_Activate( idEntity* activator )
 	( void )activator;
 	PreserveLiveOverride();
 	renderFx.hidden = !renderFx.hidden;
-	if( !renderFx.hidden )
+	if( !renderFx.hidden && !spawnArgs.GetBool( "fx_world_clock", "0" ) )
 	{
 		renderFx.startTimeSec = ( float )gameLocal.time * 0.001f;
 	}

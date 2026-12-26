@@ -440,8 +440,17 @@ bool DeviceManager_DX12::CreateDeviceAndSwapChain()
 	}
 
 	m_FullScreenDesc = {};
-	m_FullScreenDesc.RefreshRate.Numerator = m_DeviceParams.refreshRate;
-	m_FullScreenDesc.RefreshRate.Denominator = 1;
+	// WP-RR8 (T1.4): preserve exact rational refresh rate (e.g. 60000/1001, 144000/1000) from QueryDisplayConfig
+	if( m_DeviceParams.refreshRateNumerator > 0 && m_DeviceParams.refreshRateDenominator > 0 )
+	{
+		m_FullScreenDesc.RefreshRate.Numerator = m_DeviceParams.refreshRateNumerator;
+		m_FullScreenDesc.RefreshRate.Denominator = m_DeviceParams.refreshRateDenominator;
+	}
+	else
+	{
+		m_FullScreenDesc.RefreshRate.Numerator = m_DeviceParams.refreshRate;
+		m_FullScreenDesc.RefreshRate.Denominator = 1;
+	}
 	m_FullScreenDesc.ScanlineOrdering = DXGI_MODE_SCANLINE_ORDER_PROGRESSIVE;
 	m_FullScreenDesc.Scaling = DXGI_MODE_SCALING_UNSPECIFIED;
 	m_FullScreenDesc.Windowed = !m_DeviceParams.startFullscreen;
@@ -735,6 +744,9 @@ void DeviceManager_DX12::Present()
 	UINT presentFlags = 0;
 
 	// SRS - DXGI docs say fullscreen must be disabled for unlocked fps/tear, but this does not seem to be true
+	// Always honor DXGI_PRESENT_ALLOW_TEARING at r_swapInterval 0 ("0 = tear") so bakeLightGrids/bakeEnvProbes,
+	// uncapped benchmarks, and low-latency tearing mode are never VBlank-throttled under DXGI Independent Flip.
+	// Non-tearing flip on DX12 is already provided by r_swapInterval 1 (Present(0, 0) without tearing).
 	if( m_DeviceParams.vsyncEnabled == 0 && m_TearingSupported ) //&& !glConfig.isFullscreen )
 	{
 		presentFlags |= DXGI_PRESENT_ALLOW_TEARING;

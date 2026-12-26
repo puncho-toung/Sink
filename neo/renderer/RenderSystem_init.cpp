@@ -69,7 +69,7 @@ idCVar r_requestStereoPixelFormat( "r_requestStereoPixelFormat", "1", CVAR_RENDE
 idCVar r_debugContext( "r_debugContext", "0", CVAR_RENDERER, "Enable various levels of context debug." );
 
 #if defined( _WIN32 )
-	idCVar r_graphicsAPI( "r_graphicsAPI", "dx12", CVAR_RENDERER | CVAR_INIT | CVAR_ARCHIVE | CVAR_NEW, "Specifies the graphics api to use (dx12, vulkan)" );
+	idCVar r_graphicsAPI( "r_graphicsAPI", "vulkan", CVAR_RENDERER | CVAR_INIT | CVAR_ARCHIVE | CVAR_NEW, "Specifies the graphics api to use (vulkan, dx12)" );
 #else
 	idCVar r_graphicsAPI( "r_graphicsAPI", "vulkan", CVAR_RENDERER | CVAR_ROM | CVAR_STATIC | CVAR_NEW, "Specifies the graphics api to use (vulkan)" );
 #endif
@@ -89,6 +89,7 @@ idCVar r_supersample( "r_supersample", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVA
 idCVar r_supersampleMaxPixels( "r_supersampleMaxPixels", "34000000", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer: the most render pixels supersampling draws; the factor is lowered a quarter at a time until the render size fits it and 16384 ( or the device's largest texture ) a side", 1, 1 << 28 );
 idCVar r_msaa( "r_msaa", "4", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "MSAA's samples a pixel: 2, 4 or 8 ( the System Options panel's Samples ); 3 counts as 2, 5 to 7 as 4. Acts at r_antiAliasing 3 ( Yes: MSAA + TAA ) and 4 ( MSAA alone ); a count the graphics card cannot make falls back to its largest, said once on the console", 2, 8 );
 idCVar r_msaaAlphaToCoverage( "r_msaaAlphaToCoverage", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, WP-J17: under MSAA the depth prepass draws alpha-tested surfaces ( grates, foliage ) with alpha to coverage; 0 cuts them by the alpha test alone, as without MSAA" );
+idCVar r_windSway( "r_windSway", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RR9: enable GPU procedural vertex wind sway for windSway and windTarp materials" );
 idCVar r_msaaDepthResolve( "r_msaaDepthResolve", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "Track B.1a: replace the single-sampled Pass-2 depth prepass under MSAA with a depth resolve from _msaaDepth when G-buffer and motion vectors are not needed: 0 = always run Pass-2 FillDepthBufferFast, 1 = resolve _currentDepth from _msaaDepth (default)", 0, 2 );
 idCVar r_msaaDepthResolveDebug( "r_msaaDepthResolveDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer, Track B.1a: MSAA depth resolve diagnostics (0 = off, 1 = log mode/fallback transitions, 2 = periodic status)", 0, 2 );
 // ---- END TRACK J ----
@@ -396,6 +397,18 @@ idCVar r_ambientMultiBounce( "r_ambientMultiBounce", "2", CVAR_RENDERER | CVAR_I
 // ---- TRACK J ( WP-J35 ) ----
 idCVar r_probeReflectionDim( "r_probeReflectionDim", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J35: dim each probe reflection on a light-grid surface by the grid's light there over the three probes' light for the same normal, per pixel ( never brightens; with r_probeNormalize 1 it keeps D2's ratio too ); 0 = off ( D2 as built ), 2 = debug view of the unclamped ratio ( blue: no data )", 0, 2 );
 // ---- END TRACK J ----
+// ---- WP-RR1: Direct PBR, glass GGX, 1x physical IBL/SSR calibration, probe contact floor & runtime PBR status ----
+idCVar r_ssrWeightFix( "r_ssrWeightFix", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RR1: evaluate SSR/RT taps and specular IBL in physical 1x HDR space before min(W, 0.9)" );
+idCVar r_iblSpecularScale( "r_iblSpecularScale", "1.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-RR1: specular IBL multiplier under r_ssrWeightFix 1 (1.0 = physical 1x parity with probes & SSR; 3.0 = legacy comparison)", 0.0f, 10.0f );
+idCVar r_specularScale( "r_specularScale", "1.25", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Global PBR texture specular intensity multiplier across direct, SSR, and IBL paths", 0.0f, 4.0f );
+idCVar r_roughnessScale( "r_roughnessScale", "0.88", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Global PBR texture roughness multiplier (< 1.0 = smoother/glossier specular response)", 0.1f, 2.0f );
+idCVar r_probeContactFloor( "r_probeContactFloor", "0.65", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-RR1: minimum probe parallax occlusion floor near walls (0.65 = soft short-range contact ramp; 0.0 = legacy full-box ramp)", 0.0f, 1.0f );
+idCVar r_pbrStatusOverrides( "r_pbrStatusOverrides", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RR1: enable per-entity ephemeral runtime PBR status overrides (wetness, blood, char, frost) in rpJointOffset.z" );
+// ---- END WP-RR1 ----
+// ---- WP-RR10: Dual-Phase FLOWMAP + Floating/Submerged Sludge & Dual Object-Space Ellipsoid Gore Cutouts ----
+idCVar r_flowMap( "r_flowMap", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-RR10: enable dual-phase flowmap advection and floating/submerged sludge on flowMap materials" );
+idCVar r_woundCutouts( "r_woundCutouts", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-RR10: enable dual bind-pose ellipsoid gore cutouts and wet-blood PBR rims" );
+// ---- END WP-RR10 ----
 // ---- WP-R1 / WP-R2 ( Wave 1B ) ----
 idCVar r_probeSpecularCullThreshold( "r_probeSpecularCullThreshold", "0.0005", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-R1: weight-space heuristic to early-cull envprobe depth march and cubemap fetches when max weight <= threshold ( 0 = off )", 0.0f, 0.1f );
 idCVar r_probeRoughMarchCap( "r_probeRoughMarchCap", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R1: smoothly reduce ParallaxCorrectAndOcclude march steps down to 2 on rough surfaces" );
@@ -410,7 +423,19 @@ idCVar r_shadowModelLodBias( "r_shadowModelLodBias", "1", CVAR_RENDERER | CVAR_I
 // ---- WP-E1 ( Wave 2C ) ----
 idCVar r_emissiveScale( "r_emissiveScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-E1: global multiplier for baked emissive surfaces (0 disables emissive scaling)", 0.0f, 100.0f );
 idCVar r_bakeEmissiveScale( "r_bakeEmissiveScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-E1: extra multiplier for baked emissive surfaces during light-grid and envprobe bakes", 0.0f, 100.0f );
+idCVar r_particleEmissiveScale( "r_particleEmissiveScale", "2.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE, "HDR emissive multiplier for self-lit/additive particle quads (.prt / smoke trails, excludes FxVolumes)", 0.0f, 16.0f );
+idCVar r_projectileEmissiveScale( "r_projectileEmissiveScale", "2.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE, "HDR emissive multiplier for self-lit/additive projectile visuals (bolts, fireballs, beams, explosions)", 0.0f, 16.0f );
 // ---- END WP-E1 ----
+// ---- WP-EMISSIVE-LIGHTS ( SFX-D13 ): Tier-1 zero-entity-slot shadow-casting emissive proxy lights ----
+idCVar r_emissiveLights( "r_emissiveLights", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-EMISSIVE-LIGHTS: Tier-1 emissive proxy lights (0 = off, 1 = auto on proxy-baked/unbaked maps, 2 = force on)", 0, 2 );
+idCVar r_emissiveLightMinArea( "r_emissiveLightMinArea", "64", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-EMISSIVE-LIGHTS: minimum coplanar cluster area (sq u) to spawn a proxy light", 1.0f, 65536.0f );
+idCVar r_emissiveLightMaxClusterSpan( "r_emissiveLightMaxClusterSpan", "192", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-EMISSIVE-LIGHTS: maximum spatial span (u) of a proxy cluster before subdividing", 16.0f, 4096.0f );
+idCVar r_emissiveLightCone( "r_emissiveLightCone", "138", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-EMISSIVE-LIGHTS: proxy spot cone full angle in degrees", 30.0f, 170.0f );
+idCVar r_emissiveLightShadowSoftness( "r_emissiveLightShadowSoftness", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-EMISSIVE-LIGHTS: explicit proxy shadowSoftness (1.0 = crisp 256^2 PCF, 0 softness halvings)", 0.4f, 4.0f );
+idCVar r_emissiveLightSpecular( "r_emissiveLightSpecular", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-EMISSIVE-LIGHTS: proxy direct specular (0 = diffuse-only, rectangular specular from SSR/envprobes; 1 = opt-in area specular)" );
+idCVar r_emissiveLightMaxDist( "r_emissiveLightMaxDist", "1024", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-EMISSIVE-LIGHTS: proxy maxVisDist culling/fade distance (u)", 64.0f, 16384.0f );
+idCVar r_emissiveLightsVolumetric( "r_emissiveLightsVolumetric", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-EMISSIVE-LIGHTS: proxy volumetric fog injection (0 = never, 1 = auto)" );
+// ---- END WP-EMISSIVE-LIGHTS ----
 // ---- MS ( S1 ) ----
 idCVar r_diffuseModel( "r_diffuseModel", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "direct diffuse BRDF: 0 = Lambert, 1 = Oren-Nayar, 2 = Minnaert, 3 = Chan, 4 = Burley", 0, 4 );
 idCVar r_diffuseOrenNayarScale( "r_diffuseOrenNayarScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Oren-Nayar roughness scale ( 0 = Lambert, 1 = standard, up to 2 )", 0.0f, 2.0f );
@@ -442,7 +467,10 @@ idCVar r_anisotropicSpecular( "r_anisotropicSpecular", "1", CVAR_RENDERER | CVAR
 idCVar r_shadingExtForce( "r_shadingExtForce", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, MS: force the USE_SHADING_EXT lit shader set even when every shading cvar is at its today value" );
 // ---- END MS ----
 
-idCVar r_exposure( "r_exposure", "0.5", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "HDR exposure or LDR brightness [-4.0 .. 4.0]", -4.0f, 4.0f );
+idCVar r_exposure( "r_exposure", "1.0", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "HDR exposure or LDR brightness [-4.0 .. 4.0]", -4.0f, 4.0f );
+idCVar r_tonemapCurve( "r_tonemapCurve", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "tonemapping curve: 0 = Legacy (Reinhard+ACES+Finish), 1 = AgX Doom Punchy (default), 2 = Stock AgX Base, 3 = Stock ACES 1.0 (RRT+ODT), 4 = Uchimura GT + Crosstalk", 0, 4 );
+idCVar r_tonemapAgxPower( "r_tonemapAgxPower", "1.3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "AgX Doom Punchy shadow/contrast CDL power (r_tonemapCurve 1)", 0.8f, 2.0f );
+idCVar r_tonemapAgxSat( "r_tonemapAgxSat", "1.30", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "AgX Doom Punchy saturation CDL factor (r_tonemapCurve 1)", 0.5f, 2.0f );
 
 idCVar r_useSSR( "r_useSSR", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "" );
 idCVar r_ssrJitter( "r_ssrJitter", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
@@ -629,8 +657,20 @@ void R_SetNewMode( const bool fullInit )
 			if( GLimp_SetScreenParms( parms ) )
 #endif
 			{
-				Framebuffer::ResizeFramebuffers();
-				ImGuiHook::NotifyDisplaySizeChanged( renderSystem->GetWidth(), renderSystem->GetHeight() );
+				// Always reset base render crop immediately so the first frame after resize
+				// cannot compute negative scissor/viewport offsets when height grows.
+				tr.currentRenderCrop = 0;
+				tr.renderCrops[0].x1 = 0;
+				tr.renderCrops[0].y1 = 0;
+				tr.renderCrops[0].x2 = Max( 0, renderSystem->GetWidth() - 1 );
+				tr.renderCrops[0].y2 = Max( 0, renderSystem->GetHeight() - 1 );
+
+				const bool isHeadless = ( deviceManager != nullptr && deviceManager->IsHeadless() );
+				if( !isHeadless )
+				{
+					Framebuffer::ResizeFramebuffers();
+					ImGuiHook::NotifyDisplaySizeChanged( renderSystem->GetWidth(), renderSystem->GetHeight() );
+				}
 				break;
 			}
 		}
@@ -647,6 +687,11 @@ void R_SetNewMode( const bool fullInit )
 		}
 
 safeMode:
+		// Never attempt display enumeration or fullscreen safe-mode fallback in headless / render-bridge mode
+		if( ( common != nullptr && common->IsRenderBridge() ) || ( deviceManager != nullptr && deviceManager->IsHeadless() ) )
+		{
+			break;
+		}
 		// if we failed, set everything back to "safe mode"
 		// and try again
 
@@ -807,6 +852,9 @@ void R_InitCommands()
 	cmdSystem->AddCommand( "skinCensus", R_SkinCensus_f, CMD_FL_RENDERER, "prints skinning and animation telemetry census: skinCensus [reset|N]" );
 	cmdSystem->AddCommand( "traceSkinCacheStats", R_TraceSkinCacheStats_f, CMD_FL_RENDERER, "prints or resets WP-CQ3 traceSkinCache_t statistics: traceSkinCacheStats [reset]" );
 	cmdSystem->AddCommand( "frontendCensus", R_FrontendCensus_f, CMD_FL_RENDERER, "prints or resets WP-AD0 frontend cull/light/model census: frontendCensus [reset]" );
+	cmdSystem->AddCommand( "testWorldSplats", R_TestWorldSplats_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "WP-RR11: project N organic world-atlas splats onto nearby surfaces: testWorldSplats <count> [type 0..7]" );
+	cmdSystem->AddCommand( "clearWorldSplats", R_ClearWorldSplats_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "WP-RR11: clear all world-atlas splats" );
+	cmdSystem->AddCommand( "worldSplatInfo", R_WorldSplatInfo_f, CMD_FL_RENDERER, "WP-RR11: print world-atlas splat tile, page, upload, and RLE telemetry" );
 	R_LightListInitCommands();		// F1: the light lists' commands
 }
 
@@ -1092,11 +1140,13 @@ void idRenderSystemLocal::Shutdown()
 	// ---- TRACK J ( WP-J29, Neon's fix check 1 ): every world's light-set atlases and buffers given back while the worlds are
 	// still listed and the images and the device live ( Clear() below empties the list before the back end's Shutdown ) ----
 	extern void R_LightSetsShutdownWorlds();
+	extern void R_WorldSplatsShutdownWorlds();
 	if( deviceManager != NULL && deviceManager->GetDevice() != NULL )
 	{
 		deviceManager->GetDevice()->waitForIdle();		// as at a bake's end ( Neon's read of the fixes 2 )
 	}
 	R_LightSetsShutdownWorlds();
+	R_WorldSplatsShutdownWorlds();
 	// ---- END TRACK J ----
 
 	fonts.DeleteContents();
@@ -1371,6 +1421,19 @@ void idRenderSystemLocal::EndLevelLoad()
 {
 	renderModelManager->EndLevelLoad();
 	globalImages->EndLevelLoad();
+	// WP-SFX5 (F2 P1-14): refresh active AA/MSAA/supersample config & framebuffers before warming pipelines
+	R_SupersampleFrameDecide();
+	R_SupersampleSetHeld( tr.superSampleQuarters, tr.superSampleTaa, tr.superSampleWindow[0], tr.superSampleWindow[1] );
+	R_MsaaSetHeld( tr.msaaSamples );
+	if( R_SupersampleImagesStale() || R_MsaaTargetsStale() )
+	{
+		if( deviceManager != NULL && deviceManager->GetDevice() != NULL )
+		{
+			deviceManager->GetDevice()->waitForIdle();
+		}
+		Framebuffer::ResizeFramebuffers();
+	}
+	backEnd.CheckCVars();
 	backEnd.WarmUpPipelines();
 	levelReadyFrame = frameCount;
 }

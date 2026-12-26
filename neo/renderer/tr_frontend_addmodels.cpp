@@ -44,9 +44,11 @@ If you have questions concerning this license or the applicable additional terms
 
 //puncho - finite checks for diagnostic shadow-side bounds.
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 extern idCVar com_concurrencyStats;
 extern idCVar r_skinCompute;
+extern idCVar r_skinComputeWoundMax;
 
 idCVar r_skipStaticShadows( "r_skipStaticShadows", "0", CVAR_RENDERER | CVAR_BOOL, "skip static shadows" );
 idCVar r_skipDynamicShadows( "r_skipDynamicShadows", "0", CVAR_RENDERER | CVAR_BOOL, "skip dynamic shadows" );
@@ -291,10 +293,11 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 	skinInstScope_t skinScope( trackSkinScope );
 
 	// allow deferred entities to construct themselves if not already ensured by R_RunViewEntityCallbacks / caller
+	bool callbackUpdate = false;
 	if( def->parms.callback != NULL )
 	{
 		const renderView_t* activeView = ( tr.viewDef != NULL ) ? &tr.viewDef->renderView : NULL;
-		R_EnsureEntityDefCallback( def, activeView );
+		callbackUpdate = R_EnsureEntityDefCallback( def, activeView );
 	}
 
 	idRenderModel* model = def->parms.hModel;
@@ -387,32 +390,8 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 		def->dynamicModelGameTime = curGameTime;
 	}
 
-	// set model depth hack value
-	if( def->dynamicModel != NULL && model->DepthHack() != 0.0f && tr.viewDef != NULL )
-	{
-		idPlane eye, clip;
-		idVec3 ndc;
-		// the view is relative to the render origin, so the origin is made relative in double first
-		const idVec3d& renderOrigin = tr.viewDef->renderOrigin;
-		const idVec3 origin = renderOrigin.IsZero() ? def->parms.origin : ( idVec3d( def->parms.origin ) - renderOrigin ).ToVec3();
-		//puncho - F-FRONTEND-ND: unjittered, as the hack also moves the surface cull; z is the same unless the view is
-		// oblique, whose z row reads the jitter ( R_ObliqueNearPlane )
-		R_TransformModelToClip( origin, tr.viewDef->worldSpace.modelViewMatrix, tr.viewDef->unjitteredProjectionMatrix, eye, clip );
-		R_TransformClipToDevice( clip, ndc );
-		// scaled by the distance from the far plane, in NDC: idRenderMatrix::ApplyModelDepthHack
-		// moves z toward the near plane by this much
-#if ID_REVERSED_Z
-		def->parms.modelDepthHack = model->DepthHack() * ndc.z;
-#else
-		def->parms.modelDepthHack = model->DepthHack() * ( 1.0f - ndc.z );
-#endif
-	}
-	else
-	{
-		def->parms.modelDepthHack = 0.0f;
-	}
-
-	if( def->world != NULL && def->world->cullHot != NULL )
+	// WP-RR6 (R-19): modelDepthHack is computed per-view in R_ComputeViewModelDepthHack instead of mutating def->parms.modelDepthHack.
+	if( callbackUpdate && def->world != NULL && def->world->cullHot != NULL )
 	{
 		def->world->SyncEntityCullHotDynamicModel( def );
 	}
@@ -867,6 +846,64 @@ static bool R_ModelHasShadowProxy( const idRenderModel* m, const renderEntity_t*
 	return false;
 }
 
+static ID_INLINE float R_ComputeWindSwayCullPad( const idMaterial* shader, float windIntensity )
+{
+	if( shader == NULL || !shader->HasWindSway() || windIntensity <= 0.0f )
+	{
+		return 0.0f;
+	}
+	const idVec4& wp = shader->GetWindSwayParms();
+	// Exact peak displacement upper bounds matching wind_sway.inc.hlsl:
+	// Mode 1: trunkWave <= 1.45, branchWave <= 1.35, flutterWave <= 1.0; Mode 2: (wave1 + wave2) * gust <= 1.35.
+	const float rawAmp = ( shader->GetWindSwayMode() == 1 )
+						 ? ( 1.45f * idMath::Fabs( wp.x ) + 1.35f * idMath::Fabs( wp.y ) + idMath::Fabs( wp.z ) )
+						 : ( 1.35f * idMath::Fabs( wp.x ) );
+	return rawAmp * windIntensity;
+}
+
+float R_ComputeEntityWindSwayPad( const idRenderEntityLocal* entityDef, float windIntensity )
+{
+	if( entityDef == NULL || windIntensity <= 0.0f || entityDef->parms.joints != NULL )
+	{
+		return 0.0f;
+	}
+	const idMaterial* customShader = entityDef->parms.customShader;
+	if( customShader != NULL )
+	{
+		return R_ComputeWindSwayCullPad( customShader, windIntensity );
+	}
+	const idRenderModel* hModel = entityDef->parms.hModel;
+	if( hModel == NULL || hModel->IsDynamicModel() != DM_STATIC )
+	{
+		return 0.0f;
+	}
+	float maxPad = 0.0f;
+	const int numSurfs = hModel->NumSurfaces();
+	for( int s = 0; s < numSurfs; s++ )
+	{
+		const modelSurface_t* surf = hModel->Surface( s );
+		if( surf == NULL || surf->shader == NULL )
+		{
+			continue;
+		}
+		const idMaterial* mat = surf->shader;
+		if( entityDef->parms.customSkin != NULL )
+		{
+			mat = entityDef->parms.customSkin->RemapShaderBySkin( mat );
+			if( mat == NULL )
+			{
+				continue;
+			}
+		}
+		const float pad = R_ComputeWindSwayCullPad( mat, windIntensity );
+		if( pad > maxPad )
+		{
+			maxPad = pad;
+		}
+	}
+	return maxPad;
+}
+
 static bool R_SurfaceLodVisible( const idMaterial* shader, const srfTriangles_t* tri, const idBounds& entityLocalBounds, const idVec3& localViewOrigin )
 {
 	if( !shader->IsLOD() )
@@ -1048,6 +1085,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 
 	idRenderEntityLocal* entityDef = vEntity->entityDef;
 	vEntity->xrayIndex = ( byte )entityDef->parms.xrayIndex;	//puncho - E-R4-3 (L-D1): the back end reads this copy
+	vEntity->woundSlot = r_woundCutouts.GetBool() ? entityDef->woundSlot : 0u;	// WP-RR10 (RR-D6): backend reads frame snapshot slot
 	const renderEntity_t* renderEntity = &entityDef->parms;
 	const idRenderWorldLocal* world = entityDef->world;
 
@@ -1162,6 +1200,19 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 		}
 		else
 		{
+			idBounds entityGlobalCullBounds = entityDef->globalReferenceBounds;
+			idBounds entityLocalCullBounds = entityDef->localReferenceBounds;
+			if( r_windSway.GetBool() && viewDef->windIntensity > 0.0f && renderEntity->joints == NULL )
+			{
+				const float viewWindPad = R_ComputeEntityWindSwayPad( entityDef, viewDef->windIntensity );
+				const float extraPad = Max( 0.0f, viewWindPad - entityDef->appliedWindPad );
+				if( extraPad > 0.0f )
+				{
+					entityGlobalCullBounds.ExpandSelf( extraPad );
+					entityLocalCullBounds.ExpandSelf( extraPad );
+				}
+			}
+
 			for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 			{
 				if constexpr( FeCensus )
@@ -1194,12 +1245,12 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 
 				const idRenderLightLocal* lightDef = vLight->lightDef;
 
-				if( !lightDef->globalLightBounds.IntersectsBounds( entityDef->globalReferenceBounds ) )
+				if( !lightDef->globalLightBounds.IntersectsBounds( entityGlobalCullBounds ) )
 				{
 					continue;
 				}
 
-				if( R_CullModelBoundsToLight( lightDef, entityDef->localReferenceBounds, entityDef->modelRenderMatrix ) )
+				if( R_CullModelBoundsToLight( lightDef, entityLocalCullBounds, entityDef->modelRenderMatrix ) )
 				{
 					continue;
 				}
@@ -1229,7 +1280,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 
 					// check more precisely for shadow visibility
 					idBounds shadowBounds;
-					R_ShadowBounds( entityDef->globalReferenceBounds, lightDef->globalLightBounds, lightDef->globalLightOrigin, shadowBounds );
+					R_ShadowBounds( entityGlobalCullBounds, lightDef->globalLightBounds, lightDef->globalLightOrigin, shadowBounds );
 
 					// this doesn't say that the shadow can't effect anything, only that it can't
 					// effect anything in the view
@@ -1282,7 +1333,8 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 	idRenderModel* baseGeometry = model;
 	int lodLevel = 0;
 	idRenderModel* source = entityDef->parms.hModel;
-	if( source->NumLods() > 0 && !renderEntity->weaponDepthHack && renderEntity->modelDepthHack == 0.0f )
+	const float modelDepthHack = R_ComputeViewModelDepthHack( viewDef, renderEntity, source );
+	if( source->NumLods() > 0 && !renderEntity->weaponDepthHack && modelDepthHack == 0.0f )
 	{
 		const float scale = ( renderEntity->lodScale > 0.0f ? renderEntity->lodScale : 1.0f ) * viewDef->modelLodScale;
 		const idVec3 size = entityDef->globalReferenceBounds[1] - entityDef->globalReferenceBounds[0];
@@ -1410,13 +1462,45 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 		}
 	}
 
-	vEntity->modelDepthHack = renderEntity->modelDepthHack;
+	vEntity->modelDepthHack = modelDepthHack;
 	vEntity->weaponDepthHack = renderEntity->weaponDepthHack;
 	vEntity->noShadow = renderEntity->noShadow;
 	vEntity->skipMotionBlur = renderEntity->skipMotionBlur;
 	vEntity->bloomStyle = renderEntity->bloomStyle;		// WP-J27: the source's own bloom, for the stage loop
 	vEntity->noGlow = renderEntity->noGlow;				// WP-J21: the glow switch, read there too
 	vEntity->isBeamOrMd3 = source->UsesLegacyModelParms();	// WP-E1 ( Wave 2C )
+	vEntity->pbrStatusPacked = entityDef->pbrStatusPacked;	// WP-RR1 ( T1.8 / RR-D6 )
+	vEntity->isStaticWorldModel = ( renderEntity->hModel != NULL && renderEntity->hModel->IsStaticWorldModel() );
+
+	// WP-RR11 (OA-06): mark viewEntity only if its world AABB intersects active world-splat tiles (0-cost skip in clean areas/rooms)
+	{
+		extern idCVar r_worldSplatAtlas;
+		bool entityHasSplats = false;
+		if( r_worldSplatAtlas.GetBool() && viewDef->renderWorld != NULL && viewDef->renderWorld->HasAnyWorldSplats()
+			&& !renderEntity->weaponDepthHack && modelDepthHack == 0.0f && renderEntity->joints == NULL )
+		{
+			if( viewDef->renderWorld->numPortalAreas <= 1 )
+			{
+				entityHasSplats = viewDef->renderWorld->BoundsTouchWorldSplats( -1, entityDef->globalReferenceBounds );
+			}
+			else
+			{
+				for( const areaReference_t* ref = entityDef->entityRefs; ref != NULL; ref = ref->ownerNext )
+				{
+					if( ref->area != NULL && ref->area->areaHasSplats )
+					{
+						const int areaIdx = ( int )( ref->area - viewDef->renderWorld->portalAreas );
+						if( viewDef->renderWorld->BoundsTouchWorldSplats( areaIdx, entityDef->globalReferenceBounds ) )
+						{
+							entityHasSplats = true;
+							break;
+						}
+					}
+				}
+			}
+		}
+		vEntity->hasWorldSplats = entityHasSplats;
+	}
 
 	// the absolute matrix for the frontend, and the matrix relative to the render origin for the
 	// model view and the backend; at a zero origin both are the def's matrix
@@ -1493,10 +1577,10 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 		idRenderMatrix::ApplyDepthHack( vEntity->mvp );
 		idRenderMatrix::ApplyDepthHack( cullMVP );
 	}
-	if( renderEntity->modelDepthHack != 0.0f )
+	if( modelDepthHack != 0.0f )
 	{
-		idRenderMatrix::ApplyModelDepthHack( vEntity->mvp, renderEntity->modelDepthHack );
-		idRenderMatrix::ApplyModelDepthHack( cullMVP, renderEntity->modelDepthHack );
+		idRenderMatrix::ApplyModelDepthHack( vEntity->mvp, modelDepthHack );
+		idRenderMatrix::ApplyModelDepthHack( cullMVP, modelDepthHack );
 	}
 	//puncho end - F-FRONTEND-ND
 
@@ -1514,7 +1598,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 							!viewDef->isMirror &&
 							!viewDef->isSubview &&
 							!renderEntity->weaponDepthHack &&
-							renderEntity->modelDepthHack == 0.0f;
+							modelDepthHack == 0.0f;
 	unsigned int mocWidth = 0, mocHeight = 0;
 	mocNearCamera_t mocCam;
 	idVec3 localMargin( vec3_zero );
@@ -1549,7 +1633,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 						continue;
 					}
 				}
-				if( sShader->Deform() != DFRM_NONE )
+				if( sShader->Deform() != DFRM_NONE || ( r_windSway.GetBool() && sShader->HasWindSway() ) )
 				{
 					anyDeformSurface = true;
 					break;
@@ -1702,7 +1786,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 
 	// WP-G2: resolve coarser shadow LOD on uncached/dynamic casters in non-bake views when no explicit proxy exists
 	idRenderModel* shadowModel = model;
-	if( entityMayCastShadow && source->NumLods() > 0 && !renderEntity->weaponDepthHack && renderEntity->modelDepthHack == 0.0f &&
+	if( entityMayCastShadow && source->NumLods() > 0 && !renderEntity->weaponDepthHack && modelDepthHack == 0.0f &&
 			r_shadowModelLodBias.GetInteger() > 0 && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0 &&
 			!modelHasShadowProxy && !R_ShadowCacheEntityCacheable( entityDef ) )
 	{
@@ -1760,10 +1844,20 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 		}
 	}
 
-	// WP-E3 ( Wave 2C ) + WP-DL1 ( Wave 3D ): resolve world area number once when map has panels or decal projections
+	// WP-E3 ( Wave 2C ) + WP-DL1 ( Wave 3D ) + WP-EMISSIVE ( P0-2 ): resolve world area number once when map has panels, decal projections, or active emissive proxies in bakeLightGrids capture
+	bool isLightGridCaptureView = false;
+	for( const viewDef_t* v = viewDef; v != NULL; v = v->superView )
+	{
+		if( R_LightGridCaptureView( v ) )
+		{
+			isLightGridCaptureView = true;
+			break;
+		}
+	}
 	const bool worldHasPanels = ( entityDef->world != NULL && entityDef->world->HasEmissivePanels() );
 	const bool worldHasDecalProjs = ( entityDef->world != NULL && entityDef->world->HasDecalProjs() );
-	const int worldAreaNum = ( ( worldHasPanels || worldHasDecalProjs ) && baseGeometry->IsStaticWorldModel() )
+	const bool worldHasEmissiveProxies = ( isLightGridCaptureView && entityDef->world != NULL && entityDef->world->AreEmissiveProxiesActive() );
+	const int worldAreaNum = ( ( worldHasPanels || worldHasDecalProjs || worldHasEmissiveProxies ) && baseGeometry->IsStaticWorldModel() )
 		? entityDef->world->AreaNumForWorldModel( baseGeometry )
 		: -1;
 	const lightListView_t* llv = viewDef->lightListView;
@@ -1845,12 +1939,6 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			continue;
 		}
 
-		// motorsep 11-24-2014; checking for LOD surface for LOD1 iteration
-		if( !R_SurfaceLodVisible( shader, tri, vEntity->entityDef->localReferenceBounds, localViewOrigin ) )
-		{
-			continue;
-		}
-
 		// foresthale 2014-09-01: don't skip surfaces that use the "forceShadows" flag
 		if( !shader->IsDrawn() && !shader->SurfaceCastsShadow() )
 		{
@@ -1880,6 +1968,13 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			{
 				continue;
 			}
+		}
+
+		// motorsep 11-24-2014; checking for LOD surface for LOD1 iteration
+		// WP-RR3 (H-07b): evaluate LOD visibility on post-remap shader so it matches R_ShadowCacheSurfaceCacheable
+		if( !R_SurfaceLodVisible( shader, tri, vEntity->entityDef->localReferenceBounds, localViewOrigin ) )
+		{
+			continue;
 		}
 
 		// optionally override with the renderView->globalMaterial
@@ -1933,7 +2028,17 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 		// than the entire entity reference bounds
 		// If the entire model wasn't visible, there is no need to check the
 		// individual surfaces.
-		bool surfaceDirectlyVisible = modelIsVisible && !idRenderMatrix::CullBoundsToMVP( cullMVP, tri->bounds );	//puncho - F-FRONTEND-ND
+		// OB-12 + P1-WINDSWAY: expand local cull/MOC/light bounds by exact peak wind sway displacement (1.45x/1.35x * windIntensity)
+		idBounds surfCullBounds = tri->bounds;
+		if( r_windSway.GetBool() && shader->HasWindSway() && tri->staticModelWithJoints == NULL )
+		{
+			const float windPad = R_ComputeWindSwayCullPad( shader, viewDef->windIntensity );
+			if( windPad > 0.0f )
+			{
+				surfCullBounds.ExpandSelf( windPad );
+			}
+		}
+		bool surfaceDirectlyVisible = modelIsVisible && !idRenderMatrix::CullBoundsToMVP( cullMVP, surfCullBounds );	//puncho - F-FRONTEND-ND
 
 		// RB: added check wether GPU skinning is available at all
 		const bool gpuSkinned = ( tri->staticModelWithJoints != NULL && r_useGPUSkinning.GetBool() );
@@ -1947,7 +2052,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 #if defined(USE_INTRINSICS_SSE)
 		if( surfaceDirectlyVisible && mocEnabled && surfDraws )
 		{
-			idBounds surfaceBounds = gpuSkinned ? entityDef->localReferenceBounds : tri->bounds;
+			idBounds surfaceBounds = gpuSkinned ? entityDef->localReferenceBounds : surfCullBounds;
 
 			// renderer upgrade F6: off its own occluder depth ( r_mocSurfaceMargin ), expanded before near-camera test
 			// and scaled per local axis for uniform world-space margin.
@@ -2018,11 +2123,50 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			baseDrawSurf->space = vEntity;
 			baseDrawSurf->scissorRect = vEntity->scissorRect;
 			baseDrawSurf->extraGLState = 0;
-			// ---- TRACK T ( WP-T1 ) ----
+			// ---- TRACK T ( WP-T1 ) + WP-SFX1 (SFX-D6) ----
 			baseDrawSurf->softParticle = tri->particleQuads ? 1 : 0;
+			baseDrawSurf->particleStripFrames = tri->particleStripFrames;
 			baseDrawSurf->gxBufferHandle = clothGxHandle;
 			baseDrawSurf->decalProjId = surfDecalProjId;
-			baseDrawSurf->surfFlags = ( ( surfDecalProjId != 0 ) ? SURF_FLAG_DECAL_PROJ : 0 ) | ( tri->particleQuads ? SURF_FLAG_PARTICLE_QUAD : 0 );
+			byte baseSurfFlags = ( ( surfDecalProjId != 0 ) ? SURF_FLAG_DECAL_PROJ : 0 )
+								 | ( tri->particleQuads ? SURF_FLAG_PARTICLE_QUAD : 0 )
+								 | ( ( ( entityDef->parms.entityFlags & RE_FLAG_PROJECTILE ) != 0 ) ? SURF_FLAG_PROJECTILE : 0 );
+			if( worldHasEmissiveProxies && worldAreaNum >= 0 && entityDef->world->IsAreaSurfaceCoveredByEmissiveProxy( worldAreaNum, surfaceNum ) )
+			{
+				baseSurfFlags |= SURF_FLAG_SKIP_EMISSIVE_BAKE;
+			}
+			// OA-06 + 1A-P2-3: tighten splat promotion to per-surface world AABB intersection (guarding cleared tri->bounds)
+			if( vEntity->hasWorldSplats && shader->Coverage() != MC_TRANSLUCENT && shader->Deform() == DFRM_NONE && !tri->particleQuads && !tri->bounds.IsCleared() && viewDef->renderWorld != NULL )
+			{
+				idBounds surfWorldBounds;
+				for( int r = 0; r < 3; ++r )
+				{
+					float mn = entityDef->modelMatrix[3 * 4 + r];
+					float mx = mn;
+					for( int c = 0; c < 3; ++c )
+					{
+						const float e = entityDef->modelMatrix[c * 4 + r] * tri->bounds[0][c];
+						const float f = entityDef->modelMatrix[c * 4 + r] * tri->bounds[1][c];
+						if( e < f )
+						{
+							mn += e;
+							mx += f;
+						}
+						else
+						{
+							mn += f;
+							mx += e;
+						}
+					}
+					surfWorldBounds[0][r] = mn;
+					surfWorldBounds[1][r] = mx;
+				}
+				if( viewDef->renderWorld->BoundsTouchWorldSplats( -1, surfWorldBounds ) )
+				{
+					baseSurfFlags |= SURF_FLAG_HAS_SPLATS;
+				}
+			}
+			baseDrawSurf->surfFlags = baseSurfFlags;
 			baseDrawSurf->pprPanelId = 0;
 			// ---- END TRACK T ----
 
@@ -2125,7 +2269,8 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 					idRenderMatrix::CreateFromOriginAxis( renderEntity->origin, renderEntity->axis, modelRenderMatrix );
 					modelRenderMatrix.TransformPoint( triCenter, surfaceCenter );
 
-					int surfaceArea = tr.primaryWorld->PointInArea( surfaceCenter );
+					idRenderWorldLocal* areaWorld = ( entityDef->world != NULL ) ? entityDef->world : tr.viewDef->renderWorld;
+					int surfaceArea = ( areaWorld != NULL ) ? areaWorld->PointInArea( surfaceCenter ) : -1;
 
 					for( areaReference_t* ref = entityDef->entityRefs; ref != NULL; ref = ref->ownerNext )
 					{
@@ -2255,7 +2400,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			if( surfInter == NULL )
 			{
 				// try to do a more precise cull of this model surface to the light
-				if( R_CullModelBoundsToLight( lightDef, tri->bounds, entityDef->modelRenderMatrix ) )
+				if( R_CullModelBoundsToLight( lightDef, surfCullBounds, entityDef->modelRenderMatrix ) )
 				{
 					continue;
 				}
@@ -2616,6 +2761,15 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			const uint16 shadowClothGxHandle = ( ( entityDef->parms.entityFlags & RE_FLAG_GPU_CLOTH ) != 0 && shader->Deform() == DFRM_NONE )
 											   ? R_ClothResolveGxHandleForEntity( entityDef->parms.entityNum, viewDef->taaFrameCount, surfaceNum )
 											   : 0;
+			idBounds shadowSurfBounds = tri->bounds;
+			if( r_windSway.GetBool() && shader->HasWindSway() && tri->staticModelWithJoints == NULL )
+			{
+				const float windPad = R_ComputeWindSwayCullPad( shader, viewDef->windIntensity );
+				if( windPad > 0.0f )
+				{
+					shadowSurfBounds.ExpandSelf( windPad );
+				}
+			}
 			const float* shadowRegs = NULL;
 			for( int lightIdx = 0; lightIdx < numContactedLights; lightIdx++ )
 			{
@@ -2633,7 +2787,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 				{
 					continue;
 				}
-				if( R_CullModelBoundsToLight( lightDef, tri->bounds, entityDef->modelRenderMatrix ) )
+				if( R_CullModelBoundsToLight( lightDef, shadowSurfBounds, entityDef->modelRenderMatrix ) )
 				{
 					continue;
 				}
@@ -3081,9 +3235,11 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 	// ---- END TRACK J ----
 	// ---- TRACK K ( WP-K4 ): the view holds a surface that opts in to screen-space reflections; without it the back end
 	// records none of their passes. A translucent one is not in the G-buffer and does not count ----
-	if( drawSurf->material != NULL && drawSurf->material->TestMaterialFlag( MF_SSR ) && drawSurf->material->Coverage() != MC_TRANSLUCENT
+	// WP-RR11: opaque non-depth-hacked surfaces carrying world-atlas splats also enable SSR so wet blood/acid/oil puddles reflect on normal floors!
+	if( drawSurf->material != NULL && drawSurf->material->Coverage() != MC_TRANSLUCENT
 			&& drawSurf->space != NULL && !drawSurf->space->isGuiSurface && !drawSurf->space->weaponDepthHack
-			&& drawSurf->space->modelDepthHack == 0.0f )		// review K-b ( Neon 4 ): the back end draws no twin for it
+			&& drawSurf->space->modelDepthHack == 0.0f
+			&& ( drawSurf->material->TestMaterialFlag( MF_SSR ) || ( ( drawSurf->surfFlags & SURF_FLAG_HAS_SPLATS ) != 0 ) ) )
 	{
 		viewDef->ssrSurfaces = true;
 	}
@@ -3283,13 +3439,13 @@ void R_AddModels()
 				continue;
 			}
 			const int lIdx = vLight->lightDef->index;
-			if( vLight->entityInteractionState == NULL || lIdx < 0 || lIdx >= tr.viewDef->lightContactDefToSlotCap )
+			if( lIdx < 0 || lIdx >= tr.viewDef->lightContactDefToSlotCap )
 			{
 				canUsePreContacted = false;
 				break;
 			}
 			const int slot = tr.viewDef->lightContactDefToSlot[ lIdx ];
-			if( slot < 0 || slot >= tr.viewDef->numLightContactLists )
+			if( slot < 0 || slot >= tr.viewDef->numLightContactLists || !tr.viewDef->lightContactLists[ slot ].populated )
 			{
 				canUsePreContacted = false;
 				break;
@@ -3513,6 +3669,26 @@ void R_AddModels()
 	// ---- GX6 ----
 	tr.viewDef->hasFractalSurfaces = false;
 	// ---- END GX6 ----
+	// ---- WP-RR10 ( RR-D6 ): reset per-view wound snapshot before scanning viewEntitys ----
+	tr.viewDef->woundRecords = NULL;
+	tr.viewDef->numWoundRecords = 0;
+	// ---- END WP-RR10 ----
+
+	struct woundPreSkinCand_t
+	{
+		viewEntity_t*	vEntity;
+		float			distSq;
+		int				entityIdx;
+		int				orderIdx;
+		uint8			shadowOnly; // 0 = emitted >= 1 view drawSurf, 1 = shadow/light-only caster
+	};
+	const bool capWoundedPreSkin = r_skinCompute.GetBool() && r_useGPUSkinning.GetBool() && r_woundCutouts.GetBool();
+	const int woundPreSkinCap = capWoundedPreSkin ? Max( 0, r_skinComputeWoundMax.GetInteger() ) : 0;
+	const idVec3 viewOrg = tr.viewDef->renderView.vieworg;
+	woundPreSkinCand_t stackWoundCands[64];
+	woundPreSkinCand_t* woundCands = stackWoundCands;
+	int woundCandCap = 64;
+	int numWoundCands = 0;
 
 	uint64 poseViewEntities = 0;
 	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
@@ -3565,7 +3741,9 @@ void R_AddModels()
 		tr.pc.c_mocTests += vEntity->mocTests;
 		tr.pc.c_mocCulledSurfaces += vEntity->mocCulled;
 		// RB
-		if( vEntity->drawSurfs != NULL )
+		const bool emittedAnySurf = ( vEntity->drawSurfs != NULL );
+		bool emittedViewSurf = false;
+		if( emittedAnySurf )
 		{
 			tr.pc.c_visibleViewEntities++;
 		}
@@ -3575,6 +3753,7 @@ void R_AddModels()
 			drawSurf_t* next = ds->nextOnLight;
 			if( ds->linkChain == NULL )
 			{
+				emittedViewSurf = true;
 				R_LinkDrawSurfToView( ds, tr.viewDef );
 			}
 			else
@@ -3586,12 +3765,125 @@ void R_AddModels()
 		}
 
 		vEntity->drawSurfs = NULL;
+
+		if( !emittedAnySurf )
+		{
+			// Fully MOC/frustum culled in this view: steal neither pre-skin nor wound slots.
+			vEntity->preSkinEntityKey = 0;
+			vEntity->preSkinEntryIdx = -1;
+			vEntity->woundSlot = 0u;
+		}
+		else if( capWoundedPreSkin && vEntity->preSkinEntityKey != 0 && vEntity->woundSlot != 0u )
+		{
+			if( woundPreSkinCap <= 0 )
+			{
+				// Cap == 0 fast path: keep all on compute pre-skinning, suppress per-view wound cutout.
+				vEntity->woundSlot = 0u;
+			}
+			else
+			{
+				const idRenderEntityLocal* edef = vEntity->entityDef;
+				const idVec3 entPos = ( edef != NULL && !edef->globalReferenceBounds.IsCleared() )
+					? edef->globalReferenceBounds.GetCenter()
+					: idVec3( vEntity->modelMatrixAbs[12], vEntity->modelMatrixAbs[13], vEntity->modelMatrixAbs[14] );
+				const float rawDistSq = ( entPos - viewOrg ).LengthSqr();
+				const float distSq = std::isfinite( rawDistSq ) ? rawDistSq : FLT_MAX;
+
+				if( numWoundCands == woundCandCap )
+				{
+					const int newCap = woundCandCap * 2;
+					woundPreSkinCand_t* grown = ( woundPreSkinCand_t* )R_FrameAlloc(
+						newCap * ( int )sizeof( woundPreSkinCand_t ), FRAME_ALLOC_VIEW_ENTITY );
+					memcpy( grown, woundCands, ( size_t )numWoundCands * sizeof( woundPreSkinCand_t ) );
+					woundCands = grown;
+					woundCandCap = newCap;
+				}
+
+				woundPreSkinCand_t& c = woundCands[numWoundCands];
+				c.vEntity    = vEntity;
+				c.distSq     = distSq;
+				c.entityIdx  = ( edef != NULL ) ? edef->index : INT_MAX;
+				c.orderIdx   = numWoundCands;
+				c.shadowOnly = emittedViewSurf ? 0u : 1u;
+				numWoundCands++;
+			}
+		}
 	}
 
 	if( unlikely( poseViewEntities > 0 ) )
 	{
 		R_SkinProfileRecordPoseViewEntities( poseViewEntities );
 	}
+
+	// Ruling 1A: drop up to closest woundPreSkinCap wounded skinned entities to VS skinning (preSkinEntityKey = 0);
+	// keep rank >= woundPreSkinCap on compute pre-skinning and suppress their per-view woundSlot (never mutating entityDef->woundSlot).
+	if( numWoundCands > 0 )
+	{
+		if( numWoundCands <= woundPreSkinCap )
+		{
+			for( int i = 0; i < numWoundCands; i++ )
+			{
+				woundCands[i].vEntity->preSkinEntityKey = 0;
+				woundCands[i].vEntity->preSkinEntryIdx = -1;
+			}
+		}
+		else
+		{
+			std::partial_sort(
+				woundCands,
+				woundCands + woundPreSkinCap,
+				woundCands + numWoundCands,
+				[]( const woundPreSkinCand_t& a, const woundPreSkinCand_t& b )
+				{
+					if( a.shadowOnly != b.shadowOnly ) return a.shadowOnly < b.shadowOnly;
+					if( a.distSq != b.distSq )         return a.distSq < b.distSq;
+					if( a.entityIdx != b.entityIdx )   return a.entityIdx < b.entityIdx;
+					return a.orderIdx < b.orderIdx;
+				} );
+			for( int i = 0; i < woundPreSkinCap; i++ )
+			{
+				woundCands[i].vEntity->preSkinEntityKey = 0;
+				woundCands[i].vEntity->preSkinEntryIdx = -1;
+			}
+			for( int i = woundPreSkinCap; i < numWoundCands; i++ )
+			{
+				woundCands[i].vEntity->woundSlot = 0u;
+			}
+		}
+	}
+
+	// ---- WP-RR10 ( RR-D6 ): snapshot active entity wound records into frame memory (0 alloc when unwounded) ----
+	if( r_woundCutouts.GetBool() && tr.viewDef->renderWorld != NULL && tr.viewDef->renderWorld->entityWounds.Num() > 1 )
+	{
+		uint16 maxWoundSlot = 0u;
+		for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
+		{
+			if( vEntity->woundSlot > maxWoundSlot )
+			{
+				maxWoundSlot = vEntity->woundSlot;
+			}
+		}
+		if( maxWoundSlot > 0u )
+		{
+			const idList<gpuWoundRecord_t, TAG_RENDER>& srcWounds = tr.viewDef->renderWorld->entityWounds;
+			const int count = Min( ( int )maxWoundSlot + 1, srcWounds.Num() );
+			if( count > 1 )
+			{
+				gpuWoundRecord_t* snap = ( gpuWoundRecord_t* )R_FrameAlloc( count * ( int )sizeof( gpuWoundRecord_t ), FRAME_ALLOC_UNKNOWN );
+				memcpy( snap, srcWounds.Ptr(), ( size_t )count * sizeof( gpuWoundRecord_t ) );
+				tr.viewDef->woundRecords = snap;
+				tr.viewDef->numWoundRecords = count;
+				for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
+				{
+					if( ( int )vEntity->woundSlot >= count )
+					{
+						vEntity->woundSlot = 0u;
+					}
+				}
+			}
+		}
+	}
+	// ---- END WP-RR10 ----
 
 	// ---- WP-DL1 ( Wave 3D ): snapshot referenced decalProjRuntime_t entries into frame memory so backend never reads renderWorld ----
 	if( tr.viewDef->hasDecalProjSurfaces && tr.viewDef->renderWorld != NULL )

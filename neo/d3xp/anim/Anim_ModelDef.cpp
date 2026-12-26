@@ -881,6 +881,10 @@ bool idDeclModelDef::Parse( const char* text, const int textLength, bool allowBi
 				MakeDefault();
 				return false;
 			}
+			if( common->IsRenderBridge() )
+			{
+				continue;
+			}
 			num = 0;
 			for( i = 0; i < anims.Num(); i++ )
 			{
@@ -909,6 +913,32 @@ bool idDeclModelDef::Parse( const char* text, const int textLength, bool allowBi
 		}
 		else if( token == "anim" )
 		{
+			if( common->IsRenderBridge() )
+			{
+				// In headless render-bridge mode we only need mesh/skin/inherit/offset for bind-pose preview;
+				// skip loading .md5anim files and frame script commands to avoid animationLib/gameLocal dependencies.
+				if( !src.ReadToken( &token2 ) )
+				{
+					break;
+				}
+				do
+				{
+					if( src.PeekTokenString( "[" ) )
+					{
+						while( src.ReadToken( &token2 ) && token2 != "]" ) {}
+					}
+					if( !src.ReadToken( &token2 ) )
+					{
+						break;
+					}
+				}
+				while( src.CheckTokenString( "," ) );
+				if( src.PeekTokenString( "{" ) )
+				{
+					src.SkipBracedSection( true );
+				}
+				continue;
+			}
 			if( !modelHandle )
 			{
 				src.Warning( "Must specify mesh before defining anims" );
@@ -932,6 +962,18 @@ bool idDeclModelDef::Parse( const char* text, const int textLength, bool allowBi
 		}
 		else if( token == "channel" )
 		{
+			if( common->IsRenderBridge() )
+			{
+				if( !src.ReadToken( &token2 ) )
+				{
+					break;
+				}
+				if( src.CheckTokenString( "(" ) )
+				{
+					while( src.ReadToken( &token2 ) && token2 != ")" ) {}
+				}
+				continue;
+			}
 			if( !modelHandle )
 			{
 				src.Warning( "Must specify mesh before defining channels" );

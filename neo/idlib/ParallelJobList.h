@@ -45,7 +45,8 @@ enum jobListId_t
 {
 	JOBLIST_RENDERER_FRONTEND	= 0,
 	JOBLIST_RENDERER_BACKEND	= 1,
-	JOBLIST_UTILITY				= 9,			// won't print over-time warnings
+	JOBLIST_UTILITY				= 9,			// won't print over-time warnings; all-core foreground batch compute pool (bakes, PVS)
+	JOBLIST_BACKGROUND			= 10,			// won't print over-time warnings; 1-2 BELOW_NORMAL threads for async background work
 
 	MAX_JOBLISTS				= 32			// the editor may cause quite a few to be allocated
 };
@@ -221,6 +222,9 @@ extern idParallelJobManager* 	parallelJobManager;
 //puncho - C1a: capture once on main after renderer init; initialize once per calling game thread.
 void CaptureJobFpState();
 void InitGameThreadFpState();
+
+// WP-RR8 (T1.12): Monotonic total microseconds spent waiting in JOBLIST_RENDERER_FRONTEND::Wait().
+uint64 ParallelJob_GetFrontendWaitMicroSec();
 
 // jobRun_t functions can have the debug name associated with them
 // by explicitly calling this, or using the REGISTER_PARALLEL_JOB()

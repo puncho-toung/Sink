@@ -123,7 +123,13 @@ enum textureFormat_t
 	FMT_DEPTH_STENCIL,  // 32 bpp, RT only
 	FMT_RGBA16S,		// 64 bpp, RT only
 	FMT_BC7_SRGB,		// 8 bpp
+	FMT_SRGBA8,			// 32 bpp hardware-sRGB RGBA8 (Sink Render Bridge live diffuse overrides)
 };
+
+ID_INLINE bool R_IsHardwareSrgbFormat( textureFormat_t format )
+{
+	return format == FMT_BC7_SRGB || format == FMT_SRGBA8;
+}
 
 int BitsForFormat( textureFormat_t format );
 int GetRowPitch( const textureFormat_t& format, int width );
@@ -175,6 +181,10 @@ public:
 	byte				coverageThreshold;	// M3: quantised constant alphaTest threshold (0 = off / expression)
 	bool				mipFilter;			// true when resolved under image_mipFilter != 0
 	// ---- END MS ----
+	// ---- WP-RR11: dynamic R8_UNORM 2D-array atlas support (in-memory only, 0 .bimage change) ----
+	int					arraySize;			// slice count for DTT_2D_ARRAY (0 = default 6 for shadow arrays)
+	bool				isDynamic;			// ShaderResource initialState + keepInitialState for frequent SubImageUpload
+	// ---- END WP-RR11 ----
 };
 
 /*
@@ -198,6 +208,8 @@ ID_INLINE idImageOpts::idImageOpts()
 	readback		= false;
 	isRenderTarget	= false;
 	isUAV			= false;
+	arraySize		= 0;
+	isDynamic		= false;
 }
 
 /*
@@ -335,6 +347,7 @@ public:
 	void		CopyDepthbuffer( int x, int y, int width, int height );
 
 	void		UploadScratch( const byte* pic, int width, int height, nvrhi::ICommandList* commandList );
+	void		UploadLiveOverrideRGBA8( const byte* rgba8, int width, int height, nvrhi::ICommandList* commandList );
 
 	// estimates size of the GL image based on dimensions and storage type
 	int			StorageSize() const;
@@ -394,6 +407,7 @@ public:
 #if defined( USE_AMD_ALLOCATOR )
 	static void	EmptyGarbage();
 #endif
+	static void	ClearSubImageUploadCache();
 
 	void		AllocImage( const idImageOpts& imgOpts, textureFilter_t filter, textureRepeat_t repeat );
 
@@ -635,6 +649,7 @@ private:
 
 #if !defined( DMAP )
 	bool				FreePendingUpload();
+	bool				RotateScratchTexture();
 	void				UploadBinaryImage( bool fromBackEnd, nvrhi::ICommandList* commandList,
 										   const idBinaryImage& im, const idBinaryImage& packed, bool packedBaked,
 										   const nvBaseFile_t& baseFile, const char* generatedName,
@@ -683,6 +698,11 @@ private:
 	static const uint32 TEXTURE_NOT_LOADED = 0xFFFFFFFF;
 
 	nvrhi::TextureHandle	texture;
+#if !defined( DMAP )
+	nvrhi::TextureHandle	scratchRingTextures[ NUM_FRAME_DATA ];
+	int						scratchRingIndex = 0;
+	int						scratchRingLastFrame = -1;
+#endif
 	nvrhi::SamplerHandle	sampler;
 	nvrhi::SamplerDesc		samplerDesc;
 
@@ -813,6 +833,8 @@ public:
 	idImage*			grainImage1;
 	idImage*			randomImage256;
 	idImage*			blueNoiseImage256;
+	idImage*			woundCutoutMaskImage;			// WP-RR10: procedural 256x256 radial splatter heightfield for ellipsoid gore cutouts
+	idImage*			worldSplatDetailImage;			// WP-RR11: 256x256 tileable organic edge breakup + micro-fleck detail mask
 	idImage*			currentRenderHDRImage;
 	idImage*			ldrImage;						// tonemapped result which can be used for further post processing
 	idImage*			taaMotionVectorsImage;			// motion vectors for TAA projection
