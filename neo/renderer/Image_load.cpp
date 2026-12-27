@@ -39,9 +39,11 @@ If you have questions concerning this license or the applicable additional terms
 #include "DXT/DXTCodec.h"
 #include "../framework/Prefetch.h"	// TRACK J ( WP-J12c ), fix check 2: prefetchServing
 #include <atomic>
+#include <cmath>
 #include <mutex>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 idCVar image_highPrecisionNormals( "image_highPrecisionNormals", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "Store normal maps (TD_BUMP) as uncompressed 8-bit RGBA8 (1) instead of default 4-channel BC7 (0) to eliminate any residual 4x4 block faceting on smooth metals" );
 
@@ -2545,10 +2547,6 @@ void idImage::UploadLiveOverrideRGBA8( const byte* rgba8, int width, int height,
 		return;
 	}
 
-	const size_t numPixels = ( size_t )width * ( size_t )height;
-	idTempArray<byte> converted( numPixels * 4u );
-	const byte* uploadSrc = rgba8;
-
 	textureFormat_t targetFormat = FMT_RGBA8;
 	textureColor_t targetColorFormat = CFM_DEFAULT;
 
@@ -2562,54 +2560,201 @@ void idImage::UploadLiveOverrideRGBA8( const byte* rgba8, int width, int height,
 		// Sink normal shaders sample bump.wy (Alpha = X, Green = Y; CFM_NORMAL_DXT5)
 		targetFormat = FMT_RGBA8;
 		targetColorFormat = CFM_NORMAL_DXT5;
-		for( size_t i = 0; i < numPixels; ++i )
-		{
-			const byte* src = rgba8 + i * 4u;
-			byte* dst = converted.Ptr() + i * 4u;
-			dst[0] = 0;
-			dst[1] = src[1];
-			dst[2] = 123;
-			dst[3] = src[0];
-		}
-		uploadSrc = converted.Ptr();
 	}
 	else if( usage == TD_COVERAGE )
 	{
 		// CFM_GREEN_ALPHA swizzles alpha into green
 		targetFormat = FMT_RGBA8;
 		targetColorFormat = CFM_GREEN_ALPHA;
-		for( size_t i = 0; i < numPixels; ++i )
+	}
+
+	int numLevels = 1;
+	for( int mw = width, mh = height; ( mw > 1 || mh > 1 ) && numLevels < MAX_TEXTURE_LEVELS; mw = Max( 1, mw >> 1 ), mh = Max( 1, mh >> 1 ) )
+	{
+		++numLevels;
+	}
+
+	// Build un-swizzled source mip chain for levels 1 .. numLevels - 1 (level 0 reads rgba8 directly).
+	std::vector<std::vector<byte>> generatedMips;
+	if( numLevels > 1 )
+	{
+		static float srgbToLinearLut[256];
+		static const bool srgbLutInitialized = []() {
+			for( int i = 0; i < 256; ++i )
+			{
+				const float s = ( float )i * ( 1.0f / 255.0f );
+				srgbToLinearLut[i] = ( s <= 0.04045f )
+					? ( s * ( 1.0f / 12.92f ) )
+					: std::pow( ( s + 0.055f ) * ( 1.0f / 1.055f ), 2.4f );
+			}
+			return true;
+		}();
+		( void )srgbLutInitialized;
+
+		auto linearToSrgbByte = []( float c ) -> byte {
+			const float v = idMath::ClampFloat( 0.0f, 1.0f, c );
+			const float s = ( v <= 0.0031308f )
+				? ( v * 12.92f )
+				: ( 1.055f * std::pow( v, 1.0f / 2.4f ) - 0.055f );
+			return ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( s * 255.0f + 0.5f ) );
+		};
+
+		generatedMips.resize( ( size_t )( numLevels - 1 ) );
+		int curW = width;
+		int curH = height;
+		const byte* prevPtr = rgba8;
+
+		for( int level = 1; level < numLevels; ++level )
 		{
-			const byte* src = rgba8 + i * 4u;
-			byte* dst = converted.Ptr() + i * 4u;
-			dst[0] = 255;
-			dst[1] = src[3];
-			dst[2] = 255;
-			dst[3] = 255;
+			const int nextW = Max( 1, curW >> 1 );
+			const int nextH = Max( 1, curH >> 1 );
+			std::vector<byte>& nextBuf = generatedMips[( size_t )( level - 1 )];
+			nextBuf.resize( ( size_t )nextW * ( size_t )nextH * 4u );
+
+			for( int y = 0; y < nextH; ++y )
+			{
+				const int sy0 = y * 2;
+				const int sy1 = Min( sy0 + 1, curH - 1 );
+				const byte* row0 = prevPtr + ( size_t )sy0 * ( size_t )curW * 4u;
+				const byte* row1 = prevPtr + ( size_t )sy1 * ( size_t )curW * 4u;
+				byte* dstRow = nextBuf.data() + ( size_t )y * ( size_t )nextW * 4u;
+
+				for( int x = 0; x < nextW; ++x )
+				{
+					const int sx0 = x * 2;
+					const int sx1 = Min( sx0 + 1, curW - 1 );
+					const byte* p00 = row0 + ( size_t )sx0 * 4u;
+					const byte* p10 = row0 + ( size_t )sx1 * 4u;
+					const byte* p01 = row1 + ( size_t )sx0 * 4u;
+					const byte* p11 = row1 + ( size_t )sx1 * 4u;
+					byte* dst = dstRow + ( size_t )x * 4u;
+
+					if( targetFormat == FMT_SRGBA8 )
+					{
+						for( int c = 0; c < 3; ++c )
+						{
+							const float avgLin = 0.25f * ( srgbToLinearLut[p00[c]] + srgbToLinearLut[p10[c]] + srgbToLinearLut[p01[c]] + srgbToLinearLut[p11[c]] );
+							dst[c] = linearToSrgbByte( avgLin );
+						}
+						dst[3] = ( byte )( ( ( unsigned int )p00[3] + p10[3] + p01[3] + p11[3] + 2u ) >> 2 );
+					}
+					else if( usage == TD_BUMP )
+					{
+						const byte* ps[4] = { p00, p10, p01, p11 };
+						float nx = 0.0f;
+						float ny = 0.0f;
+						float nz = 0.0f;
+						for( int k = 0; k < 4; ++k )
+						{
+							nx += ( float )ps[k][0] * ( 1.0f / 127.5f ) - 1.0f;
+							ny += ( float )ps[k][1] * ( 1.0f / 127.5f ) - 1.0f;
+							nz += Max( ( float )ps[k][2] * ( 1.0f / 127.5f ) - 1.0f, 0.0f );
+						}
+						nx *= 0.25f;
+						ny *= 0.25f;
+						nz *= 0.25f;
+						const float len = std::sqrt( nx * nx + ny * ny + nz * nz );
+						if( len < 1e-5f )
+						{
+							nx = 0.0f;
+							ny = 0.0f;
+							nz = 1.0f;
+						}
+						else
+						{
+							const float invLen = 1.0f / len;
+							nx *= invLen;
+							ny *= invLen;
+							nz *= invLen;
+						}
+						dst[0] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( ( nx * 0.5f + 0.5f ) * 255.0f + 0.5f ) );
+						dst[1] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( ( ny * 0.5f + 0.5f ) * 255.0f + 0.5f ) );
+						dst[2] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( ( nz * 0.5f + 0.5f ) * 255.0f + 0.5f ) );
+						dst[3] = ( byte )( ( ( unsigned int )p00[3] + p10[3] + p01[3] + p11[3] + 2u ) >> 2 );
+					}
+					else
+					{
+						for( int c = 0; c < 4; ++c )
+						{
+							dst[c] = ( byte )( ( ( unsigned int )p00[c] + p10[c] + p01[c] + p11[c] + 2u ) >> 2 );
+						}
+					}
+				}
+			}
+
+			curW = nextW;
+			curH = nextH;
+			prevPtr = nextBuf.data();
 		}
-		uploadSrc = converted.Ptr();
 	}
 
 	PurgeImage();
+	DeferredPurgeImage();
 	opts.textureType = DTT_2D;
 	opts.format = targetFormat;
 	opts.colorFormat = targetColorFormat;
 	opts.width = width;
 	opts.height = height;
-	opts.numLevels = 1;
+	opts.numLevels = numLevels;
 	opts.samples = 1;
 	opts.isDynamic = false;
 	opts.isRenderTarget = false;
 	opts.isUAV = false;
-	opts.gammaMips = false;
-	opts.mipFilter = false;
+	opts.gammaMips = ( targetFormat == FMT_SRGBA8 );
+	opts.mipFilter = ( numLevels > 1 );
 	defaulted = false;
 
 	AllocImage();
 	if( texture != nullptr )
 	{
+		std::vector<byte> converted;
+		if( usage == TD_BUMP || usage == TD_COVERAGE )
+		{
+			converted.resize( ( size_t )width * ( size_t )height * 4u );
+		}
+
 		commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );
-		commandList->writeTexture( texture, 0, 0, uploadSrc, GetRowPitch( opts.format, opts.width ) );
+
+		int mipW = width;
+		int mipH = height;
+		for( int level = 0; level < numLevels; ++level )
+		{
+			const byte* mipSrc = ( level == 0 ) ? rgba8 : generatedMips[( size_t )( level - 1 )].data();
+			const byte* uploadPtr = mipSrc;
+			const size_t mipPixels = ( size_t )mipW * ( size_t )mipH;
+
+			if( usage == TD_BUMP )
+			{
+				for( size_t i = 0; i < mipPixels; ++i )
+				{
+					const byte* src = mipSrc + i * 4u;
+					byte* dst = converted.data() + i * 4u;
+					dst[0] = 0;
+					dst[1] = src[1];
+					dst[2] = 123;
+					dst[3] = src[0];
+				}
+				uploadPtr = converted.data();
+			}
+			else if( usage == TD_COVERAGE )
+			{
+				for( size_t i = 0; i < mipPixels; ++i )
+				{
+					const byte* src = mipSrc + i * 4u;
+					byte* dst = converted.data() + i * 4u;
+					dst[0] = 255;
+					dst[1] = src[3];
+					dst[2] = 255;
+					dst[3] = 255;
+				}
+				uploadPtr = converted.data();
+			}
+
+			commandList->writeTexture( texture, 0, ( uint32 )level, uploadPtr, GetRowPitch( opts.format, mipW ) );
+			mipW = Max( 1, mipW >> 1 );
+			mipH = Max( 1, mipH >> 1 );
+		}
+
 		commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 		commandList->commitBarriers();
 		backEnd.ResetGraphicsStateCache();

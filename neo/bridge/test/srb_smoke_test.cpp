@@ -715,6 +715,170 @@ int main( int argc, char** argv )
 		printf( "[7] FX volume upsert + live override + trigger + destroy OK!\n" );
 	}
 
+	// Test L: Full mipmap chain + persistent live image override cache across material decl edits
+	{
+		const uint32_t texW = 64, texH = 64;
+		std::vector<uint8_t> basecolorTex( texW * texH * 4u );
+		std::vector<uint8_t> normalTex( texW * texH * 4u );
+		std::vector<uint8_t> rmaodTex( texW * texH * 4u );
+		for( uint32_t y = 0; y < texH; ++y )
+		{
+			for( uint32_t x = 0; x < texW; ++x )
+			{
+				const size_t idx4 = ( ( size_t )y * texW + x ) * 4u;
+				// Solid saturated cyan-teal basecolor (distinct from default checkerboard)
+				basecolorTex[idx4 + 0] = 24;
+				basecolorTex[idx4 + 1] = 216;
+				basecolorTex[idx4 + 2] = 232;
+				basecolorTex[idx4 + 3] = 255;
+
+				// Gentle tangent-space wave normal to exercise normal mip renormalization
+				const float nx = 0.25f * sinf( ( float )x * 0.25f );
+				const float ny = 0.25f * cosf( ( float )y * 0.25f );
+				const float nz = sqrtf( 1.0f - nx * nx - ny * ny );
+				normalTex[idx4 + 0] = ( uint8_t )( ( nx * 0.5f + 0.5f ) * 255.0f + 0.5f );
+				normalTex[idx4 + 1] = ( uint8_t )( ( ny * 0.5f + 0.5f ) * 255.0f + 0.5f );
+				normalTex[idx4 + 2] = ( uint8_t )( ( nz * 0.5f + 0.5f ) * 255.0f + 0.5f );
+				normalTex[idx4 + 3] = 255;
+
+				// Linear RMAOD (roughness=160, metal=0, ao=255, displacement=128)
+				rmaodTex[idx4 + 0] = 160;
+				rmaodTex[idx4 + 1] = 0;
+				rmaodTex[idx4 + 2] = 255;
+				rmaodTex[idx4 + 3] = 128;
+			}
+		}
+
+		// Upload 64x64 live image overrides BEFORE creating the virtual material decl
+		r = srb_override_image_rgba8( ctx, "textures/srb_live_mip_d", texW, texH, basecolorTex.data() );
+		if( r != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: srb_override_image_rgba8(basecolor 64x64) failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+		r = srb_override_image_rgba8( ctx, "textures/srb_live_mip_local", texW, texH, normalTex.data() );
+		if( r != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: srb_override_image_rgba8(normal 64x64) failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+		r = srb_override_image_rgba8( ctx, "textures/srb_live_mip_rmaod", texW, texH, rmaodTex.data() );
+		if( r != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: srb_override_image_rgba8(rmaod 64x64) failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+
+		const char* mipMatOpaque =
+			"{\n"
+			"  diffusemap textures/srb_live_mip_d\n"
+			"  bumpmap textures/srb_live_mip_local\n"
+			"  specularmap textures/srb_live_mip_rmaod\n"
+			"}\n";
+		r = srb_override_decl_text( ctx, SRB_DECL_MATERIAL, "textures/srb_live_mip_mat", mipMatOpaque, ( uint32_t )strlen( mipMatOpaque ) );
+		if( r != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: srb_override_decl_text(srb_live_mip_mat opaque) failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+
+		srb_surface_desc_t mipSurf = surf;
+		mipSurf.material_name = "textures/srb_live_mip_mat";
+		r = srb_mesh_upsert( ctx, 1, &mipSurf, 1, NULL, NULL, 0 );
+		if( r != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: srb_mesh_upsert(srb_live_mip_mat) failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+
+		cam.time_ms += 100;
+		r = srb_render_frame( ctx, &cam, SRB_FRAME_WANT_DEPTH, &frame );
+		if( r != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: render srb_live_mip_mat (opaque) failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+		double mr0, mg0, mb0; uint32_t mnb0; float mcd0;
+		ComputeFrameStats( frame, mr0, mg0, mb0, mnb0, mcd0 );
+		if( mnb0 < 1000 || !( mg0 > mr0 * 1.4 && mb0 > mr0 * 1.4 ) )
+		{
+			fprintf( stderr, "FAIL: cached live overrides not applied on virtual material! avg=(%.2f,%.2f,%.2f) nb=%u\n",
+				mr0, mg0, mb0, mnb0 );
+			srb_destroy( ctx );
+			return 1;
+		}
+
+		// Toggle alphaTest 0.5 on the virtual material: cached live overrides must persist (no checkerboard flash)
+		const char* mipMatAlphaTest =
+			"{\n"
+			"  {\n"
+			"    blend diffusemap\n"
+			"    map textures/srb_live_mip_d\n"
+			"    alphaTest 0.5\n"
+			"  }\n"
+			"  bumpmap textures/srb_live_mip_local\n"
+			"  specularmap textures/srb_live_mip_rmaod\n"
+			"}\n";
+		r = srb_override_decl_text( ctx, SRB_DECL_MATERIAL, "textures/srb_live_mip_mat", mipMatAlphaTest, ( uint32_t )strlen( mipMatAlphaTest ) );
+		if( r != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: srb_override_decl_text(srb_live_mip_mat alphaTest) failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+
+		cam.time_ms += 100;
+		r = srb_render_frame( ctx, &cam, SRB_FRAME_WANT_DEPTH, &frame );
+		if( r != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: render srb_live_mip_mat (alphaTest) failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+		double mr1, mg1, mb1; uint32_t mnb1; float mcd1;
+		ComputeFrameStats( frame, mr1, mg1, mb1, mnb1, mcd1 );
+		printf( "[7b] Live 64x64 mipmap + persistent override cache: opaque=(%.2f,%.2f,%.2f) alphaTest=(%.2f,%.2f,%.2f) nb=%u\n",
+			mr0, mg0, mb0, mr1, mg1, mb1, mnb1 );
+		if( mnb1 < 1000 || !( mg1 > mr1 * 1.4 && mb1 > mr1 * 1.4 ) )
+		{
+			fprintf( stderr, "FAIL: live overrides lost after alphaTest decl toggle! avg=(%.2f,%.2f,%.2f) nb=%u\n",
+				mr1, mg1, mb1, mnb1 );
+			srb_destroy( ctx );
+			return 1;
+		}
+
+		// Revert live image overrides cleanly with NULL
+		if( srb_override_image_rgba8( ctx, "textures/srb_live_mip_d", 0, 0, NULL ) != SRB_OK
+			|| srb_override_image_rgba8( ctx, "textures/srb_live_mip_local", 0, 0, NULL ) != SRB_OK
+			|| srb_override_image_rgba8( ctx, "textures/srb_live_mip_rmaod", 0, 0, NULL ) != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: reverting live 64x64 image overrides failed: %s\n", srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+		r = srb_override_decl_text( ctx, SRB_DECL_MATERIAL, "textures/srb_live_mip_mat", NULL, 0 );
+		if( r != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: reverting srb_live_mip_mat decl failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+		// Restore original wall mesh surface for stress test
+		r = srb_mesh_upsert( ctx, 1, &surf, 1, NULL, NULL, 0 );
+		if( r != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: restoring mesh 1 after Test L failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+	}
+
 	// Test G: Rapid mesh upsert stress test (>100 edits exercising static slice uploads)
 	for( int iter = 0; iter < 110; ++iter )
 	{

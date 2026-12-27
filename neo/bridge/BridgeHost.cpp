@@ -24,6 +24,7 @@ Drives Sink's exact headless unified Vulkan renderer over Named Pipe + SHM.
 #endif
 
 #include <cmath>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -104,6 +105,58 @@ static idStr StripExtensionLower( const char* name )
 	s.StripFileExtension();
 	s.ToLower();
 	return s;
+}
+
+static idStr GetImageAlias( const idStr& needle )
+{
+	if( needle == "_white" )
+	{
+		return "guis/assets/white";
+	}
+	if( needle == "guis/assets/white" )
+	{
+		return "_white";
+	}
+	if( needle == "_black" )
+	{
+		return "textures/black";
+	}
+	if( needle == "textures/black" )
+	{
+		return "_black";
+	}
+	return "";
+}
+
+static bool IsSpecularRmaoUsage( const idImage* img )
+{
+	if( img == NULL )
+	{
+		return false;
+	}
+	const textureUsage_t u = img->GetUsage();
+	return u == TD_SPECULAR || u == TD_SPECULAR_PBR_RMAO;
+}
+
+static idStr GetSpecularRmaoAlias( const idStr& needle )
+{
+	if( needle.Find( '(' ) >= 0 )
+	{
+		return "";
+	}
+	idStr alt = needle;
+	if( alt.IStripTrailingOnce( "_s" ) && !alt.IsEmpty() && alt[alt.Length() - 1] != '/' )
+	{
+		alt += "_rmao";
+		return alt;
+	}
+	alt = needle;
+	if( alt.IStripTrailingOnce( "_rmao" ) && !alt.IsEmpty() && alt[alt.Length() - 1] != '/' )
+	{
+		alt += "_s";
+		return alt;
+	}
+	return "";
 }
 
 static void ResolveMaterialTexelSize( const idMaterial* mat, nvrhi::ICommandList* uploadCmd, int& outW, int& outH )
@@ -927,7 +980,7 @@ private:
 		memcpy( &mh, payloadBuf.data(), sizeof( mh ) );
 		size_t off = sizeof( mh );
 
-		idRenderModelStatic* newModel = static_cast<idRenderModelStatic*>( renderModelManager->AllocModel() );
+		std::unique_ptr<idRenderModelStatic> newModel( static_cast<idRenderModelStatic*>( renderModelManager->AllocModel() ) );
 		newModel->InitEmpty( va( "_srb_mesh_%llu_%llu", ( unsigned long long )mh.handle, ( unsigned long long )frameSeq ) );
 
 		// Open one upload command list if any texel-UV material needs deferred image dimensions
@@ -938,7 +991,12 @@ private:
 		{
 			if( off + sizeof( srb_wire_surf_hdr_t ) > hdr.payload_bytes )
 			{
-				delete newModel;
+				if( openedTexelCmd )
+				{
+					uploadCmdList->close();
+					deviceManager->GetDevice()->executeCommandList( uploadCmdList );
+					openedTexelCmd = false;
+				}
 				SendError( hdr.seq, SRB_ERR_INVALID_ARG, "Truncated surface header" );
 				return;
 			}
@@ -950,7 +1008,12 @@ private:
 			const size_t idxBytes  = ( size_t )sh.num_indices * sizeof( uint32_t );
 			if( off + sh.material_len + vertBytes + idxBytes > hdr.payload_bytes )
 			{
-				delete newModel;
+				if( openedTexelCmd )
+				{
+					uploadCmdList->close();
+					deviceManager->GetDevice()->executeCommandList( uploadCmdList );
+					openedTexelCmd = false;
+				}
 				SendError( hdr.seq, SRB_ERR_INVALID_ARG, "Truncated surface data" );
 				return;
 			}
@@ -1114,7 +1177,7 @@ private:
 		newModel->FinishSurfaces( true );
 		if( newModel->NumSurfaces() == 0 || newModel->Bounds( NULL ).IsCleared() )
 		{
-			delete newModel;
+			newModel.reset();
 			auto it = meshes.find( mh.handle );
 			if( it != meshes.end() )
 			{
@@ -1138,7 +1201,7 @@ private:
 		}
 
 		MaybeCompactStaticVertexCache();
-		UploadBridgeMeshStaticBuffers( newModel );
+		UploadBridgeMeshStaticBuffers( newModel.get() );
 
 		auto it = meshes.find( mh.handle );
 		if( it != meshes.end() )
@@ -1151,11 +1214,12 @@ private:
 				deadStaticBytes += entry.staticBytes;
 				retiredModels.push_back( { entry.model, frameSeq } );
 			}
-			entry.model = newModel;
+			idRenderModelStatic* rawModel = newModel.release();
+			entry.model = rawModel;
 			entry.staticBytes = totalStaticBytes;
 			memset( &entry.entityParms, 0, sizeof( entry.entityParms ) );
-			entry.entityParms.hModel = newModel;
-			entry.entityParms.bounds = newModel->Bounds( NULL );
+			entry.entityParms.hModel = rawModel;
+			entry.entityParms.bounds = rawModel->Bounds( NULL );
 			entry.entityParms.origin.Set( mh.origin[0], mh.origin[1], mh.origin[2] );
 			entry.entityParms.axis[0].Set( mh.axis3x3[0], mh.axis3x3[1], mh.axis3x3[2] );
 			entry.entityParms.axis[1].Set( mh.axis3x3[3], mh.axis3x3[4], mh.axis3x3[5] );
@@ -1178,12 +1242,13 @@ private:
 		}
 		else
 		{
+			idRenderModelStatic* rawModel = newModel.release();
 			BridgeMeshEntry entry;
-			entry.model = newModel;
+			entry.model = rawModel;
 			entry.staticBytes = totalStaticBytes;
 			memset( &entry.entityParms, 0, sizeof( entry.entityParms ) );
-			entry.entityParms.hModel = newModel;
-			entry.entityParms.bounds = newModel->Bounds( NULL );
+			entry.entityParms.hModel = rawModel;
+			entry.entityParms.bounds = rawModel->Bounds( NULL );
 			entry.entityParms.origin.Set( mh.origin[0], mh.origin[1], mh.origin[2] );
 			entry.entityParms.axis[0].Set( mh.axis3x3[0], mh.axis3x3[1], mh.axis3x3[2] );
 			entry.entityParms.axis[1].Set( mh.axis3x3[3], mh.axis3x3[4], mh.axis3x3[5] );
@@ -2202,8 +2267,75 @@ private:
 		decl->SetText( newText.c_str() );
 		decl->Invalidate();
 		decl->EnsureNotPurged();
+		if( dtype == DECL_MATERIAL )
+		{
+			ReapplyLiveImageOverrides( true );
+		}
 		InvalidateAfterDeclChange( dtype, foundDecl );
 		SendOk( hdr.seq );
+	}
+
+	void DrainImageGarbageAfterIdle()
+	{
+#if defined( USE_AMD_ALLOCATOR )
+		for( int i = 0; i < NUM_FRAME_DATA; ++i )
+		{
+			idImage::EmptyGarbage();
+		}
+#endif
+	}
+
+	bool IsCoverageImageReferencedByParsedMaterial( const idImage* target ) const
+	{
+		if( target == NULL || declManager == NULL )
+		{
+			return false;
+		}
+		const int numMats = declManager->GetNumDecls( DECL_MATERIAL );
+		for( int i = 0; i < numMats; ++i )
+		{
+			const idDecl* d = declManager->DeclByIndex( DECL_MATERIAL, i, false );
+			if( d == NULL || d->GetState() != DS_PARSED )
+			{
+				continue;
+			}
+			const idMaterial* mat = static_cast<const idMaterial*>( d );
+			if( mat->GetEditorImage() == target )
+			{
+				return true;
+			}
+			const int numStages = mat->GetNumStages();
+			for( int s = 0; s < numStages; ++s )
+			{
+				const shaderStage_t* stage = mat->GetStage( s );
+				if( stage != NULL && stage->texture.image == target )
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	bool HasNonSpecularImageNamed( const idStr& target ) const
+	{
+		if( target.IsEmpty() || globalImages == NULL )
+		{
+			return false;
+		}
+		for( int i = 0; i < globalImages->images.Num(); i++ )
+		{
+			const idImage* img = globalImages->images[i];
+			if( img == NULL || img->IsGenerated() || IsSpecularRmaoUsage( img ) )
+			{
+				continue;
+			}
+			if( StripExtensionLower( img->GetName() ) == target )
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	void HandleReloadImage( const srb_msg_header_t& hdr )
@@ -2223,6 +2355,7 @@ private:
 		WaitGpuIdle();
 		if( req.all )
 		{
+			liveImageOverrides.clear();
 			// Reload ONLY disk-backed textures! Never reload generatorFunction images (_ldr, _currentDepth,
 			// _gbuffer*, _shadow*, etc.) or internal '_' scratch textures without rebuilding all Framebuffers.
 			for( int i = 0; i < globalImages->images.Num(); i++ )
@@ -2236,19 +2369,22 @@ private:
 			}
 			globalImages->LoadDeferredImages();
 			WaitGpuIdle();
+			DrainImageGarbageAfterIdle();
 		}
 		else
 		{
 			std::string rawName( ( const char* )( payloadBuf.data() + sizeof( req ) ), req.name_len );
 			const idStr needle = StripExtensionLower( rawName.c_str() );
-			idStr aliasNeedle;
-			if( needle == "_white" )
+			const idStr aliasNeedle = GetImageAlias( needle );
+			const idStr specAliasNeedle = GetSpecularRmaoAlias( needle );
+			liveImageOverrides.erase( needle.c_str() );
+			if( !aliasNeedle.IsEmpty() )
 			{
-				aliasNeedle = "guis/assets/white";
+				liveImageOverrides.erase( aliasNeedle.c_str() );
 			}
-			else if( needle == "_black" )
+			if( !specAliasNeedle.IsEmpty() && !HasNonSpecularImageNamed( specAliasNeedle ) )
 			{
-				aliasNeedle = "textures/black";
+				liveImageOverrides.erase( specAliasNeedle.c_str() );
 			}
 			uploadCmdList->open();
 			// Walk ALL idImage* aliases matching imgName, skipping generatorFunction FBO attachments!
@@ -2257,7 +2393,8 @@ private:
 				idImage* img = globalImages->images[i];
 				if( img == NULL || img->IsGenerated() ) continue;
 				const idStr cur = StripExtensionLower( img->GetName() );
-				if( cur == needle || ( !aliasNeedle.IsEmpty() && cur == aliasNeedle ) )
+				const bool matchedSpecAlias = !specAliasNeedle.IsEmpty() && cur == specAliasNeedle && IsSpecularRmaoUsage( img );
+				if( cur == needle || ( !aliasNeedle.IsEmpty() && cur == aliasNeedle ) || matchedSpecAlias )
 				{
 					img->Reload( req.force != 0, uploadCmdList );
 				}
@@ -2266,10 +2403,87 @@ private:
 			deviceManager->GetDevice()->executeCommandList( uploadCmdList );
 			globalImages->LoadDeferredImages();
 			WaitGpuIdle();
+			DrainImageGarbageAfterIdle();
 		}
 		backEnd.DropBindingSets();
 		backEnd.SsrRtInvalidateImages();
 		SendOk( hdr.seq );
+	}
+
+	void ReapplyLiveImageOverrides( bool onlyDefaulted )
+	{
+		if( liveImageOverrides.empty() )
+		{
+			return;
+		}
+		bool purgedAny = false;
+		std::vector<std::pair<idImage*, const LiveImageOverrideEntry*>> pending;
+		for( int i = 0; i < globalImages->images.Num(); i++ )
+		{
+			idImage* img = globalImages->images[i];
+			if( img == NULL || img->IsGenerated() )
+			{
+				continue;
+			}
+			const idStr cur = StripExtensionLower( img->GetName() );
+			auto it = liveImageOverrides.find( cur.c_str() );
+			if( it == liveImageOverrides.end() )
+			{
+				const idStr alias = GetImageAlias( cur );
+				if( !alias.IsEmpty() )
+				{
+					it = liveImageOverrides.find( alias.c_str() );
+				}
+			}
+			if( it == liveImageOverrides.end() && IsSpecularRmaoUsage( img ) )
+			{
+				const idStr specAlias = GetSpecularRmaoAlias( cur );
+				if( !specAlias.IsEmpty() )
+				{
+					it = liveImageOverrides.find( specAlias.c_str() );
+				}
+			}
+			if( it == liveImageOverrides.end() || it->second.width <= 0 || it->second.height <= 0 || it->second.rgba8.empty() )
+			{
+				continue;
+			}
+			if( img->GetUsage() == TD_COVERAGE && !IsCoverageImageReferencedByParsedMaterial( img ) )
+			{
+				if( img->IsLoaded() )
+				{
+					img->PurgeImage();
+					img->DeferredPurgeImage();
+					purgedAny = true;
+				}
+				continue;
+			}
+			if( onlyDefaulted && !img->IsDefaulted() && img->IsLoaded() )
+			{
+				continue;
+			}
+			pending.emplace_back( img, &it->second );
+		}
+		if( pending.empty() )
+		{
+			if( purgedAny )
+			{
+				DrainImageGarbageAfterIdle();
+				backEnd.DropBindingSets();
+				backEnd.SsrRtInvalidateImages();
+			}
+			return;
+		}
+		uploadCmdList->open();
+		for( const auto& item : pending )
+		{
+			item.first->UploadLiveOverrideRGBA8( item.second->rgba8.data(), item.second->width, item.second->height, uploadCmdList );
+		}
+		uploadCmdList->close();
+		deviceManager->GetDevice()->executeCommandList( uploadCmdList );
+		WaitGpuIdle();
+		DrainImageGarbageAfterIdle();
+		backEnd.DropBindingSets();
+		backEnd.SsrRtInvalidateImages();
 	}
 
 	void HandleOverrideImage( const srb_msg_header_t& hdr )
@@ -2289,26 +2503,72 @@ private:
 		}
 		std::string rawName( ( const char* )( payloadBuf.data() + sizeof( req ) ), req.name_len );
 		const idStr needle = StripExtensionLower( rawName.c_str() );
-		idStr aliasNeedle;
-		if( needle == "_white" )
-		{
-			aliasNeedle = "guis/assets/white";
-		}
-		else if( needle == "_black" )
-		{
-			aliasNeedle = "textures/black";
-		}
+		const idStr aliasNeedle = GetImageAlias( needle );
+		const idStr specAliasNeedle = GetSpecularRmaoAlias( needle );
+		const bool clearSpecAliasCache = !specAliasNeedle.IsEmpty() && !HasNonSpecularImageNamed( specAliasNeedle );
 		const byte* pixels = req.revert ? NULL : ( payloadBuf.data() + sizeof( req ) + req.name_len );
 
+		if( req.revert != 0 )
+		{
+			liveImageOverrides.erase( needle.c_str() );
+			if( !aliasNeedle.IsEmpty() )
+			{
+				liveImageOverrides.erase( aliasNeedle.c_str() );
+			}
+			if( clearSpecAliasCache )
+			{
+				liveImageOverrides.erase( specAliasNeedle.c_str() );
+			}
+		}
+		else if( req.width > 0 && req.height > 0 )
+		{
+			LiveImageOverrideEntry entry;
+			entry.width = ( int )req.width;
+			entry.height = ( int )req.height;
+			entry.rgba8.assign( pixels, pixels + pixBytes );
+			liveImageOverrides[needle.c_str()] = std::move( entry );
+			if( !aliasNeedle.IsEmpty() )
+			{
+				liveImageOverrides.erase( aliasNeedle.c_str() );
+			}
+			if( clearSpecAliasCache )
+			{
+				liveImageOverrides.erase( specAliasNeedle.c_str() );
+			}
+		}
+
 		WaitGpuIdle();
-		uploadCmdList->open();
-		int updated = 0;
+		bool purgedOrphanCoverage = false;
+		std::vector<idImage*> matched;
 		for( int i = 0; i < globalImages->images.Num(); i++ )
 		{
 			idImage* img = globalImages->images[i];
 			if( img == NULL || img->IsGenerated() ) continue;
 			const idStr cur = StripExtensionLower( img->GetName() );
-			if( cur == needle || ( !aliasNeedle.IsEmpty() && cur == aliasNeedle ) )
+			const bool matchedSpecAlias = !specAliasNeedle.IsEmpty() && cur == specAliasNeedle && IsSpecularRmaoUsage( img );
+			if( cur == needle || ( !aliasNeedle.IsEmpty() && cur == aliasNeedle ) || matchedSpecAlias )
+			{
+				if( req.revert != 0 && img->IsDefaulted() )
+				{
+					continue;
+				}
+				if( req.revert == 0 && img->GetUsage() == TD_COVERAGE && !IsCoverageImageReferencedByParsedMaterial( img ) )
+				{
+					if( img->IsLoaded() )
+					{
+						img->PurgeImage();
+						img->DeferredPurgeImage();
+						purgedOrphanCoverage = true;
+					}
+					continue;
+				}
+				matched.push_back( img );
+			}
+		}
+		if( !matched.empty() && ( req.revert != 0 || ( req.width > 0 && req.height > 0 ) ) )
+		{
+			uploadCmdList->open();
+			for( idImage* img : matched )
 			{
 				if( req.revert )
 				{
@@ -2318,17 +2578,24 @@ private:
 				{
 					img->UploadLiveOverrideRGBA8( pixels, ( int )req.width, ( int )req.height, uploadCmdList );
 				}
-				++updated;
 			}
+			uploadCmdList->close();
+			deviceManager->GetDevice()->executeCommandList( uploadCmdList );
+			if( req.revert )
+			{
+				globalImages->LoadDeferredImages();
+			}
+			WaitGpuIdle();
+			DrainImageGarbageAfterIdle();
+			backEnd.DropBindingSets();
+			backEnd.SsrRtInvalidateImages();
 		}
-		uploadCmdList->close();
-		deviceManager->GetDevice()->executeCommandList( uploadCmdList );
-		if( req.revert && updated > 0 )
+		else if( purgedOrphanCoverage )
 		{
-			globalImages->LoadDeferredImages();
+			DrainImageGarbageAfterIdle();
+			backEnd.DropBindingSets();
+			backEnd.SsrRtInvalidateImages();
 		}
-		backEnd.DropBindingSets();
-		backEnd.SsrRtInvalidateImages();
 		SendOk( hdr.seq );
 	}
 
@@ -2600,6 +2867,7 @@ private:
 	void Shutdown()
 	{
 		ClearSceneObjects();
+		liveImageOverrides.clear();
 		colorStaging = nullptr;
 		depthStaging = nullptr;
 		uploadCmdList = nullptr;
@@ -2639,7 +2907,15 @@ private:
 	std::unordered_map<uint64_t, BridgeObjectEntry>  objects;
 	std::unordered_set<idRenderModel*>               uploadedSharedModels;
 	std::vector<RetiredModel>                        retiredModels;
-	std::unordered_map<std::string, DeclBackup>      declBackups;
+	struct LiveImageOverrideEntry
+	{
+		int width = 0;
+		int height = 0;
+		std::vector<byte> rgba8;
+	};
+
+	std::unordered_map<std::string, DeclBackup>              declBackups;
+	std::unordered_map<std::string, LiveImageOverrideEntry>  liveImageOverrides;
 	bool                                             worldBoundsDirty;
 	bool                                             decalsDirty = false;
 	float                                            maxVisDistScale;
