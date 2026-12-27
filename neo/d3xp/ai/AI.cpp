@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "../Game_local.h"
+#include "../physics/Physics_SJWorld.h"
 
 /*
 =====================
@@ -1608,6 +1609,17 @@ void idAI::MarkLodUrgent()
 
 /*
 =====================
+idAI::ActivatePhysics
+=====================
+*/
+void idAI::ActivatePhysics( idEntity* ent )
+{
+	idActor::ActivatePhysics( ent );
+	MarkLodUrgent();
+}
+
+/*
+=====================
 idAI::IsLodUrgent
 =====================
 */
@@ -1632,6 +1644,37 @@ bool idAI::IsLodUrgent( int curTime ) const
 	{
 		return true;
 	}
+	if( !physicsObj.IsAtRest() )
+	{
+		if( physicsObj.HasInvalidatedGroundEntity() )
+		{
+			return true;
+		}
+		const idEntity* groundEnt = physicsObj.GetGroundEntity();
+		if( groundEnt != NULL && groundEnt != gameLocal.world )
+		{
+			const idPhysics* groundPhys = groundEnt->GetPhysics();
+			if( groundPhys == NULL || groundPhys->GetContents() == 0 ||
+				( groundPhys->GetClipModel() != NULL && !groundPhys->GetClipModel()->IsLinked() ) )
+			{
+				return true;
+			}
+		}
+	}
+	if( SJ_RigidBackendActive() )
+	{
+		const idEntity* groundEnt = physicsObj.GetGroundEntity();
+		if( groundEnt != NULL && groundEnt->GetPhysics() != NULL &&
+			groundEnt->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
+			static_cast< const idPhysics_RigidBody* >( groundEnt->GetPhysics() )->UsesSunkJolt() )
+		{
+			bool asleep = false;
+			if( !SJ_QueryEntityAsleep( groundEnt, asleep ) || !asleep )
+			{
+				return true;
+			}
+		}
+	}
 	if( lodClock.urgentNextTic )
 	{
 		return true;
@@ -1646,6 +1689,11 @@ bool idAI::IsLodUrgent( int curTime ) const
 		for( const idEntity* part = GetNextTeamEntity(); part != NULL; part = part->GetNextTeamEntity() )
 		{
 			if( part->GetBindMaster() != this || part->GetBindJoint() == INVALID_JOINT || part->IsType( idActor::Type ) )
+			{
+				return true;
+			}
+			const idPhysics* partPhys = part->GetPhysics();
+			if( partPhys != NULL && !partPhys->IsType( idPhysics_Static::Type ) && !partPhys->IsType( idPhysics_StaticMulti::Type ) )
 			{
 				return true;
 			}

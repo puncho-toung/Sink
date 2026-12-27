@@ -16,5 +16,6 @@ void SJ_ResetPlayerBridgeState();
 float SJ_GetPlayerStrengthMod();
 void SJ_ClearPlayerPushIntercepted();
 bool SJ_ConsumePlayerPushIntercepted();
+void SJ_RefreshSkippedAIStandingWeights();
 
 #endif

@@ -993,8 +993,7 @@ bool idPhysics_RigidBody::Evaluate( int timeStepMSec, int endTimeMSec )
 	timeStep = MS2SEC( timeStepMSec );
 	current.lastTimeStep = timeStep;
 
-	if( sjBody && timeStepMSec <= 0 ) return false;
-	if( sjBody && hasMaster ) timeStep = 1.0f / com_engineHz_latched;
+	if( sjBody && !hasMaster && timeStepMSec <= 0 ) return false;
 	if( hasMaster )
 	{
 		oldOrigin = current.i.position;
@@ -1010,8 +1009,14 @@ bool idPhysics_RigidBody::Evaluate( int timeStepMSec, int endTimeMSec )
 			current.i.orientation = current.localAxis;
 		}
 		clipModel->Link( gameLocal.clip, self, clipModel->GetId(), current.i.position, current.i.orientation );
-		if( sjBody )
+		if( timeStepMSec <= 0 )
 		{
+			current.i.linearMomentum.Zero();
+			current.i.angularMomentum.Zero();
+		}
+		else if( sjBody )
+		{
+			timeStep = 1.0f / com_engineHz_latched;
 			const idVec3 delta = current.i.position - oldOrigin + centerOfMass * current.i.orientation - centerOfMass * oldAxis;
 			current.i.linearMomentum = mass * ( delta / timeStep );
 			current.i.angularMomentum = SJAngularMomentum( -( oldAxis.Transpose() * current.i.orientation ).ToAngularVelocity() / timeStep );

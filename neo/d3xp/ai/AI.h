@@ -458,6 +458,7 @@ public:
 	bool					IsLodUrgent( int curTime ) const;
 	void					FlushLodSleepInterval( int sleepTime );
 	int						EstimateLodWorkUnits() const;
+	virtual void			ActivatePhysics( idEntity* ent );
 
 	void					Save( idSaveGame* savefile ) const;
 	void					Restore( idRestoreGame* savefile );

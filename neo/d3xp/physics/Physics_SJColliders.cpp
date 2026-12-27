@@ -1335,6 +1335,10 @@ public:
 				if( r.entity && r.held != ( mixed && Held( *r.entity ) ) ) Mark( dynamics[i] );
 			}
 		}
+		if( grant || mixed )
+		{
+			SJ_RefreshSkippedAIStandingWeights();
+		}
 		Flush( grant || mixed, true );
 		nativeAF.SetNum( 0 );
 	}

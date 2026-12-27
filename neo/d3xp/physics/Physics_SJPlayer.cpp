@@ -22,9 +22,14 @@ struct sjStandingSupportRecord_t
 {
 	unsigned actorSpawnId;
 	unsigned supportSpawnId;
+	int actorEntityNum;
+	int supportEntityNum;
 	idVec3 lastGroundOrigin;
+	idVec3 lastContactPoint;
+	idVec3 lastWeightForce;
 	unsigned lastTick;
 	bool slowClock;
+	bool isAI;
 };
 
 idList<sjPushTouchRecord_t> sjPushTouches;
@@ -215,6 +220,13 @@ void SJ_QueueActorStandingWeight( idEntity* actor, idEntity* support, const idVe
 		return;
 	}
 
+	if( actor->entityNumber < 0 || actor->entityNumber >= ENTITYNUM_WORLD ||
+		gameLocal.entities[actor->entityNumber] != actor ||
+		support->entityNumber < 0 || support->entityNumber >= ENTITYNUM_WORLD ||
+		gameLocal.entities[support->entityNumber] != support )
+	{
+		return;
+	}
 	const unsigned actorSpawnId = unsigned( gameLocal.GetSpawnId( actor ) );
 	const unsigned curSupport = unsigned( gameLocal.GetSpawnId( support ) );
 	if( actorSpawnId == 0 || curSupport == 0 )
@@ -259,9 +271,14 @@ void SJ_QueueActorStandingWeight( idEntity* actor, idEntity* support, const idVe
 			shouldWake = true;
 		}
 		rec.supportSpawnId = curSupport;
+		rec.actorEntityNum = actor->entityNumber;
+		rec.supportEntityNum = support->entityNumber;
 		rec.lastGroundOrigin = curOrigin;
+		rec.lastContactPoint = contactPoint;
+		rec.lastWeightForce = weightForce;
 		rec.lastTick = curTick;
 		rec.slowClock = supportSlowClock;
+		rec.isAI = actor->IsType( idAI::Type );
 	}
 	else
 	{
@@ -269,9 +286,14 @@ void SJ_QueueActorStandingWeight( idEntity* actor, idEntity* support, const idVe
 		sjStandingSupportRecord_t rec;
 		rec.actorSpawnId = actorSpawnId;
 		rec.supportSpawnId = curSupport;
+		rec.actorEntityNum = actor->entityNumber;
+		rec.supportEntityNum = support->entityNumber;
 		rec.lastGroundOrigin = curOrigin;
+		rec.lastContactPoint = contactPoint;
+		rec.lastWeightForce = weightForce;
 		rec.lastTick = curTick;
 		rec.slowClock = supportSlowClock;
+		rec.isAI = actor->IsType( idAI::Type );
 		sjStandingSupports.Append( rec );
 	}
 
@@ -297,6 +319,109 @@ void SJ_QueueActorStandingWeight( idEntity* actor, idEntity* support, const idVe
 	if( SJ_QueueActorWeight( generation, weight ) )
 	{
 		SJ_NotifyActorActionQueued();
+	}
+}
+
+void SJ_RefreshSkippedAIStandingWeights()
+{
+	if( !SJ_RigidBackendActive() || !gameLocal.entityHot.lodOn || sjStandingSupports.Num() == 0 )
+	{
+		return;
+	}
+	const unsigned generation = SJ_GetActiveWorldGeneration();
+	if( generation == 0 )
+	{
+		return;
+	}
+
+	const int slowTime = gameLocal.slow.time;
+	for( int i = sjStandingSupports.Num() - 1; i >= 0; --i )
+	{
+		sjStandingSupportRecord_t& rec = sjStandingSupports[i];
+		if( !rec.isAI )
+		{
+			continue;
+		}
+		if( rec.actorEntityNum < 0 || rec.actorEntityNum >= ENTITYNUM_WORLD ||
+			rec.supportEntityNum < 0 || rec.supportEntityNum >= ENTITYNUM_WORLD )
+		{
+			sjStandingSupports.RemoveIndexFast( i );
+			continue;
+		}
+		idEntity* actor = gameLocal.entities[rec.actorEntityNum];
+		idEntity* support = gameLocal.entities[rec.supportEntityNum];
+		if( actor == NULL || unsigned( gameLocal.GetSpawnId( actor ) ) != rec.actorSpawnId ||
+			!actor->IsType( idAI::Type ) || actor->health <= 0 ||
+			support == NULL || unsigned( gameLocal.GetSpawnId( support ) ) != rec.supportSpawnId )
+		{
+			sjStandingSupports.RemoveIndexFast( i );
+			continue;
+		}
+		idPhysics* actorPhys = actor->GetPhysics();
+		if( actorPhys == NULL || !actorPhys->IsType( idPhysics_Actor::Type ) ||
+			static_cast<idPhysics_Actor*>( actorPhys )->GetGroundEntity() != support )
+		{
+			sjStandingSupports.RemoveIndexFast( i );
+			continue;
+		}
+		if( actor->fl.isDormant )
+		{
+			continue;
+		}
+
+		const idAI* ai = static_cast<const idAI*>( actor );
+		const bool aiIdleAdmitted = ( ai->lodClock.lastRunTime == slowTime ) &&
+			( actorPhys->IsAtRest() || ( actor->GetThinkFlags() & TH_PHYSICS ) == 0 );
+		const bool aiNeedsRefresh = gameLocal.entityHot.lodOn &&
+			ai->GetTimeGroup() == TIME_GROUP1 &&
+			ai->lodClock.initialized &&
+			ai->lodClock.awake &&
+			( ai->lodClock.lastRunTime < slowTime || aiIdleAdmitted );
+		if( !aiNeedsRefresh )
+		{
+			continue;
+		}
+		if( SJ_RigidHeld( *support ) )
+		{
+			continue;
+		}
+
+		uint64 rigidSerial = 0;
+		if( !SJ_LookupRigidSerial( support, rigidSerial ) )
+		{
+			sjStandingSupports.RemoveIndexFast( i );
+			continue;
+		}
+
+		const bool supportSlowClock = ( support->GetTimeGroup() == TIME_GROUP1 );
+		const unsigned curTick = SJ_GetRigidClockTickForGroup( supportSlowClock );
+		if( rec.slowClock == supportSlowClock && rec.lastTick == curTick )
+		{
+			continue;
+		}
+
+		rec.slowClock = supportSlowClock;
+		rec.lastTick = curTick;
+
+		bool asleep = false;
+		if( SJ_QueryEntityAsleep( support, asleep ) && asleep )
+		{
+			continue;
+		}
+
+		sjActorWeight_t weight = {};
+		weight.rigidSerial = rigidSerial;
+		for( int axis = 0; axis < 3; ++axis )
+		{
+			weight.point[axis] = rec.lastContactPoint[axis];
+			weight.force[axis] = rec.lastWeightForce[axis];
+		}
+		weight.wakeSupport = false;
+
+		if( SJ_QueueActorWeight( generation, weight ) )
+		{
+			SJ_NotifyActorActionQueued();
+		}
 	}
 }
 
@@ -369,6 +494,44 @@ void SJ_NotifyPropMovedForActors( idEntity* prop, const idVec3& oldOrigin, const
 		{
 			playerPhys->SetOrigin( targetPos );
 			player->UpdateVisuals();
+		}
+	}
+
+	if( ( newOrigin - oldOrigin ).LengthSqr() > 1.0e-8f || !newAxis.Compare( oldAxis, 1.0e-5f ) )
+	{
+		if( prop->entityNumber < 0 || prop->entityNumber >= ENTITYNUM_WORLD ||
+			gameLocal.entities[prop->entityNumber] != prop )
+		{
+			return;
+		}
+		const unsigned propSpawnId = unsigned( gameLocal.GetSpawnId( prop ) );
+		if( propSpawnId != 0 )
+		{
+			for( int i = 0; i < sjStandingSupports.Num(); ++i )
+			{
+				const sjStandingSupportRecord_t& rec = sjStandingSupports[i];
+				if( !rec.isAI || rec.supportSpawnId != propSpawnId )
+				{
+					continue;
+				}
+				if( rec.actorEntityNum < 0 || rec.actorEntityNum >= ENTITYNUM_WORLD )
+				{
+					continue;
+				}
+				idEntity* actor = gameLocal.entities[rec.actorEntityNum];
+				if( actor == NULL || unsigned( gameLocal.GetSpawnId( actor ) ) != rec.actorSpawnId ||
+					!actor->IsType( idAI::Type ) || actor->health <= 0 || actor->fl.isDormant )
+				{
+					continue;
+				}
+				idPhysics* actorPhys = actor->GetPhysics();
+				if( actorPhys == NULL || !actorPhys->IsType( idPhysics_Actor::Type ) ||
+					static_cast<idPhysics_Actor*>( actorPhys )->GetGroundEntity() != prop )
+				{
+					continue;
+				}
+				static_cast<idAI*>( actor )->MarkLodUrgent();
+			}
 		}
 	}
 }

@@ -570,7 +570,18 @@ static void SyncSkippedAIAttachments( idAI* ai, int time )
 		if( part->GetBindMaster() == ai && part->GetBindJoint() != INVALID_JOINT )
 		{
 			idPhysics* phys = part->GetPhysics();
-			if( phys != NULL && phys->Evaluate( 0, time ) )
+			if( phys == NULL )
+			{
+				continue;
+			}
+			const bool isStatic = phys->IsType( idPhysics_Static::Type ) || phys->IsType( idPhysics_StaticMulti::Type );
+			const bool isBoundRigid = phys->IsType( idPhysics_RigidBody::Type );
+			if( !isStatic && !isBoundRigid )
+			{
+				continue;
+			}
+			const int stepMs = gameLocal.time - gameLocal.previousTime;
+			if( phys->Evaluate( stepMs, time ) )
 			{
 				part->UpdateVisuals();
 				part->Present();

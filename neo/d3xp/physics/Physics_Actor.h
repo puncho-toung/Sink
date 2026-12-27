@@ -57,6 +57,8 @@ public:
 	float					GetMasterDeltaYaw() const;
 	// returns the ground entity
 	idEntity* 				GetGroundEntity() const;
+	// true when groundEntityPtr refers to a removed/reused entity
+	bool					HasInvalidatedGroundEntity() const { return groundEntityPtr.GetSpawnId() != 0 && groundEntityPtr.GetEntity() == NULL; }
 	// align the clip model with the gravity direction
 	void					SetClipModelAxis();
 
