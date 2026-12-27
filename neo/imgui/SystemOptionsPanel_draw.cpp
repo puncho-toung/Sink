@@ -893,6 +893,10 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 			{
 				defaultText = idStr::Icmp( state.cvar->GetDefaultString(), "vulkan" ) == 0 ? "Vulkan" : "DirectX 12";
 			}
+			else if( row.special == SPECIAL_BRIGHTNESS )
+			{
+				defaultText = SpecialFormat( row, idMath::ClampFloat( 0.0f, 100.0f, defaultValue * 50.0f ) );
+			}
 			break;
 		default:
 			break;

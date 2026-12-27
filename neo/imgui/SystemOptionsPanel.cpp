@@ -287,7 +287,7 @@ float SpecialGet( const optionRow_t& row, const optionState_t& state )
 	switch( row.special )
 	{
 		case SPECIAL_BRIGHTNESS:
-			return idMath::ClampFloat( 0.0f, 100.0f, state.cvar->GetFloat() * 100.0f );
+			return idMath::ClampFloat( 0.0f, 100.0f, state.cvar->GetFloat() * 50.0f );
 		case SPECIAL_VIEW_DISTANCE:
 			// the top of the bar is distance culling off, whatever r_viewDistance holds
 			return state.cvar2->GetBool() ? state.cvar->GetFloat() : row.maxValue;
@@ -310,10 +310,10 @@ void SpecialSet( const optionRow_t& row, optionState_t& state, float value )
 	{
 		case SPECIAL_BRIGHTNESS:
 		{
-			// as the SWF screen: exposure 0 to 1 and the light scale 2 to 4 move together
+			// as the SWF screen: exposure 0 to 2 and the light scale 2 to 4 move together ( 50% = default 1.0 / 3.0 )
 			const float percent = idMath::Rint( value );
-			state.cvar->SetFloat( percent / 100.0f );
-			state.cvar2->SetFloat( 2.0f + 2.0f * percent / 100.0f );
+			state.cvar->SetFloat( percent / 50.0f );
+			state.cvar2->SetFloat( 2.0f + percent / 50.0f );
 			break;
 		}
 		case SPECIAL_VIEW_DISTANCE:

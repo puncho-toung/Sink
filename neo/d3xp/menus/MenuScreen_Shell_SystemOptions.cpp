@@ -545,6 +545,7 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::LoadData
 	originalAntialias = r_antiAliasing.GetInteger();
 	originalVsync = r_swapInterval.GetInteger();
 	originalBrightness = r_exposure.GetFloat();
+	originalLightScale = r_lightScale.GetFloat();
 	originalVolume = s_volume_dB.GetFloat();
 	originalViewDistance = r_viewDistance.GetFloat();
 	originalDistanceCull = r_distanceCull.GetBool();
@@ -791,12 +792,12 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::AdjustFi
 		}
 		case SYSTEM_FIELD_BRIGHTNESS:
 		{
-			const float percent = LinearAdjust( r_exposure.GetFloat(), 0.0f, 1.0f, 0.0f, 100.0f );
+			const float percent = idMath::Rint( idMath::ClampFloat( 0.0f, 100.0f, LinearAdjust( r_exposure.GetFloat(), 0.0f, 2.0f, 0.0f, 100.0f ) ) );
 			const float adjusted = percent + ( float )adjustAmount;
 			const float clamped = idMath::ClampFloat( 0.0f, 100.0f, adjusted );
 
-			r_exposure.SetFloat( LinearAdjust( clamped, 0.0f, 100.0f, 0.0f, 1.0f ) ); // RB
-			r_lightScale.SetFloat( LinearAdjust( clamped, 0.0f, 100.0f, 2.0f, 4.0f ) );
+			r_exposure.SetFloat( clamped / 50.0f ); // RB: 0..2 ( 50% = default 1.0 )
+			r_lightScale.SetFloat( 2.0f + clamped / 50.0f ); // 2..4 ( 50% = default 3.0 )
 			break;
 		}
 		case SYSTEM_FIELD_VIEWDISTANCE:
@@ -984,7 +985,7 @@ idSWFScriptVar idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings
 			return ( float )BloomTailNotch();
 
 		case SYSTEM_FIELD_BRIGHTNESS:
-			return LinearAdjust( r_exposure.GetFloat(), 0.0f, 1.0f, 0.0f, 100.0f );
+			return idMath::ClampFloat( 0.0f, 100.0f, LinearAdjust( r_exposure.GetFloat(), 0.0f, 2.0f, 0.0f, 100.0f ) );
 
 		case SYSTEM_FIELD_VIEWDISTANCE:
 			// R7.2: 1024 to 65536 over the notches; an archived r_distanceCull 0 shows as the top notch, whatever r_viewDistance holds
@@ -1064,7 +1065,7 @@ bool idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::IsDataCh
 		return true;
 	}
 
-	if( originalBrightness != r_exposure.GetFloat() )
+	if( originalBrightness != r_exposure.GetFloat() || originalLightScale != r_lightScale.GetFloat() )
 	{
 		return true;
 	}

@@ -168,6 +168,14 @@ bool idPlayerProfile::Serialize( idSerializer& ser )
 		cvarDict.Delete( "r_vkPreferFastSync" );
 		cvarDict.Delete( "r_shadowCacheSize" );
 		cvarDict.Delete( "r_renderParmVersions" );
+		cvarDict.Delete( "r_exposure" );
+		cvarDict.Delete( "r_lightScale" );
+		cvarDict.Delete( "r_forceAmbient" );
+		cvarDict.Delete( "r_tonemapCurve" );
+		cvarDict.Delete( "r_tonemapAgxPower" );
+		cvarDict.Delete( "r_tonemapAgxSat" );
+		cvarDict.Delete( "r_gamma" );
+		cvarDict.Delete( "r_brightness" );
 		cvarDict.Delete( "com_engineHz" );
 		cvarSystem->SetCVarsFromDict( cvarDict );
 		common->StartupVariable( NULL );

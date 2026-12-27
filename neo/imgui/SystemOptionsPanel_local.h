@@ -76,7 +76,7 @@ enum specialOption_t
 	SPECIAL_NONE,
 	SPECIAL_DISPLAY_MODE,	// r_fullscreen and r_vidMode, from the Resolution screen's list
 	SPECIAL_RENDER_API,		// r_graphicsAPI, a string ( Windows )
-	SPECIAL_BRIGHTNESS,		// r_exposure 0 to 1 with r_lightScale 2 to 4, as a percentage
+	SPECIAL_BRIGHTNESS,		// r_exposure 0 to 2 with r_lightScale 2 to 4, as a percentage ( 50% = default 1.0 / 3.0 )
 	SPECIAL_VIEW_DISTANCE,	// r_viewDistance in units, the cull kept on ( R7.2; an archived r_distanceCull 0 shows at the top of the bar )
 	SPECIAL_VOLUME			// s_volume_dB as a percentage of loudness
 };

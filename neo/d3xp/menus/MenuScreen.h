@@ -1410,6 +1410,7 @@ public:
 		int originalAntialias;
 		int originalVsync;
 		float originalBrightness;
+		float originalLightScale;
 		float originalViewDistance;
 		bool originalDistanceCull;
 		float originalVolume;
