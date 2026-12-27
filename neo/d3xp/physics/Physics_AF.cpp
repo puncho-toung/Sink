@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../Game_local.h"
 #include "Physics_AF_local.h"
+#include <cmath>
 
 CLASS_DECLARATION( idPhysics_Base, idPhysics_AF )
 END_CLASS
@@ -1182,6 +1183,153 @@ void idPhysics_AF::ApplyImpulse( const int id, const idVec3& point, const idVec3
 	bodies[id]->current->spatialVelocity.SubVec3( 0 ) += bodies[id]->invMass * impulse.Truncate( maxImpulse );
 	bodies[id]->current->spatialVelocity.SubVec3( 1 ) += invWorldInertiaTensor * ( point - bodies[id]->current->worldOrigin ).Cross( impulse ).Truncate( maxRotation );
 	Activate();
+}
+
+/*
+================
+idPhysics_AF::EnsureTreesBuilt
+================
+*/
+void idPhysics_AF::EnsureTreesBuilt()
+{
+	if( changedAF || ( linearTime != af_useLinearTime.GetBool() ) )
+	{
+		BuildTrees();
+		changedAF = false;
+		linearTime = af_useLinearTime.GetBool();
+	}
+}
+
+/*
+================
+idPhysics_AF::ApplyDistributedWeaponImpulse
+================
+*/
+void idPhysics_AF::ApplyDistributedWeaponImpulse( const int hitBodyId, const idVec3& point, const idVec3& dir, const float mag, const float spread, const float maxBodyDeltaV, const float maxBodyDeltaW )
+{
+	auto isFiniteVec3 = []( const idVec3& v ) -> bool
+	{
+		return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+	};
+	if( noImpact || bodies.Num() <= 0 || !isFiniteVec3( point ) || !isFiniteVec3( dir ) || !std::isfinite( mag ) || mag <= 1.0e-5f )
+	{
+		return;
+	}
+	idVec3 unitDir = dir;
+	const float unitLen = unitDir.Normalize();
+	if( !std::isfinite( unitLen ) || unitLen <= 1.0e-5f )
+	{
+		return;
+	}
+
+	// Ensure trees and forceTotalMass-scaled body masses/inertias are built before reading mass/inertia (fixes freshly-started ragdolls).
+	EnsureTreesBuilt();
+
+	float movableMass = 0.0f;
+	for( int i = 0; i < bodies.Num(); i++ )
+	{
+		const idAFBody* b = bodies[i];
+		if( b != NULL && b != masterBody && b->invMass > 0.0f && std::isfinite( b->mass ) && b->mass > 0.0f )
+		{
+			movableMass += b->mass;
+		}
+	}
+	if( !std::isfinite( movableMass ) || movableMass <= 1.0e-5f )
+	{
+		return;
+	}
+
+	const float s = idMath::ClampFloat( 0.0f, 1.0f, std::isfinite( spread ) ? spread : 0.5f );
+	const bool hasLinCap = std::isfinite( maxBodyDeltaV ) && maxBodyDeltaV > 0.0f;
+	const bool hasAngCap = std::isfinite( maxBodyDeltaW ) && maxBodyDeltaW > 0.0f;
+	const float totalMag = hasLinCap ? Min( mag, maxBodyDeltaV * movableMass ) : mag;
+	const float wholeSpeed = ( totalMag * s ) / movableMass;
+	const float localMag = totalMag * ( 1.0f - s );
+
+	const float maxImpulse = 100000.0f;
+	const float maxRotation = 100000.0f;
+	bool appliedAny = false;
+
+	if( std::isfinite( wholeSpeed ) && wholeSpeed > 1.0e-5f )
+	{
+		for( int i = 0; i < bodies.Num(); i++ )
+		{
+			idAFBody* body = bodies[i];
+			if( body == NULL || body == masterBody || body->invMass <= 0.0f )
+			{
+				continue;
+			}
+			float addSpeed = wholeSpeed;
+			if( hasLinCap )
+			{
+				const idVec3 curVel = body->current->spatialVelocity.SubVec3( 0 );
+				const float curProj = isFiniteVec3( curVel ) ? Max( 0.0f, curVel * unitDir ) : 0.0f;
+				const float headroom = Max( 0.0f, maxBodyDeltaV - curProj );
+				addSpeed = Min( addSpeed, headroom );
+			}
+			if( std::isfinite( addSpeed ) && addSpeed > 1.0e-5f )
+			{
+				body->current->spatialVelocity.SubVec3( 0 ) += unitDir * addSpeed;
+				appliedAny = true;
+			}
+		}
+	}
+
+	if( std::isfinite( localMag ) && localMag > 1.0e-5f )
+	{
+		const int bodyIdx = ( hitBodyId >= 0 && hitBodyId < bodies.Num() ) ? hitBodyId : 0;
+		idAFBody* body = bodies[bodyIdx];
+		if( body != NULL && body != masterBody && body->invMass > 0.0f )
+		{
+			const float bodyMass = 1.0f / body->invMass;
+			float clampedMag = localMag;
+			if( hasLinCap )
+			{
+				const idVec3 curVel = body->current->spatialVelocity.SubVec3( 0 );
+				const float curProj = isFiniteVec3( curVel ) ? Max( 0.0f, curVel * unitDir ) : 0.0f;
+				const float remainingDeltaV = Max( 0.0f, maxBodyDeltaV - curProj );
+				clampedMag = Min( clampedMag, remainingDeltaV * bodyMass );
+			}
+			if( std::isfinite( clampedMag ) && clampedMag > 1.0e-5f )
+			{
+				const idVec3 clampedLocal = unitDir * clampedMag;
+				const idMat3 invWorldInertiaTensor = body->current->worldAxis.Transpose() * body->inverseInertiaTensor * body->current->worldAxis;
+				idVec3 torque = ( point - body->current->worldOrigin ).Cross( clampedLocal );
+				if( hasAngCap )
+				{
+					const idVec3 deltaW = invWorldInertiaTensor * torque;
+					const float angSpeed = deltaW.Length();
+					if( std::isfinite( angSpeed ) && angSpeed > 1.0e-5f )
+					{
+						const idVec3 angDir = deltaW * ( 1.0f / angSpeed );
+						const idVec3 curAngVel = body->current->spatialVelocity.SubVec3( 1 );
+						const float curAngProj = isFiniteVec3( curAngVel ) ? Max( 0.0f, curAngVel * angDir ) : 0.0f;
+						const float angHeadroom = Max( 0.0f, maxBodyDeltaW - curAngProj );
+						if( angSpeed > angHeadroom )
+						{
+							torque *= ( angHeadroom / angSpeed );
+						}
+					}
+					else if( !std::isfinite( angSpeed ) || !isFiniteVec3( torque ) )
+					{
+						torque.Zero();
+					}
+				}
+				if( !isFiniteVec3( torque ) || !std::isfinite( torque.Length() ) )
+				{
+					torque.Zero();
+				}
+				body->current->spatialVelocity.SubVec3( 0 ) += body->invMass * clampedLocal.Truncate( maxImpulse );
+				body->current->spatialVelocity.SubVec3( 1 ) += invWorldInertiaTensor * torque.Truncate( maxRotation );
+				appliedAny = true;
+			}
+		}
+	}
+
+	if( appliedAny )
+	{
+		Activate();
+	}
 }
 
 /*

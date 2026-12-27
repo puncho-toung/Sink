@@ -587,6 +587,12 @@ public:
 	// apply an impulse to the physics object, 'ent' is the entity applying the impulse
 	virtual void			ApplyImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& impulse );
 
+	// whether RadiusPush deduplicates multiple clip models belonging to this entity
+	virtual bool			DeduplicateSplashImpulse() const
+	{
+		return true;
+	}
+
 	// add a force to the physics object, 'ent' is the entity adding the force
 	virtual void			AddForce( idEntity* ent, int id, const idVec3& point, const idVec3& force );
 

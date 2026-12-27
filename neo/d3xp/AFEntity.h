@@ -110,6 +110,10 @@ public:
 	void					SetBody( idEntity* bodyEnt, const char* headModel, jointHandle_t attachJoint );
 	void					ClearBody();
 	idEntity* 				GetBody() const;
+	jointHandle_t			GetAttachJoint() const
+	{
+		return attachJoint;
+	}
 
 	virtual void			Think();
 
@@ -163,6 +167,7 @@ public:
 	virtual void			AddDamageEffect( const trace_t& collision, const idVec3& velocity, const char* damageDefName );
 	virtual void			GetImpactInfo( idEntity* ent, int id, const idVec3& point, impactInfo_t* info );
 	virtual void			ApplyImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& impulse );
+	void					ApplyWeaponImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& dir, float mag, float spread, float maxDeltaV, float maxDeltaW );
 	virtual void			AddForce( idEntity* ent, int id, const idVec3& point, const idVec3& force );
 	virtual bool			Collide( const trace_t& collision, const idVec3& velocity );
 	virtual bool			GetPhysicsToVisualTransform( idVec3& origin, idMat3& axis );
@@ -173,6 +178,10 @@ public:
 	bool					IsActiveAF() const
 	{
 		return af.IsActive();
+	}
+	bool					IsImpactEnabledAF() const
+	{
+		return af.IsActive() && af.IsImpactEnabled();
 	}
 	const char* 			GetAFName() const
 	{

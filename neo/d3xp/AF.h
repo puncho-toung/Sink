@@ -89,6 +89,10 @@ public:
 	{
 		return isActive;
 	}
+	bool					IsImpactEnabled() const
+	{
+		return physicsObj.IsImpactEnabled();
+	}
 	void					SetConstraintPosition( const char* name, const idVec3& pos );
 
 	idPhysics_AF* 			GetPhysics()
@@ -105,6 +109,7 @@ public:
 	void					GetPhysicsToVisualTransform( idVec3& origin, idMat3& axis ) const;
 	void					GetImpactInfo( idEntity* ent, int id, const idVec3& point, impactInfo_t* info );
 	void					ApplyImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& impulse );
+	void					ApplyWeaponImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& dir, float mag, float spread, float maxDeltaV, float maxDeltaW );
 	void					AddForce( idEntity* ent, int id, const idVec3& point, const idVec3& force );
 	int						BodyForClipModelId( int id ) const;
 

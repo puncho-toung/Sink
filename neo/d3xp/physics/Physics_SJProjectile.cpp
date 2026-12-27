@@ -4,6 +4,7 @@
 #include "../Game_local.h"
 #include "Physics_SJWorld.h"
 #include "Physics_SJProjectile.h"
+#include "Physics_WeaponImpulse.h"
 
 static idCVar sj_projectiles( "sj_projectiles", "1", CVAR_GAME | CVAR_BOOL,
 	"use exact-arc per-surface multi-bounce idClip physics for bouncing projectiles when sunkJolt is active" );
@@ -24,7 +25,8 @@ bool SJ_ShouldUseBouncingProjectile( const idProjectile* proj, const idPhysics_R
 	{
 		return false;
 	}
-	return proj->spawnArgs.GetFloat( "bounce", "0" ) > 0.0f;
+	return proj->spawnArgs.GetFloat( "bounce", "0" ) > 0.0f &&
+		( !proj->spawnArgs.GetBool( "detonate_on_world" ) || !proj->spawnArgs.GetBool( "detonate_on_actor" ) );
 }
 
 bool SJ_StepBouncingProjectile( idProjectile* proj, idPhysics_RigidBody* body, int timeStepMSec )
@@ -84,9 +86,23 @@ bool SJ_StepBouncingProjectile( idProjectile* proj, idPhysics_RigidBody* body, i
 		const idVec3 hitVel = vel + grav * stepDt;
 		remaining -= stepDt;
 
+		idEntityPtr<idEntity> hitEntPtr;
+		if( tr.c.entityNum >= 0 && tr.c.entityNum < MAX_GENTITIES )
+		{
+			hitEntPtr = gameLocal.entities[tr.c.entityNum];
+		}
+
 		// Notify projectile of impact; true means exploded, fizzled, or removed.
 		if( proj->Collide( tr, hitVel ) )
 		{
+			if( !common->IsClient() && !proj->ShouldSuppressCollisionImpulse() )
+			{
+				idEntity* hitEnt = hitEntPtr.GetEntity();
+				if( hitEnt != NULL && hitEnt != gameLocal.world )
+				{
+					SJ_ApplyKineticProjectileImpulse( hitEnt, proj, tr.c.id, tr.c.point, body->GetMass() * hitVel );
+				}
+			}
 			return true;
 		}
 
@@ -119,6 +135,15 @@ bool SJ_StepBouncingProjectile( idProjectile* proj, idPhysics_RigidBody* body, i
 		vTangent *= ( 1.0f - friction );
 		vel = vNormal + vTangent;
 		angVel *= ( 1.0f - 0.5f * friction );
+
+		if( !common->IsClient() && !proj->ShouldSuppressCollisionImpulse() )
+		{
+			idEntity* hitEnt = hitEntPtr.GetEntity();
+			if( hitEnt != NULL && hitEnt != gameLocal.world )
+			{
+				SJ_ApplyKineticProjectileImpulse( hitEnt, proj, tr.c.id, tr.c.point, -body->GetMass() * ( vel - hitVel ) );
+			}
+		}
 
 		const float postSpeed = vel.Length();
 		const float floorDot = ( grav.LengthSqr() > 1.0e-4f ) ? -( normal * body->GetGravityNormal() ) : -1.0f;

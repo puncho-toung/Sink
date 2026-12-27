@@ -34,8 +34,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "../Corpse.h"
 #include "WorldStoreLocal.h"	//puncho - P2b.1.2: recordTest fuzz reads records as the store does
 #include "../physics/Physics_SJWorld.h"
+#include "../physics/Physics_WeaponImpulse.h"
 #include "../ai/AAS_local.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #if defined(_WIN32)
 #include <psapi.h>
@@ -4255,4 +4257,461 @@ void Cmd_AD9MemReport_f( const idCmdArgs& args )
 		sj.rigids, sj.awake, sj.stepUs, sj.relinkUs, sj.relinked );
 	gameLocal.Printf( "ad9MemReport: OD-8 VERDICT: %s\n",
 		od8Triggered ? "TRIGGERED" : "NO-GO (keep .baas v1)" );
+}
+
+/*
+==================
+Cmd_SJWeaponImpulseTest_f
+==================
+*/
+void Cmd_SJWeaponImpulseTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) || common->IsClient() )
+	{
+		return;
+	}
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	if( player == NULL )
+	{
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (no local player)\n" );
+		return;
+	}
+
+	extern idCVar sj_weaponPushScale;
+	const float P = Max( 0.0f, sj_weaponPushScale.GetFloat() );
+	if( P <= 0.0f )
+	{
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (sj_weaponPushScale <= 0)\n" );
+		return;
+	}
+
+	// 1. Def resolution checks (precedence, explicit push=0 vs push_scale=0, non-zero NaN fallback, clamps)
+	{
+		idDict primary, secondary;
+		primary.Set( "push", "0" );
+		secondary.Set( "push", "5000" );
+		weaponImpulseParams_t params = {};
+		SJ_ResolveDirectWeaponImpulse( &primary, &secondary, 1.0f, params );
+		if( !params.hasAuthoredPush || params.push != 0.0f || params.sourceScale <= 0.0f )
+		{
+			gameLocal.Printf( "sj_weaponImpulseTest: FAIL (explicit push=0 override failed: authored=%d push=%.2f scale=%.2f)\n", params.hasAuthoredPush ? 1 : 0, params.push, params.sourceScale );
+			return;
+		}
+	}
+	{
+		idDict primary;
+		primary.Set( "push", "5000" );
+		primary.Set( "push_scale", "0" );
+		weaponImpulseParams_t params = {};
+		SJ_ResolveDirectWeaponImpulse( &primary, NULL, 1.0f, params );
+		if( params.sourceScale != 0.0f )
+		{
+			gameLocal.Printf( "sj_weaponImpulseTest: FAIL (push_scale=0 did not zero sourceScale: %.2f)\n", params.sourceScale );
+			return;
+		}
+	}
+	{
+		idDict primary, secondary;
+		secondary.Set( "push", "1000" );
+		secondary.Set( "push_up_bias", "2.5" );
+		secondary.Set( "push_spread", "nan" );
+		secondary.Set( "push_ragdoll_scale", "-5.0" );
+		secondary.Set( "push_live_scale", "-1.0" );
+		weaponImpulseParams_t params = {};
+		SJ_ResolveDirectWeaponImpulse( &primary, &secondary, 1.0f, params );
+		if( !params.hasAuthoredPush || idMath::Fabs( params.push - 1000.0f ) > 0.01f ||
+			idMath::Fabs( params.upBias - 0.95f ) > 0.001f ||
+			idMath::Fabs( params.spread - 0.5f ) > 0.001f || params.ragdollScale != 0.0f || params.liveActorScale != 0.0f )
+		{
+			gameLocal.Printf( "sj_weaponImpulseTest: FAIL (secondary fallback/NaN/clamp mismatch)\n" );
+			return;
+		}
+	}
+	{
+		idDict primary, secondary;
+		primary.Set( "push", "1000" );
+		primary.Set( "push_scale", "2.0" );
+		secondary.Set( "push_scale", "0.25" );
+		weaponImpulseParams_t params = {};
+		SJ_ResolveDirectWeaponImpulse( &primary, &secondary, 1.0f, params );
+		if( idMath::Fabs( params.sourceScale - 0.5f * P ) > 0.001f )
+		{
+			gameLocal.Printf( "sj_weaponImpulseTest: FAIL (multiplicative push_scale mismatch: %.3f vs %.3f)\n", params.sourceScale, 0.5f * P );
+			return;
+		}
+	}
+
+	// Pick a clear floor spot near the player using traced line-of-sight first.
+	const idVec3 eyePos = player->GetEyePosition();
+	const idVec3 fwd = player->viewAngles.ToForward();
+	idVec3 spotOrigin = eyePos + fwd * 128.0f;
+	{
+		trace_t fwdTr;
+		gameLocal.clip.TracePoint( fwdTr, eyePos, spotOrigin, MASK_SOLID, player );
+		if( fwdTr.fraction < 1.0f )
+		{
+			spotOrigin = fwdTr.endpos - fwd * 24.0f;
+		}
+		trace_t downTr;
+		gameLocal.clip.TracePoint( downTr, spotOrigin, spotOrigin + idVec3( 0.0f, 0.0f, -256.0f ), MASK_SOLID, player );
+		if( downTr.fraction < 1.0f )
+		{
+			spotOrigin = downTr.endpos + idVec3( 0.0f, 0.0f, 24.0f );
+		}
+	}
+
+	idList<idEntityPtr<idEntity>> spawned;
+	auto cleanupAll = [&]()
+	{
+		for( int i = 0; i < spawned.Num(); ++i )
+		{
+			idEntity* e = spawned[i].GetEntity();
+			if( e != NULL )
+			{
+				e->PostEventMS( &EV_Remove, 0 );
+			}
+		}
+		idEvent::ServiceEvents();
+		gameLocal.DrainDynamicObstacleQueue();
+		if( SJ_RigidBackendActive() )
+		{
+			SJ_FlushClips();
+		}
+	};
+
+	// 2. Live idMoveable rigid prop linear & angular cap test
+	const char* boxDefs[] = { "moveable_metalbox1", "moveable_box_large", "moveable_barrel1", "moveable_base" };
+	const char* boxDef = NULL;
+	for( int i = 0; i < 4; ++i )
+	{
+		if( gameLocal.FindEntityDefDict( boxDefs[i], false ) != NULL )
+		{
+			boxDef = boxDefs[i];
+			break;
+		}
+	}
+	if( boxDef == NULL )
+	{
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (no moveable def found)\n" );
+		return;
+	}
+	idDict boxArgs;
+	boxArgs.Set( "classname", boxDef );
+	boxArgs.SetVector( "origin", spotOrigin );
+	boxArgs.Set( "nodrop", "1" );
+	idEntity* boxEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( boxArgs, &boxEnt ) || boxEnt == NULL || boxEnt->GetPhysics() == NULL )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (failed to spawn moveable '%s')\n", boxDef );
+		return;
+	}
+	idEntityPtr<idEntity> boxPtr;
+	boxPtr = boxEnt;
+	spawned.Append( boxPtr );
+	boxEnt->GetPhysics()->SetLinearVelocity( vec3_zero );
+	boxEnt->GetPhysics()->SetAngularVelocity( vec3_zero );
+
+	idDict extremeDict;
+	extremeDict.Set( "push", "10000000" );
+	extremeDict.Set( "push_max_vel", "600" );
+	extremeDict.Set( "push_max_ang_vel", "20" );
+	weaponImpulseParams_t extremeParams = {};
+	SJ_ResolveDirectWeaponImpulse( &extremeDict, NULL, 1.0f, extremeParams );
+	const idVec3 offCenterPt = boxEnt->GetPhysics()->GetOrigin() + idVec3( 0.0f, 16.0f, 12.0f );
+	SJ_ApplyWeaponImpulse( boxEnt, player, 0, offCenterPt, idVec3( 1.0f, 0.0f, 0.0f ), extremeParams );
+	const float boxLinSpeed = boxEnt->GetPhysics()->GetLinearVelocity().Length();
+	const float boxAngSpeed = boxEnt->GetPhysics()->GetAngularVelocity().Length();
+	if( !std::isfinite( boxLinSpeed ) || !std::isfinite( boxAngSpeed ) ||
+		boxLinSpeed < 10.0f || boxLinSpeed > 600.5f * P || boxAngSpeed > 20.5f * P )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (rigid cap violated: lin=%.2f ang=%.2f P=%.2f)\n", boxLinSpeed, boxAngSpeed, P );
+		return;
+	}
+
+	// 2b. Multi-pellet shotgun cap test: 13 consecutive corner hits must stay within directional velocity/spin caps.
+	boxEnt->GetPhysics()->SetLinearVelocity( vec3_zero );
+	boxEnt->GetPhysics()->SetAngularVelocity( vec3_zero );
+	idDict pelletDict;
+	pelletDict.Set( "push", "10000" );
+	pelletDict.Set( "push_max_vel", "600" );
+	pelletDict.Set( "push_max_ang_vel", "20" );
+	weaponImpulseParams_t pelletParams = {};
+	SJ_ResolveDirectWeaponImpulse( &pelletDict, NULL, 1.0f, pelletParams );
+	for( int p = 0; p < 13; ++p )
+	{
+		SJ_ApplyWeaponImpulse( boxEnt, player, 0, offCenterPt, idVec3( 1.0f, 0.0f, 0.0f ), pelletParams );
+	}
+	const float pelletLinSpeed = boxEnt->GetPhysics()->GetLinearVelocity().Length();
+	const float pelletAngSpeed = boxEnt->GetPhysics()->GetAngularVelocity().Length();
+	if( !std::isfinite( pelletLinSpeed ) || !std::isfinite( pelletAngSpeed ) ||
+		pelletLinSpeed < 10.0f || pelletLinSpeed > 600.5f * P || pelletAngSpeed > 20.5f * P )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (multi-pellet rigid cap violated: lin=%.2f ang=%.2f P=%.2f)\n", pelletLinSpeed, pelletAngSpeed, P );
+		return;
+	}
+
+	// 2c. Kinetic fallback test: mp.def "push" "0" still pushes via unified kinetic fallback; "push_scale" "0" disables all impulse.
+	if( gameLocal.FindEntityDefDict( "projectile_bullet_pistol", false ) != NULL )
+	{
+		idDict projArgs;
+		projArgs.Set( "classname", "projectile_bullet_pistol" );
+		projArgs.SetVector( "origin", spotOrigin + idVec3( 0.0f, 0.0f, 48.0f ) );
+		idEntity* projEnt = NULL;
+		if( gameLocal.SpawnEntityDef( projArgs, &projEnt ) && projEnt != NULL && projEnt->IsType( idProjectile::Type ) )
+		{
+			idEntityPtr<idEntity> projPtr;
+			projPtr = projEnt;
+			spawned.Append( projPtr );
+			idProjectile* proj = static_cast<idProjectile*>( projEnt );
+			proj->spawnArgs.Set( "push", "0" );
+			boxEnt->GetPhysics()->SetLinearVelocity( vec3_zero );
+			boxEnt->GetPhysics()->SetAngularVelocity( vec3_zero );
+			SJ_ApplyKineticProjectileImpulse( boxEnt, proj, 0, offCenterPt, idVec3( 20000.0f, 0.0f, 0.0f ) );
+			const float kinSpeed = boxEnt->GetPhysics()->GetLinearVelocity().Length();
+			if( !std::isfinite( kinSpeed ) || kinSpeed < 1.0f || kinSpeed > 600.5f * P )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_weaponImpulseTest: FAIL (kinetic fallback push=0 failed: speed=%.2f)\n", kinSpeed );
+				return;
+			}
+			proj->spawnArgs.Set( "push_scale", "0" );
+			boxEnt->GetPhysics()->SetLinearVelocity( vec3_zero );
+			boxEnt->GetPhysics()->SetAngularVelocity( vec3_zero );
+			SJ_ApplyKineticProjectileImpulse( boxEnt, proj, 0, offCenterPt, idVec3( 20000.0f, 0.0f, 0.0f ) );
+			const float zeroScaleSpeed = boxEnt->GetPhysics()->GetLinearVelocity().Length();
+			if( zeroScaleSpeed > 0.01f )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_weaponImpulseTest: FAIL (kinetic fallback push_scale=0 moved box: speed=%.2f)\n", zeroScaleSpeed );
+				return;
+			}
+		}
+		else if( projEnt != NULL )
+		{
+			idEntityPtr<idEntity> tmpProjPtr;
+			tmpProjPtr = projEnt;
+			spawned.Append( tmpProjPtr );
+		}
+	}
+
+	// Remove box before spawning AI at the same spot.
+	cleanupAll();
+	spawned.Clear();
+
+	// 3. Live idAI grounded guard + killed ragdoll wake/distribution + RadiusPush dedup test
+	const char* aiDef = "monster_zombie_maint";
+	if( gameLocal.FindEntityDefDict( aiDef, false ) == NULL )
+	{
+		gameLocal.Printf( "sj_weaponImpulseTest: PASS (def+rigid checks ok; no '%s' def for AF test)\n", aiDef );
+		return;
+	}
+	idDict aiArgs;
+	aiArgs.Set( "classname", aiDef );
+	aiArgs.SetVector( "origin", spotOrigin );
+	aiArgs.Set( "team", "0" );
+	aiArgs.Set( "neverDormant", "1" );
+	aiArgs.Set( "def_dropDeathItem", "" );
+	idEntity* aiEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( aiArgs, &aiEnt ) || aiEnt == NULL || !aiEnt->IsType( idAI::Type ) )
+	{
+		if( aiEnt != NULL )
+		{
+			idEntityPtr<idEntity> tmpPtr;
+			tmpPtr = aiEnt;
+			spawned.Append( tmpPtr );
+		}
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (failed to spawn '%s')\n", aiDef );
+		return;
+	}
+	idEntityPtr<idEntity> aiPtr;
+	aiPtr = aiEnt;
+	spawned.Append( aiPtr );
+	idAI* ai = static_cast<idAI*>( aiEnt );
+	ai->GetPhysics()->SetLinearVelocity( vec3_zero );
+
+	// 3a. Alive monster must get 0 velocity from direct shot with default push_live_scale=0.
+	idDict liveDict;
+	liveDict.Set( "push", "50000" );
+	weaponImpulseParams_t liveParams = {};
+	SJ_ResolveDirectWeaponImpulse( &liveDict, NULL, 1.0f, liveParams );
+	SJ_ApplyWeaponImpulse( ai, player, 0, ai->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 36.0f ), idVec3( 1.0f, 0.0f, 0.0f ), liveParams );
+	const float liveSpeed = ai->GetPhysics()->GetLinearVelocity().Length();
+	if( liveSpeed > 0.01f )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (live AI moved by direct push: speed=%.2f)\n", liveSpeed );
+		return;
+	}
+
+	// 3a2. Live AI melee impulse moves monster physics without banking velocity into dormant AF.
+	{
+		idDict meleeDict;
+		meleeDict.Set( "push", "12000" );
+		weaponImpulseParams_t meleeParams = {};
+		SJ_ResolveMeleeWeaponImpulse( &meleeDict, NULL, 1.0f, meleeParams );
+		SJ_ApplyWeaponImpulse( ai, player, 0, ai->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 36.0f ), idVec3( 1.0f, 0.0f, 0.0f ), meleeParams );
+		const float liveMeleeSpeed = ai->GetPhysics()->GetLinearVelocity().Length();
+		if( !std::isfinite( liveMeleeSpeed ) || liveMeleeSpeed < 5.0f )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_weaponImpulseTest: FAIL (live AI melee push did not move monster: speed=%.2f)\n", liveMeleeSpeed );
+			return;
+		}
+		if( ai->GetAFPhysics() != NULL )
+		{
+			for( int b = 0; b < ai->GetAFPhysics()->GetNumBodies(); ++b )
+			{
+				const float dormantSpeed = ai->GetAFPhysics()->GetLinearVelocity( b ).Length();
+				if( dormantSpeed > 0.01f )
+				{
+					cleanupAll();
+					gameLocal.Printf( "sj_weaponImpulseTest: FAIL (live AI melee banked velocity %.2f into dormant AF body %d)\n", dormantSpeed, b );
+					return;
+				}
+			}
+		}
+		ai->GetPhysics()->SetLinearVelocity( vec3_zero );
+	}
+
+	// 3b. Activate ragdoll and put it to rest.
+	if( !ai->StartRagdoll() || !ai->IsActiveAF() || ai->GetAFPhysics() == NULL )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (StartRagdoll failed)\n" );
+		return;
+	}
+	idPhysics_AF* afPhys = ai->GetAFPhysics();
+	afPhys->PutToRest();
+	if( !afPhys->IsAtRest() )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (AF did not enter rest)\n" );
+		return;
+	}
+
+	// 3c. push_ragdoll_scale=0 must leave resting ragdoll asleep.
+	idDict noRagDict;
+	noRagDict.Set( "push", "50000" );
+	noRagDict.Set( "push_ragdoll_scale", "0" );
+	weaponImpulseParams_t noRagParams = {};
+	SJ_ResolveDirectWeaponImpulse( &noRagDict, NULL, 1.0f, noRagParams );
+	SJ_ApplyWeaponImpulse( ai, player, 0, ai->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 36.0f ), idVec3( 1.0f, 0.0f, 0.0f ), noRagParams );
+	if( !afPhys->IsAtRest() )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (push_ragdoll_scale=0 woke resting ragdoll)\n" );
+		return;
+	}
+
+	// 3c2. DisableImpact() (idCorpse invariance) must keep resting ragdoll asleep.
+	afPhys->DisableImpact();
+	{
+		idDict corpseTestDict;
+		corpseTestDict.Set( "push", "50000" );
+		weaponImpulseParams_t corpseTestParams = {};
+		SJ_ResolveDirectWeaponImpulse( &corpseTestDict, NULL, 1.0f, corpseTestParams );
+		SJ_ApplyWeaponImpulse( ai, player, 0, ai->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 36.0f ), idVec3( 1.0f, 0.0f, 0.0f ), corpseTestParams );
+		if( !afPhys->IsAtRest() )
+		{
+			afPhys->EnableImpact();
+			cleanupAll();
+			gameLocal.Printf( "sj_weaponImpulseTest: FAIL (DisableImpact AF woke on weapon impulse)\n" );
+			return;
+		}
+	}
+	afPhys->EnableImpact();
+
+	// 3d. Direct unified push wakes resting ragdoll and distributes velocity cleanly.
+	idDict ragDict;
+	ragDict.Set( "push", "12000" );
+	ragDict.Set( "push_ragdoll_scale", "1.0" );
+	ragDict.Set( "push_spread", "0.5" );
+	ragDict.Set( "push_up_bias", "0.25" );
+	weaponImpulseParams_t ragParams = {};
+	SJ_ResolveDirectWeaponImpulse( &ragDict, NULL, 1.0f, ragParams );
+	SJ_ApplyWeaponImpulse( ai, player, 0, ai->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 36.0f ), idVec3( 1.0f, 0.0f, 0.0f ), ragParams );
+	if( afPhys->IsAtRest() )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (direct push failed to wake resting ragdoll)\n" );
+		return;
+	}
+	const float ragMass = afPhys->GetMass( -1 );
+	if( !std::isfinite( ragMass ) || ragMass <= 1.0f )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (fresh ragdoll totalMass not initialized: %.2f)\n", ragMass );
+		return;
+	}
+	float maxBodySpeed = 0.0f;
+	for( int b = 0; b < afPhys->GetNumBodies(); ++b )
+	{
+		const idVec3 v = afPhys->GetLinearVelocity( b );
+		if( !std::isfinite( v.x ) || !std::isfinite( v.y ) || !std::isfinite( v.z ) )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_weaponImpulseTest: FAIL (NaN velocity on AF body %d)\n", b );
+			return;
+		}
+		maxBodySpeed = Max( maxBodySpeed, v.Length() );
+	}
+	if( maxBodySpeed < 5.0f || maxBodySpeed > 600.5f * P )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (direct ragdoll maxBodySpeed=%.2f out of bounds)\n", maxBodySpeed );
+		return;
+	}
+
+	// 3e. RadiusPush dedup test: put ragdoll to rest and blast nearby; must wake and stay bounded (not 12x blown out).
+	afPhys->PutToRest();
+	idDict splashDict;
+	splashDict.Set( "push", "10000" );
+	splashDict.Set( "push_spread", "0.85" );
+	splashDict.Set( "push_up_bias", "0.45" );
+	splashDict.Set( "push_max_vel", "600" );
+	const idVec3 afCenter = afPhys->GetAbsBounds().GetCenter();
+	idVec3 blastOrigin = afCenter + idVec3( 0.0f, 0.0f, 12.0f );
+	{
+		trace_t blastTr;
+		gameLocal.clip.TracePoint( blastTr, afCenter, afCenter + idVec3( 0.0f, 0.0f, 16.0f ), MASK_SOLID, ai );
+		if( blastTr.fraction < 1.0f )
+		{
+			blastOrigin = blastTr.endpos - idVec3( 0.0f, 0.0f, 2.0f );
+		}
+	}
+	gameLocal.RadiusPush( blastOrigin, 64.0f, 10000.0f, NULL, NULL, 1.0f, false, &splashDict );
+	if( afPhys->IsAtRest() )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (RadiusPush failed to wake ragdoll)\n" );
+		return;
+	}
+	float avgBlastSpeed = 0.0f;
+	int numBodies = afPhys->GetNumBodies();
+	for( int b = 0; b < numBodies; ++b )
+	{
+		const idVec3 v = afPhys->GetLinearVelocity( b );
+		if( !std::isfinite( v.x ) || !std::isfinite( v.y ) || !std::isfinite( v.z ) )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_weaponImpulseTest: FAIL (NaN velocity after RadiusPush on body %d)\n", b );
+			return;
+		}
+		avgBlastSpeed += v.Length();
+	}
+	avgBlastSpeed /= Max( 1, numBodies );
+	if( avgBlastSpeed < 5.0f || avgBlastSpeed > 600.5f * P )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (RadiusPush ragdoll avgSpeed=%.2f out of bounds)\n", avgBlastSpeed );
+		return;
+	}
+
+	cleanupAll();
+	gameLocal.Printf( "sj_weaponImpulseTest: PASS (sj=%d rigid_lin=%.1f rigid_ang=%.1f pellet_lin=%.1f live=%.1f rag_mass=%.1f rag_direct=%.1f rag_blast=%.1f)\n",
+		SJ_RigidBackendActive() ? 1 : 0, boxLinSpeed, boxAngSpeed, pelletLinSpeed, liveSpeed, ragMass, maxBodySpeed, avgBlastSpeed );
 }

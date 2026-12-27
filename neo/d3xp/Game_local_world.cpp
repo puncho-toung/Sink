@@ -34,6 +34,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "Game_local.h"
 #include "Game_local_priv.h"
 #include "physics/Physics_SJWorld.h"
+#include "physics/Physics_WeaponImpulse.h"
+#include <cmath>
 
 idCVar sj_weaponPushScale( "sj_weaponPushScale", "1.0", CVAR_GAME | CVAR_FLOAT, "impulse scale P for sunkJolt weapon/blast impulses" );
 
@@ -909,7 +911,8 @@ void idGameLocal::RadiusDamage( const idVec3& origin, idEntity* inflictor, idEnt
 	int			numListedEntities;
 	idBounds	bounds;
 	idVec3 		v, damagePoint, dir;
-	int			i, e, damage, radius, push;
+	int			i, e, damage, radius;
+	float		push;
 
 	const idDict* damageDef = FindEntityDefDict( damageDefName, false );
 	if( !damageDef )
@@ -920,7 +923,7 @@ void idGameLocal::RadiusDamage( const idVec3& origin, idEntity* inflictor, idEnt
 
 	damageDef->GetInt( "damage", "20", damage );
 	damageDef->GetInt( "radius", "50", radius );
-	damageDef->GetInt( "push", va( "%d", damage * 100 ), push );
+	push = ( damageDef->FindKey( "push" ) != NULL ) ? damageDef->GetFloat( "push", "0" ) : ( float )( damage * 100 );
 	damageDef->GetFloat( "attackerDamageScale", "0.5", attackerDamageScale );
 	damageDef->GetFloat( "attackerPushScale", "0", attackerPushScale );
 
@@ -1075,9 +1078,15 @@ void idGameLocal::RadiusDamage( const idVec3& origin, idEntity* inflictor, idEnt
 	}
 
 	// push physics objects
-	if( push )
+	if( push > 0.0f )
 	{
-		RadiusPush( origin, radius, push * dmgPower, attacker, ignorePush, attackerPushScale, false );
+		float extraSourceScale = 1.0f;
+		if( inflictor != NULL && inflictor->spawnArgs.FindKey( "push_scale" ) != NULL )
+		{
+			const float infScale = inflictor->spawnArgs.GetFloat( "push_scale", "1" );
+			extraSourceScale = std::isfinite( infScale ) ? Max( 0.0f, infScale ) : 1.0f;
+		}
+		RadiusPush( origin, radius, push * dmgPower, attacker, ignorePush, attackerPushScale, false, damageDef, extraSourceScale );
 	}
 }
 
@@ -1086,7 +1095,7 @@ void idGameLocal::RadiusDamage( const idVec3& origin, idEntity* inflictor, idEnt
 idGameLocal::RadiusPush
 ==============
 */
-void idGameLocal::RadiusPush( const idVec3& origin, const float radius, const float push, const idEntity* inflictor, const idEntity* ignore, float inflictorScale, const bool quake )
+void idGameLocal::RadiusPush( const idVec3& origin, const float radius, const float push, const idEntity* inflictor, const idEntity* ignore, float inflictorScale, const bool quake, const idDict* damageDef, float extraSourceScale )
 {
 	int i, numListedClipModels;
 	idClipModel* clipModel;
@@ -1095,6 +1104,11 @@ void idGameLocal::RadiusPush( const idVec3& origin, const float radius, const fl
 	modelTrace_t result;
 	idEntity* ent;
 	float scale;
+
+	if( common->IsClient() && !quake )
+	{
+		return;
+	}
 
 	dir.Set( 0.0f, 0.0f, 1.0f );
 
@@ -1108,6 +1122,18 @@ void idGameLocal::RadiusPush( const idVec3& origin, const float radius, const fl
 	numListedClipModels = clip.ClipModelsTouchingBounds( bounds, -1, clipModelList, maxGather );
 	scratch.Trim( clipModelList, numListedClipModels );
 	//puncho end
+
+	weaponImpulseParams_t splashParams;
+	idEntity** pushedEntities = NULL;
+	int numPushedEntities = 0;
+	if( !quake )
+	{
+		SJ_ResolveSplashWeaponImpulse( damageDef, push, extraSourceScale, splashParams );
+		if( numListedClipModels > 0 )
+		{
+			pushedEntities = scratch.Alloc< idEntity* >( numListedClipModels );
+		}
+	}
 
 	if( inflictor && inflictor->IsType( idAFAttachment::Type ) )
 	{
@@ -1154,11 +1180,6 @@ void idGameLocal::RadiusPush( const idVec3& origin, const float radius, const fl
 			continue;
 		}
 
-		if( gameRenderWorld->FastWorldTrace( result, origin, clipModel->GetOrigin() ) )
-		{
-			continue;
-		}
-
 		// scale the push for the inflictor
 		if( ent == inflictor || ( ent->IsType( idAFAttachment::Type ) && static_cast<idAFAttachment*>( ent )->GetBody() == inflictor ) )
 		{
@@ -1171,95 +1192,84 @@ void idGameLocal::RadiusPush( const idVec3& origin, const float radius, const fl
 
 		if( quake )
 		{
-			clipModel->GetEntity()->ApplyImpulse( world, clipModel->GetId(), clipModel->GetOrigin(), scale * push * dir );
-		}
-		else if( SJ_RigidBackendActive() && ent->GetPhysics() != NULL &&
-			ent->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
-			static_cast<idPhysics_RigidBody*>( ent->GetPhysics() )->UsesSunkJolt() )
-		{
-			const idBounds& absBounds = clipModel->GetAbsBounds();
-			idVec3 boxDelta;
-			for( int k = 0; k < 3; k++ )
-			{
-				if( origin[k] < absBounds[0][k] )
-				{
-					boxDelta[k] = absBounds[0][k] - origin[k];
-				}
-				else if( origin[k] > absBounds[1][k] )
-				{
-					boxDelta[k] = origin[k] - absBounds[1][k];
-				}
-				else
-				{
-					boxDelta[k] = 0.0f;
-				}
-			}
-			const float dist = boxDelta.Length();
-			if( dist >= radius )
+			if( gameRenderWorld->FastWorldTrace( result, origin, clipModel->GetOrigin() ) )
 			{
 				continue;
 			}
-			const float falloff = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - ( dist / Max( 1.0f, radius ) ) );
-			const float P = Max( 0.0f, sj_weaponPushScale.GetFloat() );
-			const idVec3 entOrigin = absBounds.GetCenter();
-			idVec3 d0 = entOrigin - origin;
-			d0.z = 0.0f;
-			if( d0.Normalize() == 0.0f )
-			{
-				d0.Set( 1.0f, 0.0f, 0.0f );
-			}
-			idVec3 blastDir = d0 + idVec3( 0.0f, 0.0f, 0.45f );
-			blastDir.Normalize();
+			clipModel->GetEntity()->ApplyImpulse( world, clipModel->GetId(), clipModel->GetOrigin(), scale * push * dir );
+			continue;
+		}
 
-			const float mass = Max( 1.0f, ent->GetPhysics()->GetMass() );
-			const float impulseMag = Min( scale * push * falloff * P, 600.0f * P * mass );
-			if( impulseMag > 0.0f )
+		if( scale <= 0.0f || splashParams.push <= 0.0f )
+		{
+			continue;
+		}
+
+		idEntity* dedupEnt = ent;
+		if( dedupEnt->IsType( idAFAttachment::Type ) )
+		{
+			dedupEnt = static_cast<idAFAttachment*>( dedupEnt )->GetBody();
+			if( dedupEnt == NULL )
 			{
-				const idVec3 impulse = blastDir * impulseMag;
-				idVec3 applyPt = clipModel->GetOrigin();
-				impactInfo_t info;
-				ent->GetImpactInfo( world, clipModel->GetId(), applyPt, &info );
-				const idVec3 comWorld = applyPt - info.position;
-				const float angSpeed = ( info.invInertiaTensor * info.position.Cross( impulse ) ).Length();
-				const float maxAngSpeed = 20.0f * P;
-				if( angSpeed > maxAngSpeed && angSpeed > 1.0e-5f )
+				continue;
+			}
+		}
+
+		const bool shouldDedup = dedupEnt->DeduplicateSplashImpulse();
+		if( shouldDedup && pushedEntities != NULL )
+		{
+			bool alreadyPushed = false;
+			for( int p = 0; p < numPushedEntities; p++ )
+			{
+				if( pushedEntities[p] == dedupEnt )
 				{
-					applyPt = comWorld + info.position * ( maxAngSpeed / angSpeed );
+					alreadyPushed = true;
+					break;
 				}
-				ent->ApplyImpulse( world, clipModel->GetId(), applyPt, impulse );
+			}
+			if( alreadyPushed )
+			{
+				continue;
 			}
 		}
-		else if( SJ_RigidBackendActive() && ent->IsType( idAI::Type ) && ent->GetPhysics() != NULL )
+
+		const idBounds& absBounds = ( shouldDedup && dedupEnt->GetPhysics() != NULL ) ? dedupEnt->GetPhysics()->GetAbsBounds() : clipModel->GetAbsBounds();
+		idVec3 boxDelta;
+		for( int k = 0; k < 3; k++ )
 		{
-			const float P = Max( 0.0f, sj_weaponPushScale.GetFloat() );
-			idVec3 impDir = clipModel->GetAbsBounds().GetCenter() - origin;
-			if( impDir.Normalize() == 0.0f )
+			if( origin[k] < absBounds[0][k] )
 			{
-				impDir.Set( 0.0f, 0.0f, 1.0f );
+				boxDelta[k] = absBounds[0][k] - origin[k];
 			}
-			impDir.z += 1.0f;
-			idVec3 impulse = ( scale * push * P ) * impDir;
-			const float mMonster = Max( 1.0f, ent->GetPhysics()->GetMass() );
-			const float maxImp = 10000.0f * mMonster;
-			const float impLen = impulse.Length();
-			if( impLen > maxImp && impLen > 0.0f )
+			else if( origin[k] > absBounds[1][k] )
 			{
-				impulse *= ( maxImp / impLen );
+				boxDelta[k] = origin[k] - absBounds[1][k];
 			}
-			idVec3 applyPt = clipModel->GetOrigin();
-			const idVec3 com = ent->GetPhysics()->GetAbsBounds().GetCenter();
-			const idVec3 r = applyPt - com;
-			const float rLen = r.Length();
-			if( rLen > 4096.0f )
+			else
 			{
-				applyPt = com + r * ( 4096.0f / rLen );
+				boxDelta[k] = 0.0f;
 			}
-			ent->ApplyImpulse( world, clipModel->GetId(), applyPt, impulse );
 		}
-		else
+		const float dist = boxDelta.Length();
+		if( dist >= radius )
 		{
-			RadiusPushClipModel( origin, scale * push, clipModel );
+			continue;
 		}
+
+		// LOS check before marking dedupEnt pushed so an occluded limb never blocks an exposed limb.
+		if( gameRenderWorld->FastWorldTrace( result, origin, clipModel->GetOrigin() ) )
+		{
+			continue;
+		}
+
+		if( shouldDedup && pushedEntities != NULL )
+		{
+			pushedEntities[numPushedEntities++] = dedupEnt;
+		}
+
+		const float falloff = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - ( dist / Max( 1.0f, radius ) ) );
+		const idVec3 rawDir = absBounds.GetCenter() - origin;
+		SJ_ApplyWeaponImpulse( ent, world, clipModel->GetId(), clipModel->GetOrigin(), rawDir, splashParams, scale * falloff );
 	}
 }
 

@@ -238,6 +238,22 @@ void idAI::ApplyImpulse( idEntity* ent, int id, const idVec3& point, const idVec
 	if( move.moveType != MOVETYPE_STATIC && move.moveType != MOVETYPE_SLIDE )
 	{
 		idActor::ApplyImpulse( ent, id, point, impulse );
+		MarkLodUrgent();
+	}
+}
+
+/*
+================
+idAI::ApplyLiveWeaponImpulse
+================
+*/
+void idAI::ApplyLiveWeaponImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& impulse )
+{
+	if( !IsActiveAF() && move.moveType != MOVETYPE_STATIC && move.moveType != MOVETYPE_SLIDE )
+	{
+		// Apply directly to active monster physics without banking stale velocity into the dormant AF.
+		idEntity::ApplyImpulse( ent, id, point, impulse );
+		MarkLodUrgent();
 	}
 }
 

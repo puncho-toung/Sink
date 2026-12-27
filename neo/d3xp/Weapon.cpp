@@ -31,6 +31,31 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Weapon_local.h"
+#include <cmath>
+
+static void ApplyWeaponPushScaleToProjectileDict( const idDict& weaponDict, idDict& projDict )
+{
+	if( weaponDict.FindKey( "push_scale" ) == NULL )
+	{
+		return;
+	}
+	const float wScale = weaponDict.GetFloat( "push_scale", "1" );
+	if( !std::isfinite( wScale ) )
+	{
+		return;
+	}
+	float pScale = 1.0f;
+	if( projDict.FindKey( "push_scale" ) != NULL )
+	{
+		const float rawPScale = projDict.GetFloat( "push_scale", "1" );
+		pScale = std::isfinite( rawPScale ) ? rawPScale : 1.0f;
+	}
+	const float combined = Max( 0.0f, wScale ) * Max( 0.0f, pScale );
+	if( std::isfinite( combined ) )
+	{
+		projDict.Set( "push_scale", va( "%.6g", combined ) );
+	}
+}
 
 /***********************************************************************
 
@@ -579,6 +604,10 @@ void idWeapon::Restore( idRestoreGame* savefile )
 	if( projectileDef )
 	{
 		projectileDict = projectileDef->dict;
+		if( weaponDef != NULL )
+		{
+			ApplyWeaponPushScaleToProjectileDict( weaponDef->dict, projectileDict );
+		}
 	}
 	else
 	{
@@ -1249,6 +1278,7 @@ void idWeapon::GetWeaponDef( const char* objectname, int ammoinclip )
 			else
 			{
 				projectileDict = projectileDef->dict;
+				ApplyWeaponPushScaleToProjectileDict( weaponDef->dict, projectileDict );
 			}
 		}
 	}

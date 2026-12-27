@@ -840,6 +840,19 @@ void idAFEntity_Base::ApplyImpulse( idEntity* ent, int id, const idVec3& point, 
 
 /*
 ================
+idAFEntity_Base::ApplyWeaponImpulse
+================
+*/
+void idAFEntity_Base::ApplyWeaponImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& dir, float mag, float spread, float maxDeltaV, float maxDeltaW )
+{
+	if( af.IsActive() )
+	{
+		af.ApplyWeaponImpulse( ent, id, point, dir, mag, spread, maxDeltaV, maxDeltaW );
+	}
+}
+
+/*
+================
 idAFEntity_Base::AddForce
 ================
 */

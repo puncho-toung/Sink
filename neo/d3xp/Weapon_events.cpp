@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Weapon_local.h"
+#include "physics/Physics_WeaponImpulse.h"
 
 idCVar cg_projectile_clientAuthoritative_maxCatchup( "cg_projectile_clientAuthoritative_maxCatchup", "500", CVAR_INTEGER, "" );
 //puncho - OQ-B6
@@ -2308,7 +2309,8 @@ void idWeapon::Event_Melee()
 				return;
 			}
 
-			ent->ApplyImpulse( this, tr.c.id, tr.c.point, impulse );
+			idEntityPtr<idEntity> targetPtr;
+			targetPtr = ent;
 
 			// weapon stealing - do this before damaging so weapons are not dropped twice
 			if( common->IsMultiplayer()
@@ -2341,15 +2343,32 @@ void idWeapon::Event_Melee()
 				hit = true;
 			}
 
+			// Unified post-Damage weapon impulse (drives props, freshly-killed & resting ragdolls, breakables)
+			idEntity* postEnt = targetPtr.GetEntity();
+			if( postEnt != NULL )
+			{
+				weaponImpulseParams_t impParams;
+				SJ_ResolveMeleeWeaponImpulse( &meleeDef->dict, &weaponDef->dict, owner->PowerUpModifier( SPEED ), impParams );
+				if( impParams.push > 0.0f )
+				{
+					idVec3 meleeDir = -tr.c.normal;
+					if( meleeDir.Normalize() <= 1.0e-5f )
+					{
+						meleeDir = playerViewAxis[0];
+					}
+					SJ_ApplyWeaponImpulse( postEnt, this, tr.c.id, tr.c.point, meleeDir, impParams );
+				}
+			}
+
 			if( weaponDef->dict.GetBool( "impact_damage_effect" ) )
 			{
 
-				if( ent->spawnArgs.GetBool( "bleed" ) )
+				if( postEnt != NULL && postEnt->spawnArgs.GetBool( "bleed" ) )
 				{
 
 					hitSound = meleeDef->dict.GetString( owner->PowerUpActive( BERSERK ) ? "snd_hit_berserk" : "snd_hit" );
 
-					ent->AddDamageEffect( tr, impulse, meleeDef->dict.GetString( "classname" ) );
+					postEnt->AddDamageEffect( tr, impulse, meleeDef->dict.GetString( "classname" ) );
 
 				}
 				else

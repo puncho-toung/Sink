@@ -86,6 +86,14 @@ public :
 	{
 		return launchedFromGrabber;
 	}
+	bool					ShouldSuppressCollisionImpulse() const
+	{
+		return suppressCollisionImpulse;
+	}
+	float					GetDamagePower() const
+	{
+		return damagePower;
+	}
 	const renderLight_t&	GetRenderLight() const
 	{
 		return renderLight;
@@ -135,6 +143,7 @@ protected:
 	} projectileFlags;
 
 	bool					launchedFromGrabber;
+	bool					suppressCollisionImpulse;	// transient (not saved): true when authored weapon impulse governed last Collide
 
 	float					thrust;
 	int						thrust_end;

@@ -459,6 +459,7 @@ public:
 	void					FlushLodSleepInterval( int sleepTime );
 	int						EstimateLodWorkUnits() const;
 	virtual void			ActivatePhysics( idEntity* ent );
+	void					ApplyLiveWeaponImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& impulse );
 
 	void					Save( idSaveGame* savefile ) const;
 	void					Restore( idRestoreGame* savefile );

@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../Game_local.h"
 #include "Physics_SJWorld.h"
+#include "Physics_WeaponImpulse.h"
 
 CLASS_DECLARATION( idPhysics_Base, idPhysics_RigidBody )
 END_CLASS
@@ -1093,8 +1094,13 @@ bool idPhysics_RigidBody::Evaluate( int timeStepMSec, int endTimeMSec )
 	// set the new state
 	current = next_step;
 
+	idEntityPtr<idEntity> hitEntPtr;
 	if( collided )
 	{
+		if( collision.c.entityNum >= 0 && collision.c.entityNum < MAX_GENTITIES )
+		{
+			hitEntPtr = gameLocal.entities[collision.c.entityNum];
+		}
 		// apply collision impulse
 		if( CollisionImpulse( collision, impulse ) )
 		{
@@ -1142,11 +1148,25 @@ bool idPhysics_RigidBody::Evaluate( int timeStepMSec, int endTimeMSec )
 	if( collided )
 	{
 		// if the rigid body didn't come to rest or the other entity is not at rest
-		ent = gameLocal.entities[collision.c.entityNum];
+		ent = hitEntPtr.GetEntity();
 		if( ent && ( !cameToRest || !ent->IsAtRest() ) )
 		{
-			// apply impact to other entity
-			ent->ApplyImpulse( self, collision.c.id, collision.c.point, -impulse );
+			if( self->IsType( idProjectile::Type ) )
+			{
+				if( !common->IsClient() )
+				{
+					idProjectile* proj = static_cast<idProjectile*>( self );
+					if( !proj->ShouldSuppressCollisionImpulse() )
+					{
+						SJ_ApplyKineticProjectileImpulse( ent, proj, collision.c.id, collision.c.point, -impulse );
+					}
+				}
+			}
+			else
+			{
+				// apply impact to other entity
+				ent->ApplyImpulse( self, collision.c.id, collision.c.point, -impulse );
+			}
 		}
 	}
 

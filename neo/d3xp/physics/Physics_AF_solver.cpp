@@ -2470,12 +2470,7 @@ bool idPhysics_AF::Evaluate( int timeStepMSec, int endTimeMSec )
 
 
 	// if the articulated figure changed
-	if( changedAF || ( linearTime != af_useLinearTime.GetBool() ) )
-	{
-		BuildTrees();
-		changedAF = false;
-		linearTime = af_useLinearTime.GetBool();
-	}
+	EnsureTreesBuilt();
 
 	// get the new master position
 	if( masterBody )

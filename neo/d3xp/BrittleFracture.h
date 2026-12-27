@@ -70,6 +70,10 @@ public:
 	virtual void				Present();
 	virtual void				Think();
 	virtual void				ApplyImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& impulse );
+	virtual bool				DeduplicateSplashImpulse() const
+	{
+		return false;
+	}
 	virtual void				AddForce( idEntity* ent, int id, const idVec3& point, const idVec3& force );
 	virtual void				AddDamageEffect( const trace_t& collision, const idVec3& velocity, const char* damageDefName );
 	virtual void				Killed( idEntity* inflictor, idEntity* attacker, int damage, const idVec3& dir, int location );

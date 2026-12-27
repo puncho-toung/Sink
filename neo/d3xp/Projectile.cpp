@@ -33,8 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "physics/Physics_SJWorld.h"
 #include "physics/Physics_SJLight.h"
 #include "physics/Physics_SJProjectile.h"
-
-extern idCVar sj_weaponPushScale;
+#include "physics/Physics_WeaponImpulse.h"
 
 /*
 ===============================================================================
@@ -109,6 +108,7 @@ idProjectile::idProjectile() :
 	lightColor			= vec3_zero;
 	damagePower			= 1.0f;
 	launchedFromGrabber = false;
+	suppressCollisionImpulse = false;
 	mTouchTriggers		= false;
 	mNoExplodeDisappear = false;
 	memset( &projectileFlags, 0, sizeof( projectileFlags ) );
@@ -859,13 +859,15 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 	idEntity*	ignore;
 	const char*	damageDefName;
 	idVec3		dir;
-	float		push;
 	float		damageScale;
 
 	if( state == EXPLODED || state == FIZZLED )
 	{
+		suppressCollisionImpulse = true;
 		return true;
 	}
+
+	suppressCollisionImpulse = false;
 
 	const bool isHitscan = spawnArgs.GetBool( "net_instanthit" );
 
@@ -876,6 +878,7 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 		// This is a replicated slow projectile, predict the explosion.
 		if( ClientPredictionCollide( this, spawnArgs, collision, velocity, !isHitscan ) )
 		{
+			suppressCollisionImpulse = true;
 			Explode( collision, NULL );
 			return true;
 		}
@@ -885,6 +888,7 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 	// remove projectile when a 'noimpact' surface is hit
 	if( ( collision.c.material != NULL ) && ( collision.c.material->GetSurfaceFlags() & SURF_NOIMPACT ) )
 	{
+		suppressCollisionImpulse = true;
 		PostEventMS( &EV_Remove, 0 );
 		common->DPrintf( "Projectile collision no impact\n" );
 		return true;
@@ -894,6 +898,7 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 	ent = gameLocal.entities[ collision.c.entityNum ];
 	if( ent == owner.GetEntity() )
 	{
+		suppressCollisionImpulse = true;
 		assert( 0 );
 		return true;
 	}
@@ -901,6 +906,7 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 	// just get rid of the projectile when it hits a player in noclip
 	if( ent->IsType( idPlayer::Type ) && static_cast<idPlayer*>( ent )->noclip )
 	{
+		suppressCollisionImpulse = true;
 		PostEventMS( &EV_Remove, 0 );
 		return true;
 	}
@@ -908,38 +914,6 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 	// direction of projectile
 	dir = velocity;
 	dir.Normalize();
-
-	// projectiles can apply an additional impulse next to the rigid body physics impulse
-	if( spawnArgs.GetFloat( "push", "0", push ) && push > 0.0f )
-	{
-		if( !common->IsClient() )
-		{
-			if( SJ_RigidBackendActive() && ent->GetPhysics() != NULL &&
-				ent->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
-				static_cast<idPhysics_RigidBody*>( ent->GetPhysics() )->UsesSunkJolt() )
-			{
-				const float P = Max( 0.0f, sj_weaponPushScale.GetFloat() );
-				const float mass = Max( 1.0f, ent->GetPhysics()->GetMass() );
-				const float clampedPush = Min( push * P, 600.0f * P * mass );
-				const idVec3 impulse = clampedPush * dir;
-				idVec3 applyPt = collision.c.point;
-				impactInfo_t info;
-				ent->GetImpactInfo( this, collision.c.id, applyPt, &info );
-				const idVec3 comWorld = applyPt - info.position;
-				const float angSpeed = ( info.invInertiaTensor * info.position.Cross( impulse ) ).Length();
-				const float maxAngSpeed = 20.0f * P;
-				if( angSpeed > maxAngSpeed && angSpeed > 1.0e-5f )
-				{
-					applyPt = comWorld + info.position * ( maxAngSpeed / angSpeed );
-				}
-				ent->ApplyImpulse( this, collision.c.id, applyPt, impulse );
-			}
-			else
-			{
-				ent->ApplyImpulse( this, collision.c.id, collision.c.point, push * dir );
-			}
-		}
-	}
 
 	// MP: projectiles open doors
 	if( common->IsMultiplayer() && ent->IsType( idDoor::Type ) && !static_cast< idDoor* >( ent )->IsOpen() && !ent->spawnArgs.GetBool( "no_touch" ) )
@@ -954,6 +928,21 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 	{
 		if( !projectileFlags.detonate_on_actor )
 		{
+			if( !common->IsClient() )
+			{
+				const float extraPower = ( damagePower > 0.0f ) ? damagePower : 1.0f;
+				weaponImpulseParams_t bounceParams;
+				SJ_ResolveDirectWeaponImpulse( &spawnArgs, NULL, extraPower, bounceParams );
+				if( bounceParams.push > 0.0f )
+				{
+					suppressCollisionImpulse = true;
+					SJ_ApplyWeaponImpulse( ent, this, collision.c.id, collision.c.point, dir, bounceParams );
+				}
+			}
+			else
+			{
+				suppressCollisionImpulse = true;
+			}
 			return false;
 		}
 	}
@@ -961,6 +950,21 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 	{
 		if( !projectileFlags.detonate_on_world )
 		{
+			if( !common->IsClient() )
+			{
+				const float extraPower = ( damagePower > 0.0f ) ? damagePower : 1.0f;
+				weaponImpulseParams_t bounceParams;
+				SJ_ResolveDirectWeaponImpulse( &spawnArgs, NULL, extraPower, bounceParams );
+				if( bounceParams.push > 0.0f )
+				{
+					suppressCollisionImpulse = true;
+					SJ_ApplyWeaponImpulse( ent, this, collision.c.id, collision.c.point, dir, bounceParams );
+				}
+			}
+			else
+			{
+				suppressCollisionImpulse = true;
+			}
 			if( !StartSound( "snd_ricochet", SND_CHANNEL_ITEM, 0, true, NULL ) )
 			{
 				float len = velocity.Length();
@@ -1001,6 +1005,9 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 			AddDefaultDamageEffect( collision, velocity );
 		}
 	}
+
+	idEntityPtr<idEntity> targetPtr;
+	targetPtr = ent;
 
 	// if the hit entity takes damage
 	if( ent->fl.takedamage )
@@ -1058,7 +1065,8 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 			}
 
 			// Check if we are hitting an actor. and see if we killed him.
-			if( !common->IsClient() && ent->health <= 0 && killedByImpact )
+			ent = targetPtr.GetEntity();
+			if( !common->IsClient() && ent != NULL && ent->health <= 0 && killedByImpact )
 			{
 				if( owner.GetEntity() && owner.GetEntity()->IsType( idPlayer::Type ) )
 				{
@@ -1073,6 +1081,28 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 
 			ignore = ent;
 		}
+	}
+
+	// Unified post-Damage weapon impulse (drives props, freshly-killed & resting ragdolls, breakables)
+	if( !common->IsClient() )
+	{
+		const idDict* directDmgDict = ( damageDefName[0] != '\0' ) ? gameLocal.FindEntityDefDict( damageDefName, false ) : NULL;
+		const float extraPower = ( damagePower > 0.0f ) ? damagePower : 1.0f;
+		weaponImpulseParams_t impParams;
+		SJ_ResolveDirectWeaponImpulse( &spawnArgs, directDmgDict, extraPower, impParams );
+		if( impParams.push > 0.0f )
+		{
+			suppressCollisionImpulse = true;
+			idEntity* postEnt = targetPtr.GetEntity();
+			if( postEnt != NULL )
+			{
+				SJ_ApplyWeaponImpulse( postEnt, this, collision.c.id, collision.c.point, dir, impParams );
+			}
+		}
+	}
+	else
+	{
+		suppressCollisionImpulse = true;
 	}
 
 	Explode( collision, ignore );

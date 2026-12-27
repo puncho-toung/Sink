@@ -273,7 +273,7 @@ void idAF::SetupPose( idEntity* ent, int time )
 	}
 
 	// if the animation is driven by the physics
-	if( self->GetPhysics() == &physicsObj )
+	if( isActive || self->GetPhysics() == &physicsObj )
 	{
 		return;
 	}
@@ -335,7 +335,7 @@ void idAF::ChangePose( idEntity* ent, int time )
 	}
 
 	// if the animation is driven by the physics
-	if( self->GetPhysics() == &physicsObj )
+	if( isActive || self->GetPhysics() == &physicsObj )
 	{
 		return;
 	}
@@ -484,6 +484,21 @@ void idAF::ApplyImpulse( idEntity* ent, int id, const idVec3& point, const idVec
 {
 	SetupPose( self, gameLocal.time );
 	physicsObj.ApplyImpulse( BodyForClipModelId( id ), point, impulse );
+}
+
+/*
+================
+idAF::ApplyWeaponImpulse
+================
+*/
+void idAF::ApplyWeaponImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& dir, float mag, float spread, float maxDeltaV, float maxDeltaW )
+{
+	if( !IsActive() || !physicsObj.IsImpactEnabled() || physicsObj.GetNumBodies() <= 0 || mag <= 0.0f )
+	{
+		return;
+	}
+	SetupPose( self, gameLocal.time );
+	physicsObj.ApplyDistributedWeaponImpulse( BodyForClipModelId( id ), point, dir, mag, spread, maxDeltaV, maxDeltaW );
 }
 
 /*

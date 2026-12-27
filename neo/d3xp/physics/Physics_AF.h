@@ -1127,12 +1127,17 @@ public:	// common physics interface
 
 	void					GetImpactInfo( const int id, const idVec3& point, impactInfo_t* info ) const;
 	void					ApplyImpulse( const int id, const idVec3& point, const idVec3& impulse );
+	void					ApplyDistributedWeaponImpulse( const int hitBodyId, const idVec3& point, const idVec3& dir, const float mag, const float spread, const float maxBodyDeltaV, const float maxBodyDeltaW );
 	void					AddForce( const int id, const idVec3& point, const idVec3& force );
 	bool					IsAtRest() const;
 	int						GetRestStartTime() const;
 	void					Activate();
 	void					PutToRest();
 	bool					IsPushable() const;
+	bool					IsImpactEnabled() const
+	{
+		return !noImpact && ( GetClipMask() != 0 || GetContents() != 0 );
+	}
 
 	void					SaveState();
 	void					RestoreState();
@@ -1236,6 +1241,7 @@ private:
 
 private:
 	void					BuildTrees();
+	void					EnsureTreesBuilt();
 	bool					IsClosedLoop( const idAFBody* body1, const idAFBody* body2 ) const;
 	void					PrimaryFactor();
 	void					EvaluateBodies( float timeStep );
