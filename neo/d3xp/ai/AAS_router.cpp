@@ -1689,13 +1689,13 @@ bool AAS_RunRouterBinaryUnitTests( idStr& outReport )
 			lv.outT[i] = t;
 			lv.outOrd[i] = ord;
 		};
-		auto setIn = [&]( nl::U a, nl::U slot, nl::U wp, nl::U t, nl::U ord, nl::U far )
+		auto setIn = [&]( nl::U a, nl::U slot, nl::U wp, nl::U t, nl::U ord, nl::U farOrd )
 		{
 			const size_t i = size_t( a ) * lv.K + slot;
 			lv.inW[i] = wp;
 			lv.inT[i] = t;
 			lv.inOrd[i] = ord;
-			lv.inFar[i] = far;
+			lv.inFar[i] = farOrd;
 		};
 
 		setOut( 0, 0, 0, 2, 4095 );

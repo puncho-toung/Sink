@@ -493,6 +493,12 @@ if(OPTICK)
 endif()
 
 add_subdirectory(idlib)
+# idlib/precompiled.h includes framework/File_SaveGame.h (<zlib.h>); keep PRIVATE so rbdmap inherits zero zlib include paths.
+if(ZLIB_FOUND)
+	target_include_directories(idlib PRIVATE ${ZLIB_INCLUDE_DIRS})
+else()
+	target_include_directories(idlib PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/libs/zlib")
+endif()
 option(SJ_BUILD_TESTS "Build sunkJolt harness and Jolt unit tests" OFF)
 if(SJ_BUILD_TESTS)
 	set_property(SOURCE d3xp/physics/Physics_SJColliders.cpp APPEND PROPERTY COMPILE_DEFINITIONS SJ_HOST_TESTS)

@@ -51,6 +51,8 @@ std::atomic<uint64_t> gTmpSeq{ 1 };
 
 #if defined( _WIN32 )
 
+std::string WinLastErrorString( DWORD code );
+
 std::wstring Utf8ToWideStrict( const std::string& utf8, bool& ok )
 {
 	ok = true;

@@ -1036,7 +1036,8 @@ bool R_WriteRiggedSkeletonUBC( idBinContainerWriter& writer,
 
 	// Copy IPOS into a stack buffer ensuring SIMD_INIT_LAST_JOINT parity
 	const int roundJoints = SIMD_ROUND_JOINTS( numJoints );
-	idJointMat cleanIpos[ SIMD_ROUND_JOINTS( 256 ) ];
+	constexpr int kCleanIposCap = ( 256 + 1 ) & ~1;
+	idJointMat cleanIpos[ kCleanIposCap ];
 	memcpy( cleanIpos, invPosePtr, ( size_t )roundJoints * sizeof( idJointMat ) );
 	SIMD_INIT_LAST_JOINT( cleanIpos, numJoints );
 	if( !writer.WriteSection( "IPOS", cleanIpos, ( uint64_t )roundJoints * sizeof( idJointMat ), 1, kMeta64, ( uint32_t )roundJoints ) )
