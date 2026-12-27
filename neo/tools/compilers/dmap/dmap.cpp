@@ -35,6 +35,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "CompilerPhase.h" //puncho - TC0
 #include "acoustic.h" //puncho - SB1a
 #include "../../../framework/AtomicFileStage.h"
+#if !defined( DMAP )
+#include "../../../framework/FileSystem_smfpack.h"
+#endif
 
 extern idCVar cm_writeBinary;
 
@@ -563,6 +566,9 @@ public:
 Dmap
 ============
 */
+static bool dmapLastLeaked = false;
+static bool dmapLastRegion = false;
+
 bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 {
 	idScopedDmapEditorFlag	editorFlag;
@@ -1029,6 +1035,8 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 
 	// clear the map plane list
 	dmapGlobals.mapPlanes.Clear();
+	dmapLastLeaked = leaked;
+	dmapLastRegion = region;
 	return !failed && !acousticFailed; //puncho - TC1, SB1a (R-SB1a-4)
 }
 
@@ -1052,4 +1060,10 @@ void Dmap_f( const idCmdArgs& args )
 	{
 		common->Error( "dmap failed" );
 	}
+#if !defined( DMAP )
+	if( !dmapLastLeaked && !dmapLastRegion && dmapGlobals.mapFileBase[0] != '\0' )
+	{
+		FS_PackMapBakeToSmf( dmapGlobals.mapFileBase, SMF_BAKE_MAP_GEOM | SMF_BAKE_ACOUSTICS );
+	}
+#endif
 }

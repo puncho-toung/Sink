@@ -1005,35 +1005,40 @@ public:
 			savefile->WriteVec3( body->saved.i.angularMomentum );
 		}
 
-		std::size_t blobSize = 0;
-		idList<byte> blob;
-		if( SJ_SaveStateBlob( generation, nullptr, 0, blobSize ) && blobSize > 0 )
+		struct sjBlobSinkCtx_t
 		{
-			if( blobSize > std::size_t( INT_MAX ) )
-			{
-				gameLocal.Error( "sunkJolt rigid state blob too large (%llu bytes)", ( unsigned long long )blobSize );
-			}
-			blob.SetNum( int( blobSize ) );
-			std::size_t written = 0;
-			if( !SJ_SaveStateBlob( generation, blob.Ptr(), blobSize, written ) )
-			{
-				gameLocal.Error( "sunkJolt failed to serialize rigid state blob (%llu bytes)", ( unsigned long long )blobSize );
-			}
-			if( written > std::size_t( INT_MAX ) )
-			{
-				gameLocal.Error( "sunkJolt rigid state blob write exceeded INT_MAX (%llu bytes)", ( unsigned long long )written );
-			}
-			blobSize = written;
-		}
-		else
-		{
-			blobSize = 0;
-		}
+			idSaveGame*	savefile;
+			std::size_t	writtenSize;
+			bool		overflow;
+			bool		wrote;
 
-		savefile->WriteInt( int( blobSize ) );
-		if( blobSize > 0 )
+			static void Sink( const void* data, std::size_t size, void* user )
+			{
+				sjBlobSinkCtx_t* ctx = static_cast<sjBlobSinkCtx_t*>( user );
+				ctx->writtenSize = size;
+				if( size > std::size_t( INT_MAX ) )
+				{
+					ctx->overflow = true;
+					return;
+				}
+				ctx->savefile->WriteInt( int( size ) );
+				if( size > 0 )
+				{
+					ctx->savefile->Write( data, int( size ) );
+				}
+				ctx->wrote = true;
+			}
+		};
+
+		sjBlobSinkCtx_t sinkCtx = { savefile, 0, false, false };
+		const bool ok = SJ_SaveStateBlobStream( generation, &sjBlobSinkCtx_t::Sink, &sinkCtx );
+		if( sinkCtx.overflow )
 		{
-			savefile->Write( blob.Ptr(), int( blobSize ) );
+			gameLocal.Error( "sunkJolt rigid state blob too large (%llu bytes)", ( unsigned long long )sinkCtx.writtenSize );
+		}
+		if( !ok || !sinkCtx.wrote )
+		{
+			savefile->WriteInt( 0 );
 		}
 
 		SJ_SaveLightDebris( savefile );

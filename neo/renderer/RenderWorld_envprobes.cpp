@@ -39,6 +39,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "RenderCommon.h"
 #include "CmdlineProgressbar.h"
 #include "../framework/Common_local.h" // commonLocal.WaitGameThread();
+#include "../framework/FileSystem_smfpack.h"
 
 #include "../libs/mesa/format_r11g11b10f.h"
 
@@ -3413,6 +3414,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 	// ---- END TRACK J ----
 
 	// per-probe SH sidecar
+	bool shWriteOk = false;
 	{
 		idStr shName;
 		shName.Format("%s.shprobes", baseName.c_str());
@@ -3461,6 +3463,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 				fp->WriteFloatString(")\n");
 			}
 
+			shWriteOk = fp->FlushChecked();
 			fileSystem->CloseFile(fp);
 			common->Printf("wrote %s (%i probes)\n", shName.c_str(), numProbes);
 		}
@@ -3502,6 +3505,11 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 	//puncho - concurrency TB0/RA2-04: restores every setting the bake changed ( vsync and clear among them ), prints
 	// "bake phase" lines, frees the tables
 	R_BakeEnd( true );
+
+	if( shWriteOk && totalProcessedProbes >= 0 )
+	{
+		FS_PackMapBakeToSmf( baseName.c_str(), SMF_BAKE_ENVPROBES );
+	}
 }
 
 CONSOLE_COMMAND( makeBrdfLUT, "make a GGX BRDF lookup table", NULL )

@@ -78,7 +78,13 @@ void idRenderBackend::BindVariableStageImage( const textureStage_t* texture, con
 		// offset time by shaderParm[7] (FIXME: make the time offset a parameter of the shader?)
 		// We make no attempt to optimize for multiple identical cinematics being in view, or
 		// for cinematics going at a lower framerate than the renderer.
+		const uint64 cinStartUs = Sys_Microseconds();
 		cin = texture->cinematic->ImageForTime( viewDef->renderView.time[0] + idMath::Ftoi( 1000.0f * viewDef->renderView.shaderParms[11] ), commandList );
+		const uint64 cinEndUs = Sys_Microseconds();
+		if( cinEndUs > cinStartUs )
+		{
+			R_NoteCinematicUs( cinEndUs - cinStartUs );
+		}
 		if( cin.imageY != NULL )
 		{
 			GL_SelectTexture( 0 );

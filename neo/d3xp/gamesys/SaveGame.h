@@ -39,7 +39,7 @@ Save game related helper classes.
 class idSaveGame
 {
 public:
-	idSaveGame( idFile* savefile, idFile* stringFile, int inVersion );
+	idSaveGame( idFile* savefile, idFile* stringFile, int inVersion, bool allowWriteBuf = false );
 	~idSaveGame();
 
 	bool					Close();	//puncho - P2b.1.10k: false past MAX_SAVEGAME_STRING_TABLE_SIZE, or past MIN_SAVEGAME_SIZE_BYTES in the blocks flushed so far
@@ -54,6 +54,13 @@ public:
 	void					WriteObjectList();
 
 	void					Write( const void* buffer, int len );
+	void					WriteBigIntArray( const int* values, int count );
+	void					WriteBigFloatArray( const float* values, int count );
+	int						GetObjectIndex( const idClass* obj ) const;
+	bool					IsStreamTraced() const
+	{
+		return ( streamTrace != NULL );
+	}
 	void					WriteInt( const int value );
 	void					WriteJoint( const jointHandle_t value );
 	void					WriteShort( const short value );
@@ -105,13 +112,7 @@ public:
 		return version;
 	}
 
-	int						GetCurrentSaveSize() const
-	{
-		return file->Length();
-	}
-
-	//puncho start - P2b.1.10k: the bytes handed to the stream so far, uncompressed (GetCurrentSaveSize is the compressed
-	// length of the blocks flushed so far), and those the objects' Save chains wrote, once Close ran them
+	//puncho start - P2b.1.10k: the bytes handed to the stream so far, uncompressed, and those the objects' Save chains wrote, once Close ran them
 	int						GetUncompressedSize() const
 	{
 		return counter.count;
@@ -155,17 +156,31 @@ private:
 #endif
 	//puncho end
 
+	static const int		WRITE_BUF_SIZE = 32768;
+	byte					writeBuf[ WRITE_BUF_SIZE ];
+	int						writeBufUsed;
+	bool					allowWriteBuf;
+	bool					useWriteBuf;
+
+	void					FlushWriteBuf();
+	void					WriteBuffered( const void* buffer, int len );
+	template< class type > ID_INLINE void WriteBigBuffered( const type& value )
+	{
+		type b = value;
+		idSwap::Big( b );
+		WriteBuffered( &b, ( int )sizeof( b ) );
+	}
+
 	void					CallSave_r( const idTypeInfo* cls, const idClass* obj );
 
 	struct stringTableIndex_s
 	{
-		idStr		string;
-		int			offset;
+		int			fileOffset;
+		int			length;
 	};
 
 	idHashIndex						stringHash;
 	idList< stringTableIndex_s >	stringTable;
-	int								curStringTableOffset;
 
 };
 

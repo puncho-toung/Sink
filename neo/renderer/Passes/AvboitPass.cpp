@@ -707,7 +707,7 @@ void AvboitPass::BeginFrame()
 		m_IdleFrames++;
 	}
 
-	static const int AVBOIT_IDLE_RELEASE_FRAMES = 60;
+	static const int AVBOIT_IDLE_RELEASE_FRAMES = 1800;
 	compile_time_assert( AVBOIT_IDLE_RELEASE_FRAMES > NUM_FRAME_DATA );
 	if( m_IdleAlphaFrames >= AVBOIT_IDLE_RELEASE_FRAMES || m_IdleFrames >= AVBOIT_IDLE_RELEASE_FRAMES )
 	{
@@ -930,6 +930,17 @@ bool AvboitPass::EnsureRenderTargets( int accumW, int accumH, int gridW, int gri
 		const int newGridW = modeChanged ? gridW : Max( gridW, m_AllocGridW );
 		const int newGridH = modeChanged ? gridH : Max( gridH, m_AllocGridH );
 
+		nvrhi::IResource* const oldResources[] =
+		{
+			m_SplatDummy.Get(),
+			m_Extinction.Get(),
+			m_Transmittance.Get(),
+			m_AccumColor.Get(),
+			m_AccumWeight.Get(),
+			m_AccumGlow.Get(),
+			m_AccumDepth.Get(),
+			m_MsaaFarDepth.Get()
+		};
 		m_SplatDummy = nullptr;
 		m_Extinction = nullptr;
 		m_Transmittance = nullptr;
@@ -947,7 +958,14 @@ bool AvboitPass::EnsureRenderTargets( int accumW, int accumH, int gridW, int gri
 				m_AccumFBOs[g][m] = nullptr;
 			}
 		}
-		backEnd.DropBindingSets();
+		for( nvrhi::IResource* res : oldResources )
+		{
+			if( res != nullptr )
+			{
+				backEnd.EraseBindingCacheReferencing( res );
+			}
+		}
+		backEnd.ResetGraphicsStateCache();
 
 		{
 			nvrhi::TextureDesc desc;
@@ -1126,8 +1144,13 @@ bool AvboitPass::EnsureDrawsBuffer( int neededDraws )
 	}
 
 	const int newCap = Max( 128, AvboitNextPow2( neededDraws ) );
+	nvrhi::IResource* oldDrawsBuffer = m_DrawsBuffer.Get();
 	m_DrawsBuffer = nullptr;
-	backEnd.DropBindingSets();
+	if( oldDrawsBuffer != nullptr )
+	{
+		backEnd.EraseBindingCacheReferencing( oldDrawsBuffer );
+		backEnd.ResetGraphicsStateCache();
+	}
 
 	nvrhi::BufferDesc desc;
 	desc.byteSize = ( uint64 )newCap * sizeof( AvboitDrawData );
@@ -2651,6 +2674,21 @@ void AvboitPass::ReleaseImages()
 		return;
 	}
 
+	nvrhi::IResource* const oldResources[] =
+	{
+		m_SplatDummy.Get(),
+		m_Extinction.Get(),
+		m_Transmittance.Get(),
+		m_DummyTransmittance.Get(),
+		m_DummyExtinction.Get(),
+		m_AccumColor.Get(),
+		m_AccumWeight.Get(),
+		m_AccumGlow.Get(),
+		m_AccumDepth.Get(),
+		m_MsaaFarDepth.Get(),
+		m_DrawsBuffer.Get()
+	};
+
 	m_SplatDummy = nullptr;
 	m_Extinction = nullptr;
 	m_Transmittance = nullptr;
@@ -2690,9 +2728,16 @@ void AvboitPass::ReleaseImages()
 	m_AdditiveDrawsBg.SetNum( 0 );
 	m_AdditiveDrawsFg.SetNum( 0 );
 
-	// WP-SFX5 (F2 P0-9): preserve compiled AVBOIT PSOs across 60-frame idle release and level loads!
+	// WP-SFX5 (F2 P0-9): preserve compiled AVBOIT PSOs across idle release and level loads!
 	// ClearPipelines() is only invoked from ~AvboitPass() / ResetPipelines() / ClearCaches(false).
-	backEnd.DropBindingSets();
+	for( nvrhi::IResource* res : oldResources )
+	{
+		if( res != nullptr )
+		{
+			backEnd.EraseBindingCacheReferencing( res );
+		}
+	}
+	backEnd.ResetGraphicsStateCache();
 }
 
 void AvboitPass::ResetForLevelLoad()

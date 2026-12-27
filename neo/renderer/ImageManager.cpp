@@ -419,21 +419,34 @@ idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filte
 		usage = TD_LIGHT;
 	}
 
-	// strip any .tga file extensions from anywhere in the _name, including image program parameters
+	// strip any image file extensions case-insensitively from anywhere in the _name, including image program parameters
 	idStrStatic< MAX_OSPATH > name = _name;
-	idStrList imageFormats = { ".tga", ".jpg", ".png", ".exr", ".hdr" };
-	for( auto& ext : imageFormats )
+	static const char* const imageFormats[] = { ".tga", ".jpg", ".png", ".exr", ".hdr" };
+	for( const char* ext : imageFormats )
 	{
-		name.Replace( ext, "" );
+		const int extLen = idStr::Length( ext );
+		for( int pos = 0; pos + extLen <= name.Length(); )
+		{
+			if( idStr::Icmpn( name.c_str() + pos, ext, extLen ) == 0 )
+			{
+				const idStr tail = name.c_str() + pos + extLen;
+				name.CapLength( pos );
+				name += tail;
+			}
+			else
+			{
+				pos++;
+			}
+		}
 	}
 	name.BackSlashesToSlashes();
 
-	// Resolve production-mode legacy _s -> _rmao upgrade before hash lookup/AllocImage
+	// Resolve legacy _s -> _rmao upgrade in both production and dev modes before hash lookup/AllocImage
 	// so every reference shares one idImage and imgName is never mutated during load.
-	if( com_productionMode.GetInteger() != 0 && cubeMap == CF_2D && usage == TD_SPECULAR )
+	if( cubeMap == CF_2D && usage == TD_SPECULAR && name.Find( '(' ) < 0 )
 	{
 		idStr rmaoName = name;
-		if( rmaoName.StripTrailingOnce( "_s" ) )
+		if( rmaoName.IStripTrailingOnce( "_s" ) )
 		{
 			rmaoName += "_rmao";
 			bool alreadyTracked = false;
@@ -476,6 +489,21 @@ idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filte
 					{
 						foundRmao = true;
 						break;
+					}
+				}
+				if( !foundRmao && com_productionMode.GetInteger() == 0 )
+				{
+					static const char* const rmaoSourceExts[] = { ".png", ".tga", ".jpg", ".exr", ".hdr" };
+					for( const char* ext : rmaoSourceExts )
+					{
+						idStrStatic< MAX_OSPATH > probeSrc = rmaoName;
+						probeSrc += ext;
+						resolvedFile_t resolved;
+						if( fileSystem->LocateFile( probeSrc, resolved, FSFLAG_SEARCH_DIRS ) )
+						{
+							foundRmao = true;
+							break;
+						}
 					}
 				}
 			}

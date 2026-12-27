@@ -142,6 +142,7 @@ private:
 	std::queue<uint8_t*>	lagBuffer;
 	std::queue<int>			lagBufSize;
 	bool					skipLag;
+	bool					ffmpegSyncLost;
 #endif
 #ifdef USE_BINKDEC
 	BinkHandle				binkHandle;
@@ -196,6 +197,7 @@ private:
 	int						animationLength;
 	int						startTime;
 	float					frameRate;
+	int						lastCatchupFrameCount;
 
 	byte* 					image;
 
@@ -485,6 +487,7 @@ idCinematicLocal::idCinematicLocal()
 	hasFrame = false;
 	framePos = -1;
 	skipLag = false;
+	ffmpegSyncLost = false;
 #endif
 
 #ifdef USE_BINKDEC
@@ -524,6 +527,7 @@ idCinematicLocal::idCinematicLocal()
 #endif
 
 	// Carl: Original Doom 3 RoQ files:
+	lastCatchupFrameCount = -1;
 	image = NULL;
 	status = FMV_EOF;
 	buf = NULL;
@@ -744,6 +748,8 @@ void idCinematicLocal::CleanupFFMPEG()
 	}
 	video_stream_index = -1;
 	audio_stream_index = -1;
+	ffmpegSyncLost = false;
+	lastCatchupFrameCount = -1;
 }
 
 /*
@@ -980,6 +986,8 @@ void idCinematicLocal::FFMPEGReset()
 	//startTime = 0;
 
 	framePos = -1;
+	ffmpegSyncLost = false;
+	lastCatchupFrameCount = -1;
 
 	// SRS - If we have cinematic audio, reset audio to release any stale buffers and avoid AV drift if looping
 	if( cinematicAudio )
@@ -1189,6 +1197,7 @@ idCinematicLocal::BinkDecReset
 void idCinematicLocal::BinkDecReset()
 {
 	framePos = -1;
+	lastCatchupFrameCount = -1;
 
 	// SRS - If we have cinematic audio, reset audio to release any stale buffers (even if looping)
 	if( cinematicAudio )
@@ -1890,6 +1899,7 @@ idCinematicLocal::Close
 */
 void idCinematicLocal::Close()
 {
+	lastCatchupFrameCount = -1;
 	if( image )
 	{
 		Mem_Free( ( void* )image );
@@ -1969,6 +1979,7 @@ idCinematicLocal::ResetTime
 void idCinematicLocal::ResetTime( int time )
 {
 	startTime = time; //originally this was: ( backEnd.viewDef ) ? 1000 * backEnd.viewDef->floatTime : -1;
+	lastCatchupFrameCount = -1;
 	status = FMV_PLAY;
 }
 
@@ -2036,10 +2047,19 @@ cinData_t idCinematicLocal::ImageForTime( int thisTime, nvrhi::ICommandList* com
 		status = FMV_PLAY;
 	}
 
+	if( buf != NULL && tr.frameCount > 0 && lastCatchupFrameCount == tr.frameCount && tfps >= numQuads - 1 )
+	{
+		cinData.imageWidth = CIN_WIDTH;
+		cinData.imageHeight = CIN_HEIGHT;
+		cinData.status = status;
+		cinData.image = img;
+		return cinData;
+	}
+
 	if( buf == NULL )
 	{
 		// SRS - This frame init loop is not really necessary, but leaving in to avoid breakage
-		while( buf == NULL )
+		while( buf == NULL && status == FMV_PLAY )
 		{
 			RoQInterrupt();
 		}
@@ -2047,9 +2067,34 @@ cinData_t idCinematicLocal::ImageForTime( int thisTime, nvrhi::ICommandList* com
 	else
 	{
 		// SRS - This frame loop is really all we need and could handle the above case as well
+		// Bound catch-up decoding per render frame so looking back at a culled cinematic never hitches.
+		const uint64 catchupStartUs = Sys_Microseconds();
+		const int MAX_CATCHUP_FRAMES = 4;
+		const uint64 MAX_CATCHUP_US = 2000; // 2.0 ms budget per render frame
+		int decodedFrames = 0;
+		int chunksWithoutFrame = 0;
 		while( ( numQuads - 1 < tfps && status == FMV_PLAY ) )
 		{
+			const int prevNumQuads = numQuads;
+			const int prevRoQPlayed = RoQPlayed;
 			RoQInterrupt();
+			if( numQuads > prevNumQuads )
+			{
+				decodedFrames++;
+				chunksWithoutFrame = 0;
+			}
+			else
+			{
+				chunksWithoutFrame++;
+				if( status != FMV_PLAY || ( RoQPlayed == prevRoQPlayed && chunksWithoutFrame > 8 ) || chunksWithoutFrame > 64 )
+				{
+					break;
+				}
+			}
+			if( decodedFrames >= MAX_CATCHUP_FRAMES || ( Sys_Microseconds() - catchupStartUs ) >= MAX_CATCHUP_US )
+			{
+				break;
+			}
 		}
 	}
 
@@ -2079,6 +2124,7 @@ cinData_t idCinematicLocal::ImageForTime( int thisTime, nvrhi::ICommandList* com
 	cinData.imageHeight = CIN_HEIGHT;
 	cinData.status = status;
 	img->UploadScratch( image, CIN_WIDTH, CIN_HEIGHT, commandList );
+	lastCatchupFrameCount = tr.frameCount;
 	cinData.image = img;
 
 	return cinData;
@@ -2096,7 +2142,6 @@ cinData_t idCinematicLocal::ImageForTimeFFMPEG( int thisTime, nvrhi::ICommandLis
 	char		error[64];
 	uint8_t*	audioBuffer = NULL;
 	int			num_bytes = 0;
-	bool		syncLost = false;
 
 	memset( &cinData, 0, sizeof( cinData ) );
 	if( !fmt_ctx )
@@ -2127,14 +2172,20 @@ cinData_t idCinematicLocal::ImageForTimeFFMPEG( int thisTime, nvrhi::ICommandLis
 		status = FMV_PLAY;
 	}
 
-	if( hasFrame && desiredFrame == framePos )
+	if( hasFrame && ( desiredFrame == framePos || ( tr.frameCount > 0 && lastCatchupFrameCount == tr.frameCount && desiredFrame >= framePos ) ) )
 	{
+		lastCatchupFrameCount = tr.frameCount;
 		cinData.imageWidth = CIN_WIDTH;
 		cinData.imageHeight = CIN_HEIGHT;
 		cinData.status = status;
 		cinData.image = img;
 		return cinData;
 	}
+
+	const uint64 catchupStartUs = Sys_Microseconds();
+	const int MAX_CATCHUP_FRAMES = 4;
+	const uint64 MAX_CATCHUP_US = 2000; // 2.0 ms budget per render frame
+	int decodedThisCall = 0;
 
 	AVPacket packet;
 	while( framePos < desiredFrame )
@@ -2244,14 +2295,14 @@ cinData_t idCinematicLocal::ImageForTimeFFMPEG( int thisTime, nvrhi::ICommandLis
 						// SRS - If we have cinematic audio data, save the current frame onto the back of the queue
 						if( num_bytes > 0 )
 						{
-							// SRS - If queue is at max size we have lost a/v sync: drop frame and set syncLost flag
+							// SRS - If queue is at max size we have lost a/v sync: drop frame and set ffmpegSyncLost flag
 							if( lagBuffer.size() == ( skipLag ? 1 : NUM_LAG_FRAMES ) )
 							{
 								av_freep( &lagBuffer.front() );
 								lagBuffer.pop();
 								lagBufSize.pop();
 
-								syncLost = true;
+								ffmpegSyncLost = true;
 							}
 
 							// SRS - Save the current (new) audio buffer and its size to play during the desired frame
@@ -2263,33 +2314,6 @@ cinData_t idCinematicLocal::ImageForTimeFFMPEG( int thisTime, nvrhi::ICommandLis
 						{
 							av_freep( &audioBuffer );
 						}
-
-						// SRS - If we have any synced audio frames available for the desired frame, play now and drain queue
-						if( framePos + 1 == desiredFrame )
-						{
-							if( syncLost )
-							{
-								// SRS - If we have lost sync, reset / resync audio stream before starting to play again
-								cinematicAudio->ResetAudio();
-								syncLost = false;
-							}
-
-							while( !lagBuffer.empty() )
-							{
-								// SRS - Note that PlayAudio() is responsible for releasing any audio buffers sent to it
-								if( !s_noSound.GetBool() )
-								{
-									cinematicAudio->PlayAudio( lagBuffer.front(), lagBufSize.front() );
-								}
-								else
-								{
-									av_freep( &lagBuffer.front() );
-								}
-
-								lagBuffer.pop();
-								lagBufSize.pop();
-							}
-						}
 						//common->Printf( "idCinematic: video pts = %7.3f, audio pts = %7.3f, samples = %4d, num_bytes = %5d\n", static_cast<double>( frame->pts ) * av_q2d( dec_ctx->pkt_timebase ), static_cast<double>( frame3->pts ) * av_q2d( dec_ctx2->pkt_timebase ), frame3->nb_samples, num_bytes );
 					}
 				}
@@ -2300,9 +2324,52 @@ cinData_t idCinematicLocal::ImageForTimeFFMPEG( int thisTime, nvrhi::ICommandLis
 		}
 
 		framePos++;
+		decodedThisCall++;
+		const bool allowTimeBreak = ( cinematicAudio == NULL ) || ( decodedThisCall >= 2 );
+		if( decodedThisCall >= MAX_CATCHUP_FRAMES || ( allowTimeBreak && ( Sys_Microseconds() - catchupStartUs ) >= MAX_CATCHUP_US ) )
+		{
+			break;
+		}
 	}
 
-	// We have reached the desired frame
+	// Drain queued audio outside the packet loop so frames without audio packets still flush synced audio
+	if( cinematicAudio != NULL && !lagBuffer.empty() && ( framePos >= desiredFrame || !ffmpegSyncLost ) )
+	{
+		if( ffmpegSyncLost && framePos >= desiredFrame )
+		{
+			cinematicAudio->ResetAudio();
+			ffmpegSyncLost = false;
+		}
+
+		while( !lagBuffer.empty() )
+		{
+			if( !s_noSound.GetBool() )
+			{
+				cinematicAudio->PlayAudio( lagBuffer.front(), lagBufSize.front() );
+			}
+			else
+			{
+				av_freep( &lagBuffer.front() );
+			}
+
+			lagBuffer.pop();
+			lagBufSize.pop();
+		}
+	}
+
+	if( decodedThisCall == 0 )
+	{
+		if( hasFrame )
+		{
+			cinData.imageWidth = CIN_WIDTH;
+			cinData.imageHeight = CIN_HEIGHT;
+			cinData.status = status;
+			cinData.image = img;
+		}
+		return cinData;
+	}
+
+	// We have reached the desired frame (or the per-frame catch-up budget)
 	// Convert the image from its native format to RGB
 	sws_scale( img_convert_ctx, frame->data, frame->linesize, 0, dec_ctx->height, frame2->data, frame2->linesize );
 	cinData.imageWidth = CIN_WIDTH;
@@ -2310,6 +2377,7 @@ cinData_t idCinematicLocal::ImageForTimeFFMPEG( int thisTime, nvrhi::ICommandLis
 	cinData.status = status;
 	img->UploadScratch( image, CIN_WIDTH, CIN_HEIGHT, commandList );
 	hasFrame = true;
+	lastCatchupFrameCount = tr.frameCount;
 	cinData.image = img;
 
 	return cinData;
@@ -2361,8 +2429,9 @@ cinData_t idCinematicLocal::ImageForTimeBinkDec( int thisTime, nvrhi::ICommandLi
 	}
 	// SRS end
 
-	if( hasFrame && desiredFrame == framePos )
+	if( hasFrame && ( desiredFrame == framePos || ( tr.frameCount > 0 && lastCatchupFrameCount == tr.frameCount && desiredFrame >= framePos ) ) )
 	{
+		lastCatchupFrameCount = tr.frameCount;
 		cinData.imageWidth = CIN_WIDTH;
 		cinData.imageHeight = CIN_HEIGHT;
 		cinData.status = status;
@@ -2392,12 +2461,77 @@ cinData_t idCinematicLocal::ImageForTimeBinkDec( int thisTime, nvrhi::ICommandLi
 		}
 	}
 
-	// Bink_GotoFrame(binkHandle, desiredFrame);
-	// apparently Bink_GotoFrame() doesn't work super well, so skip frames
-	// (if necessary) by calling Bink_GetNextFrame()
+	// Seek forward to the nearest keyframe at or before desiredFrame when lagging behind:
+	// silent world/GUI monitors seek aggressively (> 1 frame); audio-bearing cinematics only seek on >= ~1 s lag.
+	const int seekMinLag = ( cinematicAudio == NULL ) ? 1 : Max( 30, idMath::Ftoi( frameRate ) );
+	if( desiredFrame - framePos > seekMinLag )
+	{
+		const uint32_t nextFrame = Bink_SeekToNearestKeyframe( binkHandle, static_cast<uint32_t>( desiredFrame ) );
+		const int seekedPos = static_cast<int>( nextFrame ) - 1;
+		if( seekedPos > framePos )
+		{
+			framePos = seekedPos;
+			if( cinematicAudio )
+			{
+				cinematicAudio->ResetAudio();
+			}
+		}
+	}
+
+	const uint64 catchupStartUs = Sys_Microseconds();
+	const int MAX_CATCHUP_FRAMES = 4;
+	const uint64 MAX_CATCHUP_US = 2000; // 2.0 ms budget per render frame
+	const int audioWindowFrames = Max( 15, idMath::Ftoi( frameRate * 0.75f ) );
+	int decodedThisCall = 0;
 	while( framePos < desiredFrame )
 	{
-		framePos = Bink_GetNextFrame( binkHandle, yuvBuffer );
+		const int prevPos = framePos;
+		const bool wantAudio = ( cinematicAudio != NULL ) && ( ( desiredFrame - prevPos ) <= audioWindowFrames );
+		const int decodedPos = static_cast<int>( Bink_GetNextFrameEx( binkHandle, yuvBuffer, wantAudio ) );
+		if( decodedPos <= prevPos || decodedPos >= numFrames )
+		{
+			// EOF or decoder did not advance -- prevent infinite loop
+			break;
+		}
+		framePos = decodedPos;
+		if( wantAudio )
+		{
+			audioBuffer = ( int16_t* )Mem_Alloc( binkInfo.idealBufferSize, TAG_AUDIO );
+			num_bytes = Bink_GetAudioData( binkHandle, trackIndex, audioBuffer );
+
+			// SRS - If we have cinematic audio data, start playing it now
+			if( num_bytes > 0 && !s_noSound.GetBool() )
+			{
+				// SRS - Note that PlayAudio() is responsible for releasing any audio buffers sent to it
+				cinematicAudio->PlayAudio( ( uint8_t* )audioBuffer, num_bytes );
+			}
+			else
+			{
+				// SRS - Even though we have no audio data to play, still need to free the audio buffer
+				Mem_Free( audioBuffer );
+			}
+			audioBuffer = NULL;
+		}
+		decodedThisCall++;
+		const bool allowTimeBreak = ( cinematicAudio == NULL ) || ( decodedThisCall >= 2 );
+		if( decodedThisCall >= MAX_CATCHUP_FRAMES || ( allowTimeBreak && ( Sys_Microseconds() - catchupStartUs ) >= MAX_CATCHUP_US ) )
+		{
+			break;
+		}
+	}
+
+	if( decodedThisCall == 0 )
+	{
+		if( hasFrame )
+		{
+			cinData.imageWidth = CIN_WIDTH;
+			cinData.imageHeight = CIN_HEIGHT;
+			cinData.status = status;
+			cinData.imageY = imgY;
+			cinData.imageCr = imgCr;
+			cinData.imageCb = imgCb;
+		}
+		return cinData;
 	}
 
 	cinData.imageWidth = CIN_WIDTH;
@@ -2449,28 +2583,10 @@ cinData_t idCinematicLocal::ImageForTimeBinkDec( int thisTime, nvrhi::ICommandLi
 	}
 
 	hasFrame = true;
+	lastCatchupFrameCount = tr.frameCount;
 	cinData.imageY = imgY;
 	cinData.imageCr = imgCr;
 	cinData.imageCb = imgCb;
-
-	if( cinematicAudio )
-	{
-		audioBuffer = ( int16_t* )Mem_Alloc( binkInfo.idealBufferSize, TAG_AUDIO );
-		num_bytes = Bink_GetAudioData( binkHandle, trackIndex, audioBuffer );
-
-		// SRS - If we have cinematic audio data, start playing it now
-		if( num_bytes > 0 && !s_noSound.GetBool() )
-		{
-			// SRS - Note that PlayAudio() is responsible for releasing any audio buffers sent to it
-			cinematicAudio->PlayAudio( ( uint8_t* )audioBuffer, num_bytes );
-		}
-		else
-		{
-			// SRS - Even though we have no audio data to play, still need to free the audio buffer
-			Mem_Free( audioBuffer );
-			audioBuffer = NULL;
-		}
-	}
 
 	return cinData;
 }
@@ -3518,7 +3634,7 @@ idCinematicLocal::RoQReset
 */
 void idCinematicLocal::RoQReset()
 {
-
+	lastCatchupFrameCount = -1;
 	iFile->Seek( 0, FS_SEEK_SET );
 	iFile->Read( file, 16 );
 	RoQ_init();

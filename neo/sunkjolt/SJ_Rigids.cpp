@@ -1100,9 +1100,9 @@ bool ReadU64( const std::uint8_t* data, std::size_t size, std::size_t& offset, s
 }
 }
 
-bool idSJColliders::SaveStateBlob( const PhysicsSystem& physics, std::uint8_t* buffer, std::size_t capacity, std::size_t& outSize ) const
+bool idSJColliders::BuildStateBlob( const PhysicsSystem& physics, std::vector<std::uint8_t>& outBlob ) const
 {
-	outSize = 0;
+	outBlob.clear();
 	struct slotRecord_t
 	{
 		std::uint32_t spawn;
@@ -1137,40 +1137,63 @@ bool idSJColliders::SaveStateBlob( const PhysicsSystem& physics, std::uint8_t* b
 		return a.serial < b.serial;
 	} );
 
-	StateRecorderImpl recorder;
-	physics.SaveState( recorder, EStateRecorderState::All );
-	if ( recorder.IsFailed() ) return false;
-	const std::string joltData = recorder.GetData();
+	std::string joltData;
+	{
+		StateRecorderImpl recorder;
+		physics.SaveState( recorder, EStateRecorderState::All );
+		if ( recorder.IsFailed() ) return false;
+		joltData = recorder.GetData();
+	}
 	if ( joltData.size() > std::size_t( UINT32_MAX ) ) return false;
 
 	const std::size_t totalSize = kStateHeaderBytes + records.size() * kStateSlotBytes + sizeof( std::uint32_t ) + joltData.size();
-	outSize = totalSize;
-	if ( !buffer ) return true;
-	if ( capacity < totalSize ) return false;
-
-	std::vector<std::uint8_t> blob;
-	blob.reserve( totalSize );
-	WriteU32( blob, kStateBlobMagic );
-	WriteU32( blob, kStateBlobVersion );
-	WriteU32( blob, std::uint32_t( records.size() ) );
-	WriteU64( blob, sleepEventsDropped );
+	outBlob.reserve( totalSize );
+	WriteU32( outBlob, kStateBlobMagic );
+	WriteU32( outBlob, kStateBlobVersion );
+	WriteU32( outBlob, std::uint32_t( records.size() ) );
+	WriteU64( outBlob, sleepEventsDropped );
 	for ( const auto& r : records )
 	{
-		WriteU32( blob, r.spawn );
-		WriteI32( blob, r.clipId );
-		WriteU32( blob, r.bodyIDRaw );
-		WriteU8( blob, r.motion );
-		WriteU8( blob, r.reportedAsleep );
-		WriteU8( blob, r.wakeOnRelease );
-		WriteU8( blob, r.held );
+		WriteU32( outBlob, r.spawn );
+		WriteI32( outBlob, r.clipId );
+		WriteU32( outBlob, r.bodyIDRaw );
+		WriteU8( outBlob, r.motion );
+		WriteU8( outBlob, r.reportedAsleep );
+		WriteU8( outBlob, r.wakeOnRelease );
+		WriteU8( outBlob, r.held );
 	}
-	WriteU32( blob, std::uint32_t( joltData.size() ) );
+	records.clear();
+	records.shrink_to_fit();
+
+	WriteU32( outBlob, std::uint32_t( joltData.size() ) );
 	if ( !joltData.empty() )
 	{
 		const auto* bytes = reinterpret_cast<const std::uint8_t*>( joltData.data() );
-		blob.insert( blob.end(), bytes, bytes + joltData.size() );
+		outBlob.insert( outBlob.end(), bytes, bytes + joltData.size() );
+		joltData.clear();
+		joltData.shrink_to_fit();
 	}
-	memcpy( buffer, blob.data(), totalSize );
+	return true;
+}
+
+bool idSJColliders::SaveStateBlobStream( const PhysicsSystem& physics, void ( *sink )( const void* data, std::size_t size, void* user ), void* user ) const
+{
+	if ( !sink ) return false;
+	std::vector<std::uint8_t> blob;
+	if ( !BuildStateBlob( physics, blob ) ) return false;
+	sink( blob.empty() ? nullptr : blob.data(), blob.size(), user );
+	return true;
+}
+
+bool idSJColliders::SaveStateBlob( const PhysicsSystem& physics, std::uint8_t* buffer, std::size_t capacity, std::size_t& outSize ) const
+{
+	outSize = 0;
+	std::vector<std::uint8_t> blob;
+	if ( !BuildStateBlob( physics, blob ) ) return false;
+	outSize = blob.size();
+	if ( !buffer ) return true;
+	if ( capacity < outSize ) return false;
+	memcpy( buffer, blob.data(), outSize );
 	return true;
 }
 

@@ -280,6 +280,8 @@ public:
 	void	ProfileZoneEnd( nvrhi::ICommandList* commandList, ssrRtProfileZone_t zone );
 
 	void	InvalidateWorld( bool waitIdle = false );
+	void	InvalidateWorldDeferred( int retireSlot );
+	bool	HasLiveRingState() const;
 	void	InvalidateImages( bool waitIdle = false );
 	void	InvalidateModel( uint64 modelId, uint32 geomGen, int retireSlot = 0 );
 	void	ClearSsrSetCache( bool waitIdle = true );
@@ -411,6 +413,7 @@ private:
 
 	nvrhi::IDevice*					m_Device;
 	bool							m_Valid;
+	bool							m_InExecute;
 	uint32							m_MaxBindless;
 	uint64							m_CacheEpoch;
 	uint64							m_LastExecutedSeq;

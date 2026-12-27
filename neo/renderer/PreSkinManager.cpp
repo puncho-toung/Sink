@@ -683,7 +683,7 @@ bool idPreSkinManager::EnsurePipeline()
 		nvrhi::ComputePipelineDesc psoDesc;
 		psoDesc.bindingLayouts = { computeBindingLayout };
 		psoDesc.CS = progInfo.cs;
-		computePipeline = device->createComputePipeline( psoDesc );
+		computePipeline = R_CreateComputePipelineTimed( device, psoDesc );
 		if( !computePipeline )
 		{
 			cachedComputeShader.Reset();

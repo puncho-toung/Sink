@@ -801,6 +801,11 @@ void idCommonLocal::FatalError( const char* fmt, ... )
 
 		Sys_Printf( "%s\n", errorMessage );
 
+		if( session != NULL && idLib::IsMainThread() )
+		{
+			session->GetSaveGameManager().CancelToTerminate();
+		}
+
 		// write the console to a log file?
 		Sys_Quit();
 	}
@@ -814,6 +819,11 @@ void idCommonLocal::FatalError( const char* fmt, ... )
 	if( cvarSystem->GetCVarBool( "r_fullscreen" ) )
 	{
 		cmdSystem->BufferCommandText( CMD_EXEC_NOW, "vid_restart partial windowed\n" );
+	}
+
+	if( session != NULL && idLib::IsMainThread() )
+	{
+		session->GetSaveGameManager().CancelToTerminate();
 	}
 
 	Sys_SetFatalError( errorMessage );

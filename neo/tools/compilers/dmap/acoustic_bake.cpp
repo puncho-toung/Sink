@@ -12,6 +12,7 @@
 #if !defined( DMAP )
 
 #include "../../framework/AtomicFileStage.h"
+#include "../../framework/FileSystem_smfpack.h"
 
 #if defined( USE_STEAMAUDIO_BAKE )
 
@@ -1465,15 +1466,18 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 		if( gpuPreAlloc )
 		{
 			run.numProbes = mesh.numProbes;
-			run.stats = ( IPLBakeProbeStats* )Mem_ClearedAlloc( ( size_t )mesh.numProbes * sizeof( IPLBakeProbeStats ), TAG_TOOLS );
+			// GPU path overwrites every element of stats and histogram/FOA buffers on ACOUSTIC_GPU_OK
+			// (and frees them unread on fallback/cancel); avoid up to ~1 GiB of upfront zero-fill faults.
+			// Keep run.probeFlags zero-initialized because AcousticBakeGpu_Run does not populate it.
+			run.stats = ( IPLBakeProbeStats* )Mem_Alloc( ( size_t )mesh.numProbes * sizeof( IPLBakeProbeStats ), TAG_TOOLS );
 			run.probeFlags = ( uint32* )Mem_ClearedAlloc( ( size_t )mesh.numProbes * sizeof( uint32 ), TAG_TOOLS );
 			const size_t gpuHistStride = ( size_t )SND_NUM_BANDS * ( size_t )gpuNumBins;
 #ifdef USE_SOUND_MIXER
 			const size_t gpuFoaStride = ( size_t )SND_ZONE_FOA_DIRS * gpuHistStride;
-			run.probeHistograms = ( float* )Mem_ClearedAlloc( gpuHistStride * ( size_t )mesh.numProbes * sizeof( float ), TAG_TOOLS );
-			run.probeFoa = ( float* )Mem_ClearedAlloc( gpuFoaStride * ( size_t )mesh.numProbes * sizeof( float ), TAG_TOOLS );
+			run.probeHistograms = ( float* )Mem_Alloc( gpuHistStride * ( size_t )mesh.numProbes * sizeof( float ), TAG_TOOLS );
+			run.probeFoa = ( float* )Mem_Alloc( gpuFoaStride * ( size_t )mesh.numProbes * sizeof( float ), TAG_TOOLS );
 #else
-			run.gpuHistograms = ( float* )Mem_ClearedAlloc( gpuHistStride * ( size_t )mesh.numProbes * sizeof( float ), TAG_TOOLS );
+			run.gpuHistograms = ( float* )Mem_Alloc( gpuHistStride * ( size_t )mesh.numProbes * sizeof( float ), TAG_TOOLS );
 #endif
 		}
 
@@ -2827,12 +2831,17 @@ void BakeAcoustics_f( const idCmdArgs& args )
 	};
 
 	common->ClearWarnings( "running bakeAcoustics" );
+	bool baked = false;
 	{
 		idScopedAtomicToolMode toolModeGuard;
 		idScopedRefreshOnPrint refreshGuard;
-		BakeAcoustics( map.c_str(), fast );
+		baked = BakeAcoustics( map.c_str(), fast );
 	}
 	common->PrintWarnings();
+	if( baked )
+	{
+		FS_PackMapBakeToSmf( map.c_str(), SMF_BAKE_ACOUSTICS );
+	}
 }
 
 #endif // !DMAP

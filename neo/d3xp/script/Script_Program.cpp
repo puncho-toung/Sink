@@ -1464,6 +1464,7 @@ idVarDef* idProgram::AllocVarDef( idTypeDef* type, const char* name, idVarDef* s
 	def->scope		= scope;
 	def->numUsers	= 1;
 	def->num		= varDefs.Append( def );
+	hasCachedRuntimeChecksum = false;
 
 	// add the def to the list with defs with this name and set the name pointer
 	AddDefToNameList( def, name );
@@ -1712,6 +1713,7 @@ void idProgram::FreeDef( idVarDef* def, const idVarDef* scope )
 	{
 		varDefs[ i ]->num = i;
 	}
+	hasCachedRuntimeChecksum = false;
 
 	delete def;
 }
@@ -1957,6 +1959,7 @@ statement_t* idProgram::AllocStatement()
 	}
 	statement_t* ret = statements.Alloc();
 	ret->flags = 0; // DG: initialize the added flags (that are rarely set/used otherwise) to 0
+	hasCachedRuntimeChecksum = false;
 	return ret;
 }
 
@@ -2103,6 +2106,7 @@ void idProgram::FinishCompilation()
 	top_types		= types.Num();
 	top_defs		= varDefs.Num();
 	top_files		= fileList.Num();
+	hasCachedRuntimeChecksum = false;
 
 	variableDefaults.Clear();
 	variableDefaults.SetNum( numVariables );
@@ -2227,6 +2231,7 @@ bool idProgram::CompileSource( const char* fileName, const char* text, bool cons
 	idVarDef*	def;
 
 	pendingIncludes.Clear();	// content check: what an earlier compile's error left waiting
+	hasCachedRuntimeChecksum = false;
 	filenum = GetFilenum( fileName, text, layer );
 	//puncho start - R7.7 (E-HALO-21): GetFilenum has just listed the pseudo-file "console", compiled or not; a save
 	// would list it and no load can read it (idProgram::Restore compiles every listed file), so saves are refused
@@ -2262,6 +2267,7 @@ bool idProgram::CompileSource( const char* fileName, const char* text, bool cons
 #if defined(USE_EXCEPTIONS)
 	catch( idCompileError& err )
 	{
+		hasCachedRuntimeChecksum = false;
 		if( console )
 		{
 			gameLocal.Printf( "%s\n", err.GetError() );
@@ -2273,6 +2279,8 @@ bool idProgram::CompileSource( const char* fileName, const char* text, bool cons
 		}
 	};
 #endif
+
+	hasCachedRuntimeChecksum = false;
 
 	if( !console )
 	{
@@ -2383,6 +2391,8 @@ void idProgram::FreeData()
 	top_types		= 0;
 	top_defs		= 0;
 	top_files		= 0;
+	cachedRuntimeChecksum = 0;
+	hasCachedRuntimeChecksum = false;
 
 	filename = "";
 }
@@ -2529,6 +2539,11 @@ idProgram::CalculateChecksum
 */
 int idProgram::CalculateChecksum( bool forOldSavegame ) const
 {
+	if( !forOldSavegame && hasCachedRuntimeChecksum )
+	{
+		return cachedRuntimeChecksum;
+	}
+
 	int i, result;
 
 	typedef struct
@@ -2608,6 +2623,12 @@ int idProgram::CalculateChecksum( bool forOldSavegame ) const
 
 	delete [] statementList;
 
+	if( !forOldSavegame )
+	{
+		cachedRuntimeChecksum = result;
+		hasCachedRuntimeChecksum = true;
+	}
+
 	return result;
 }
 
@@ -2654,6 +2675,7 @@ void idProgram::Restart()
 	functions.SetNum( top_functions	);
 
 	statements.SetNum( top_statements );
+	hasCachedRuntimeChecksum = false;
 	fileList.SetNum( top_files );
 	fileSources.SetNum( top_files );	//puncho - content check (P1-A3b)
 	consoleCompiled = false;	//puncho - R7.7 (E-HALO-21): the console's compiles go with the files past top_files
@@ -2840,7 +2862,9 @@ void idProgram::GetLayerChecksums( unsigned int* crcs, int numLayers ) const
 idProgram::idProgram
 ================
 */
-idProgram::idProgram()
+idProgram::idProgram() :
+	cachedRuntimeChecksum( 0 ),
+	hasCachedRuntimeChecksum( false )
 {
 	varDefs.SetGranularity( 256 );
 	varDefNames.SetGranularity( 256 );

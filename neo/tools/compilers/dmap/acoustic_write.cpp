@@ -712,12 +712,24 @@ RemoveFile, then the test that the path is gone (RemoveFile reports nothing). Fa
 file, when it still opens: the stage fails, as for a failed restamp.
 ==================
 */
-static bool AcousticWrite_Remove( const char* relativePath )
+static bool AcousticWrite_Remove( const char* relativePath, bool allowPackedShadow = false )
 {
 	fileSystem->RemoveFile( relativePath );
 	if( AcousticWrite_Gone( relativePath ) )
 	{
 		return true;
+	}
+	if( allowPackedShadow )
+	{
+		const bool hasSavePath = ( cvarSystem->GetCVarString( "fs_savepath" )[0] != '\0' );
+		const bool looseGone =
+			fileSystem->IsFolder( relativePath, "fs_basepath" ) == FOLDER_ERROR &&
+			( !hasSavePath || fileSystem->IsFolder( relativePath, "fs_savepath" ) == FOLDER_ERROR );
+		if( looseGone && fileSystem->UsingSmfFiles() && cvarSystem->GetCVarInteger( "fs_resourceLoadPriority" ) == 0 )
+		{
+			common->Printf( "acoustics: %s in mounted .smf pack is stale (will be shadowed/replaced on bake)\n", relativePath );
+			return true;
+		}
 	}
 	common->Warning( "acoustics: %s could not be removed (read-only, locked or open, or in a pack or a layer above the write folders fs_basepath and fs_savepath)", relativePath );
 	return false;
@@ -909,7 +921,7 @@ static bool AcousticWrite_OldBake( const acousticMesh_t& mesh, const sndFileHead
 		}
 		// no old bake, or one that exists and does not read (held open by another process, unreadable): removed all
 		// the same, and it must be gone, by a stat of both write folders and an open of the search path (F4R-1)
-		return AcousticWrite_Remove( bakePath.c_str() );
+		return AcousticWrite_Remove( bakePath.c_str(), true );
 	}
 	const byte* data = ( const byte* )buffer;
 
@@ -918,7 +930,7 @@ static bool AcousticWrite_OldBake( const acousticMesh_t& mesh, const sndFileHead
 	if( field != NULL )
 	{
 		fileSystem->FreeFile( buffer );
-		if( !AcousticWrite_Remove( bakePath.c_str() ) )
+		if( !AcousticWrite_Remove( bakePath.c_str(), true ) )
 		{
 			return false;
 		}
@@ -980,7 +992,7 @@ static bool AcousticWrite_OldBake( const acousticMesh_t& mesh, const sndFileHead
 	if( field != NULL )
 	{
 		fileSystem->FreeFile( buffer );
-		if( !AcousticWrite_Remove( bakePath.c_str() ) )
+		if( !AcousticWrite_Remove( bakePath.c_str(), true ) )
 		{
 			return false;
 		}

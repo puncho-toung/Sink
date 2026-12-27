@@ -2157,6 +2157,140 @@ void idFileSystemLocal::Shutdown( bool reloading )
 
 /*
 ================
+idFileSystemLocal::ReloadSmfPack
+
+Hot-reloads (or mounts) a single .smf pack file in place under fs_basepath/<gameDir>.
+Existing open idFile_InSmf streaming handles keep the old container alive via intrusive
+reference counting until closed.
+================
+*/
+bool idFileSystemLocal::ReloadSmfPack( const char* packFileName, const char* gameDir )
+{
+	if( !IsInitialized() )
+	{
+		common->Warning( "idFileSystemLocal::ReloadSmfPack: filesystem not initialized" );
+		return false;
+	}
+	if( packFileName == NULL || packFileName[ 0 ] == '\0' )
+	{
+		common->Warning( "idFileSystemLocal::ReloadSmfPack: empty packFileName" );
+		return false;
+	}
+
+	// Drain any background prefetch work before swapping mounted SMF containers.
+	Prefetch_Clear();
+
+	const char* targetGameDir = NULL;
+	if( gameDir != NULL && gameDir[ 0 ] != '\0' )
+	{
+		targetGameDir = gameDir;
+	}
+	else if( fs_game.GetString()[ 0 ] != '\0' )
+	{
+		targetGameDir = fs_game.GetString();
+	}
+	else
+	{
+		targetGameDir = BASE_GAMEDIR;
+	}
+
+	const char* basePath = fs_basepath.GetString();
+	int matchSp = -1;
+	for( int sp = 0; sp < searchPaths.Num(); sp++ )
+	{
+		const bool pathMatch = ( searchPaths[ sp ].path.Cmp( basePath ) == 0 ||
+								 idStr::IcmpPath( searchPaths[ sp ].path.c_str(), basePath ) == 0 );
+		if( pathMatch && searchPaths[ sp ].gamedir.Icmp( targetGameDir ) == 0 )
+		{
+			matchSp = sp;
+			break;
+		}
+	}
+	if( matchSp < 0 )
+	{
+		common->Warning( "idFileSystemLocal::ReloadSmfPack: search path not found for '%s' / '%s'",
+						 basePath, targetGameDir );
+		return false;
+	}
+
+	searchpath_t& search = searchPaths[ matchSp ];
+	const idStr fullOSPath = BuildOSPath( search.path, search.gamedir, packFileName );
+
+	idSmfContainer* newSmf = new idSmfContainer();
+	const uint32 assignedPackId = nextPackId++;
+	if( !newSmf->Init( fullOSPath.c_str(), packFileName, assignedPackId ) )
+	{
+		newSmf->Release();
+		common->Warning( "idFileSystemLocal::ReloadSmfPack: failed to load '%s'", fullOSPath.c_str() );
+		return false;
+	}
+
+	bool replaced = false;
+	for( int i = 0; i < search.smfFiles.Num(); i++ )
+	{
+		if( idStr::Icmp( search.smfFiles[ i ]->GetFileName(), packFileName ) == 0 )
+		{
+			idSmfContainer* oldSmf = search.smfFiles[ i ];
+			search.smfFiles[ i ] = newSmf;
+			oldSmf->Release();
+			replaced = true;
+			break;
+		}
+	}
+
+	if( !replaced )
+	{
+		// Insert in sorted lexicographical filename order matching AddGameDirectory (root *.smf before maps/*.smf)
+		const bool newIsMapPack = ( idStr::FindChar( packFileName, '/' ) >= 0 || idStr::FindChar( packFileName, '\\' ) >= 0 );
+		int insertIdx = search.smfFiles.Num();
+		for( int i = 0; i < search.smfFiles.Num(); i++ )
+		{
+			const char* curName = search.smfFiles[ i ]->GetFileName();
+			const bool curIsMapPack = ( idStr::FindChar( curName, '/' ) >= 0 || idStr::FindChar( curName, '\\' ) >= 0 );
+			if( newIsMapPack != curIsMapPack )
+			{
+				if( !newIsMapPack && curIsMapPack )
+				{
+					insertIdx = i;
+					break;
+				}
+				continue;
+			}
+			if( idStr::IcmpPath( packFileName, curName ) < 0 )
+			{
+				insertIdx = i;
+				break;
+			}
+		}
+		search.smfFiles.Insert( newSmf, insertIdx );
+	}
+
+	if( search.layer == 0 )
+	{
+		const uint16_t packFlags = newSmf->GetPackFlags();
+		if( ( packFlags & SMF_FLAG_EDITION_D3_2004 ) != 0u )
+		{
+			doom2004Found = true;
+		}
+		if( ( packFlags & SMF_FLAG_EDITION_D3_2019 ) != 0u )
+		{
+			doom2019Found = true;
+		}
+		if( ( packFlags & SMF_FLAG_RESOURCE_BUILD ) != 0u )
+		{
+			resourceBuildSmfFound = true;
+		}
+	}
+
+	smfFilesFound = true;
+	ClearLayerSets();
+
+	common->Printf( "Reloaded SMF file %s (%u files)\n", packFileName, newSmf->GetNumEntries() );
+	return true;
+}
+
+/*
+================
 idFileSystemLocal::IsInitialized
 ================
 */

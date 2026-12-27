@@ -183,8 +183,8 @@ idCVar ai_thinkPhases(				"ai_thinkPhases",			"0",			CVAR_GAME | CVAR_BOOL | CVA
 idCVar ai_lod(						"ai_lod",					"1",			CVAR_GAME | CVAR_BOOL, "MP-E1: enable AI LOD tiers, per-tic budget cap, urgent overrides, and 0.25 s force-run; 0 = stock path" );
 idCVar ai_lodBudgetMs(				"ai_lodBudgetMs",			"2.5",			CVAR_GAME | CVAR_FLOAT, "MP-E1: AI game-thread budget in ms per 16.67 ms frame (MD10/MQ12: scales per tic by 60/com_engineHz -> 1.25 ms/tic at 120 Hz; 0 = unlimited)", 0.0f, 16.0f );
 idCVar ai_lodForceRunMs(			"ai_lodForceRunMs",			"250",			CVAR_GAME | CVAR_INTEGER, "MP-E1: mandatory force-run deadline in ms (MD10: no awake AI skips longer than this)", 16, 2000 );
-idCVar ai_lodFullMax(				"ai_lodFullMax",			"60",			CVAR_GAME | CVAR_INTEGER, "MP-E1: maximum non-urgent Tier 0 full-rate AI per tic before excess close AI step down to Tier 1 (MQ11)", 1, 512 );
-idCVar ai_lodTier1Dist(				"ai_lodTier1Dist",			"1024.0",		CVAR_GAME | CVAR_FLOAT, "MP-E1: flat distance threshold for visible Tier 1 AI", 64.0f, 16384.0f );
+idCVar ai_lodFullMax(				"ai_lodFullMax",			"60",			CVAR_GAME | CVAR_INTEGER, "MP-E1: maximum non-urgent Tier 0 full-rate (close/in-PVS) AI per tic before excess AI step down to Tier 1/2 by distance (MQ11)", 1, 512 );
+idCVar ai_lodTier1Dist(				"ai_lodTier1Dist",			"1024.0",		CVAR_GAME | CVAR_FLOAT, "MP-E1: flat distance threshold for visible Tier 1 AI when ai_lodFullMax is exceeded", 64.0f, 16384.0f );
 idCVar ai_lodTier1Period(			"ai_lodTier1Period",		"3",			CVAR_GAME | CVAR_INTEGER, "MP-E1: think period in tics for Tier 1 AI (clamped by ai_lodForceRunMs)", 1, 16 );
 idCVar ai_lodTier2Period(			"ai_lodTier2Period",		"6",			CVAR_GAME | CVAR_INTEGER, "MP-E1: think period in tics for Tier 2 far/unseen AI (clamped by ai_lodForceRunMs)", 1, 32 );
 idCVar ai_lodDeterministic(			"ai_lodDeterministic",		"1",			CVAR_GAME | CVAR_BOOL, "MP-E1: 1 = deterministic work-unit budget cap (bit-exact replays/saves); 0 = real wall-clock microsecond budget cap" );

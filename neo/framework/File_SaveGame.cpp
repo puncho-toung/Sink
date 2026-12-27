@@ -1196,6 +1196,184 @@ int idFile_SaveGamePipelined::Read( void* buffer, int length )
 }
 
 /*
+============================
+SaveGame_CompressDeferredBuffer
+
+Produces a byte-identical stream to idFile_SaveGamePipelined (uncompressed header [0 .. headerLen)
+verbatim followed by 128 KiB raw-deflate blocks with trailing little-endian MD5 checksums when
+sgf_checksums is enabled) without spawning extra pipeline threads or holding persistent buffers.
+============================
+*/
+bool SaveGame_CompressDeferredBuffer( const byte* srcData, int srcLen, int headerLen, idList<byte>& outCompressed, int maxCompressedPayloadBytes, bool* outExceededLimit, int* outCompressedPayloadBytes )
+{
+	if( outExceededLimit != NULL )
+	{
+		*outExceededLimit = false;
+	}
+	if( outCompressedPayloadBytes != NULL )
+	{
+		*outCompressedPayloadBytes = 0;
+	}
+	outCompressed.Clear();
+
+	if( srcLen < 0 || headerLen < 0 || headerLen > srcLen || ( srcLen > 0 && srcData == NULL ) )
+	{
+		return false;
+	}
+	if( headerLen > INT_MAX - idFile_SaveGamePipelined::COMPRESSED_BLOCK_SIZE )
+	{
+		return false;
+	}
+
+	const byte* payload = ( srcData != NULL ) ? ( srcData + headerLen ) : NULL;
+	const size_t payloadLen = ( size_t )( srcLen - headerLen );
+
+	const bool useChecksums = sgf_checksums.GetBool();
+	const size_t blockSizeCap = ( size_t )idFile_SaveGamePipelined::COMPRESSED_BLOCK_SIZE;
+	const size_t blockPayloadCap = blockSizeCap - ( useChecksums ? sizeof( uint32 ) : 0 );
+
+	z_stream zStream;
+	memset( &zStream, 0, sizeof( zStream ) );
+	zStream.zalloc = ZlibAlloc;
+	zStream.zfree = ZlibFree;
+
+	const int initStatus = deflateInit2( &zStream, Z_BEST_SPEED, Z_DEFLATED, sgf_windowBits.GetInteger(), 9, Z_DEFAULT_STRATEGY );
+	if( initStatus != Z_OK )
+	{
+		idLib::Warning( "SaveGame_CompressDeferredBuffer: deflateInit2() error %i", initStatus );
+		return false;
+	}
+
+	const size_t estPayload = Min( Max( payloadLen / 4 + blockSizeCap, blockSizeCap ), ( size_t )( 2 * 1024 * 1024 ) );
+	const int initCap = ( headerLen <= INT_MAX - ( int )estPayload ) ? ( headerLen + ( int )estPayload ) : ( headerLen + ( int )blockSizeCap );
+	outCompressed.Resize( initCap );
+	outCompressed.SetNum( headerLen );
+	if( headerLen > 0 )
+	{
+		memcpy( outCompressed.Ptr(), srcData, ( size_t )headerLen );
+	}
+
+	auto reserveNextBlock = [&]() -> bool
+	{
+		const int blockStartPos = outCompressed.Num();
+		if( blockStartPos > INT_MAX - ( int )blockSizeCap )
+		{
+			return false;
+		}
+		const int needCap = blockStartPos + ( int )blockSizeCap;
+		if( needCap > outCompressed.NumAllocated() )
+		{
+			const int curCap = outCompressed.NumAllocated();
+			const int growStep = Min( Max( curCap, ( int )blockSizeCap ), 2 * 1024 * 1024 );
+			const int newCap = ( curCap <= INT_MAX - growStep ) ? Max( needCap, curCap + growStep ) : needCap;
+			outCompressed.Resize( newCap );
+		}
+		return true;
+	};
+
+	if( !reserveNextBlock() )
+	{
+		deflateEnd( &zStream );
+		outCompressed.Clear();
+		return false;
+	}
+
+	int blockStart = outCompressed.Num();
+	zStream.next_out = ( Bytef* )( outCompressed.Ptr() + blockStart );
+	zStream.avail_out = ( uInt )blockPayloadCap;
+
+	size_t inOffset = 0;
+	size_t compressedPayloadTotal = 0;
+	bool streamEnded = false;
+
+	while( !streamEnded )
+	{
+		const size_t remaining = payloadLen - inOffset;
+		const bool isFullChunk = ( remaining >= ( size_t )idFile_SaveGamePipelined::UNCOMPRESSED_BLOCK_SIZE );
+		const size_t chunkLen = isFullChunk ? ( size_t )idFile_SaveGamePipelined::UNCOMPRESSED_BLOCK_SIZE : remaining;
+		const int flushType = isFullChunk ? Z_NO_FLUSH : Z_FINISH;
+
+		zStream.next_in = ( chunkLen > 0 ) ? ( Bytef* )( payload + inOffset ) : Z_NULL;
+		zStream.avail_in = ( uInt )chunkLen;
+		inOffset += chunkLen;
+
+		while( zStream.avail_in > 0 || flushType == Z_FINISH )
+		{
+			const int zstat = deflate( &zStream, flushType );
+			if( zstat != Z_OK && zstat != Z_STREAM_END )
+			{
+				idLib::Warning( "SaveGame_CompressDeferredBuffer: deflate() returned %i", zstat );
+				deflateEnd( &zStream );
+				outCompressed.Clear();
+				return false;
+			}
+
+			if( zStream.avail_out == 0 || flushType == Z_FINISH )
+			{
+				const size_t blockDataSize = blockPayloadCap - ( size_t )zStream.avail_out;
+				byte* blockBase = outCompressed.Ptr() + blockStart;
+				size_t blockTotalSize = blockDataSize;
+
+				if( useChecksums )
+				{
+					const uint32 checksum = MD5_BlockChecksum( blockBase, ( int )blockDataSize );
+					blockBase[ blockDataSize + 0 ] = ( byte )( ( checksum >>  0 ) & 0xFF );
+					blockBase[ blockDataSize + 1 ] = ( byte )( ( checksum >>  8 ) & 0xFF );
+					blockBase[ blockDataSize + 2 ] = ( byte )( ( checksum >> 16 ) & 0xFF );
+					blockBase[ blockDataSize + 3 ] = ( byte )( ( checksum >> 24 ) & 0xFF );
+					blockTotalSize += sizeof( uint32 );
+				}
+
+				outCompressed.SetNum( blockStart + ( int )blockTotalSize );
+				compressedPayloadTotal += blockTotalSize;
+
+				if( maxCompressedPayloadBytes > 0 && compressedPayloadTotal > ( size_t )maxCompressedPayloadBytes )
+				{
+					if( outExceededLimit != NULL )
+					{
+						*outExceededLimit = true;
+					}
+					if( outCompressedPayloadBytes != NULL )
+					{
+						*outCompressedPayloadBytes = ( compressedPayloadTotal > ( size_t )INT_MAX ) ? INT_MAX : ( int )compressedPayloadTotal;
+					}
+					deflateEnd( &zStream );
+					outCompressed.Clear();
+					return false;
+				}
+
+				if( zstat == Z_STREAM_END )
+				{
+					streamEnded = true;
+					break;
+				}
+
+				assert( blockTotalSize == blockSizeCap );
+
+				if( !reserveNextBlock() )
+				{
+					deflateEnd( &zStream );
+					outCompressed.Clear();
+					return false;
+				}
+
+				blockStart = outCompressed.Num();
+				zStream.next_out = ( Bytef* )( outCompressed.Ptr() + blockStart );
+				zStream.avail_out = ( uInt )blockPayloadCap;
+			}
+		}
+	}
+
+	deflateEnd( &zStream );
+
+	if( outCompressedPayloadBytes != NULL )
+	{
+		*outCompressedPayloadBytes = ( compressedPayloadTotal > ( size_t )INT_MAX ) ? INT_MAX : ( int )compressedPayloadTotal;
+	}
+	return true;
+}
+
+/*
 ===================================================================================
 
 TEST CODE

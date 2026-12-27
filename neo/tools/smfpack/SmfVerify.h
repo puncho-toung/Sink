@@ -17,7 +17,7 @@ inspector, and diff engine for standalone smfpack.
 #include <string>
 #include <vector>
 
-#include "SmfFormat.h"
+#include "../../idlib/containers/SmfFormat.h"
 #include "SmfIngest.h"
 #include "SmfPackIO.h"
 

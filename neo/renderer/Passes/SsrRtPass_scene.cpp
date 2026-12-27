@@ -89,6 +89,22 @@ void SsrRtPass::RetireRetiredSlot( int slot )
 	m_RetiredBuffers[slot].Clear();
 	m_RetiredAccelStructs[slot].Clear();
 	m_RetiredBindingSets[slot].Clear();
+	if( m_TableTex[slot].Num() > 0 && m_TableGen[slot] != m_ImageGen )
+	{
+		nvrhi::ITexture* fallbackTex = ( globalImages != NULL && globalImages->whiteImage != NULL )
+									   ? globalImages->whiteImage->GetTextureHandle().Get()
+									   : NULL;
+		if( m_Device && m_BindlessTable[slot] && fallbackTex != NULL )
+		{
+			for( int i = 0; i < m_TableMaxWritten[slot]; i++ )
+			{
+				m_Device->writeDescriptorTable( m_BindlessTable[slot], nvrhi::BindingSetItem::Texture_SRV( i, fallbackTex ) );
+			}
+		}
+		m_TableMaxWritten[slot] = 0;
+		m_TableGen[slot] = m_ImageGen;
+		m_TableTex[slot].Clear();
+	}
 }
 
 uint32 SsrRtPass::AllocAnimVertSpan( uint32 count )
@@ -306,7 +322,8 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	}
 	for( int i = 0; i < SSR_RT_RING_SLOTS && !anyLive; i++ )
 	{
-		anyLive = ( m_Tlas[i] || m_ClassifySet[i] || m_RetiredBuffers[i].Num() > 0 ||
+		anyLive = ( m_Tlas[i] || m_ClassifySet[i] || m_TableTex[i].Num() > 0 ||
+					m_RetiredBuffers[i].Num() > 0 ||
 					m_RetiredAccelStructs[i].Num() > 0 || m_RetiredBindingSets[i].Num() > 0 ||
 					m_RetiredAnimSpans[i].Num() > 0 || m_PendingPoolBlas[i].Num() > 0 );
 		for( int f = 0; f < SSR_RT_FOG_SLOTS && !anyLive; f++ )
@@ -419,9 +436,147 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	m_CacheEpoch++;
 }
 
+void SsrRtPass::InvalidateWorldDeferred( int retireSlot )
+{
+	if( retireSlot < 0 || retireSlot >= SSR_RT_RING_SLOTS )
+	{
+		retireSlot = 0;
+	}
+
+	for( int i = 0; i < m_AnimEntities.Num(); i++ )
+	{
+		RetireAnimEntity( retireSlot, m_AnimEntities[i], false );
+		delete m_AnimEntities[i];
+	}
+	m_AnimEntities.Clear();
+	m_AnimEntityHash.Clear();
+
+	for( int i = 0; i < m_AnimBlasPool.Num(); i++ )
+	{
+		RetireAccelStruct( retireSlot, m_AnimBlasPool[i].blas );
+	}
+	m_AnimBlasPool.Clear();
+
+	for( int i = 0; i < m_ModelCache.Num(); i++ )
+	{
+		for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
+		{
+			RetireAccelStruct( retireSlot, m_ModelCache[i]->buckets[b].blas );
+			RetireBuffer( retireSlot, m_ModelCache[i]->buckets[b].blasIndexBuf );
+		}
+		delete m_ModelCache[i];
+	}
+	m_ModelCache.Clear();
+	m_ModelHash.Clear();
+	m_BuiltKeys.Clear();
+
+	m_Verts.Clear();
+	m_TriVerts.Clear();
+	m_Tris.Clear();
+	m_Surfaces.Clear();
+	m_Inters.Clear();
+	m_Alphas.Clear();
+	m_Stages.Clear();
+	m_DualLayers.Clear();
+	m_SkinSrcVerts.Clear();
+	m_VertUploaded = 0;
+	m_TriVertUploaded = 0;
+	m_TriUploaded = 0;
+	m_SurfaceUploaded = 0;
+	m_InterUploaded = 0;
+	m_AlphaUploaded = 0;
+	m_StageUploaded = 0;
+	m_DualLayerUploaded = 0;
+	m_SkinSrcUploaded = 0;
+	m_SkinSrcDirty = false;
+	m_OrphanedBytes = 0;
+	m_TotalPoolBytes = 0;
+
+	RetireBuffer( retireSlot, m_VertBuf );		m_VertCap = 0;
+	RetireBuffer( retireSlot, m_TriVertBuf );	m_TriVertCap = 0;
+	RetireBuffer( retireSlot, m_TriBuf );		m_TriCap = 0;
+	RetireBuffer( retireSlot, m_SurfaceBuf );	m_SurfaceCap = 0;
+	RetireBuffer( retireSlot, m_InterBuf );		m_InterCap = 0;
+	RetireBuffer( retireSlot, m_AlphaBuf );		m_AlphaCap = 0;
+	RetireBuffer( retireSlot, m_StageBuf );		m_StageCap = 0;
+	RetireBuffer( retireSlot, m_DualLayerBuf );	m_DualLayerCap = 0;
+	RetireBuffer( retireSlot, m_SkinSrcBuf );	m_SkinSrcCap = 0;
+
+	RetireBuffer( retireSlot, m_AnimVertBuf );
+	m_AnimVertCap = 0;
+	m_AnimVertHighWater = 0;
+	m_AnimVertBufGen++;
+	m_AnimVertFree.Clear();
+
+	for( uint32 s = 0; s < NUM_FRAME_DATA; s++ )
+	{
+		RetireBindingSet( retireSlot, m_SkinSet[s] );
+		memset( m_SkinSetKeys[s], 0, sizeof( m_SkinSetKeys[s] ) );
+		RetireBuffer( retireSlot, m_AnimJointBuf[s] );	m_AnimJointCap[s] = 0;
+		RetireBuffer( retireSlot, m_SkinJobBuf[s] );	m_SkinJobCap[s] = 0;
+		RetireBuffer( retireSlot, m_SkinGroupBuf[s] );	m_SkinGroupCap[s] = 0;
+	}
+	m_FrameSkinJobs.Clear();
+	m_FrameSkinGroups.Clear();
+	m_AnimUpdateEpoch++;
+	m_LastAnimBuildMode = -1;
+
+	m_Images.Clear();
+	m_ImageHash.Clear();
+	m_SkyCubes.Clear();
+	m_ImageGen++;
+
+	for( int i = 0; i < SSR_RT_RING_SLOTS; i++ )
+	{
+		RetireAccelStruct( retireSlot, m_Tlas[i] );
+		m_TlasBuildFlags[i] = nvrhi::rt::AccelStructBuildFlags::PreferFastTrace;
+		m_TlasCapacity[i] = 0;
+		m_TlasBlasEpoch[i] = 0;
+		m_TlasAnimEpoch[i] = 0;
+		m_TlasInstCache[i].Clear();
+		m_TlasBuilt[i] = false;
+		for( int f = 0; f < SSR_RT_FOG_SLOTS; f++ )
+		{
+			RetireBindingSet( retireSlot, m_MissBindingSet[i][f] );
+			memset( m_MissSetKeys[i][f], 0, sizeof( m_MissSetKeys[i][f] ) );
+			m_MissSetPreSkinGen[i][f] = 0;
+			m_MissSetStamp[i][f] = 0;
+		}
+		// Do NOT touch m_TableTex[i], m_RetiredAnimSpans[i], m_PendingPoolBlas[i], or m_Retired*[i],
+		// and do NOT call RetireRetiredSlot(i): in-flight GPU frames still reference them.
+		// UpdateBindlessSlot(slot) refreshes descriptors via m_TableGen[slot] != m_ImageGen when
+		// that ring slot next executes, and RetireRetiredSlot(slot) drains retired handles after
+		// NUM_FRAME_DATA frames.
+	}
+	m_BlasEpoch++;
+	m_CachedWorldKey = 0;
+	m_CachedWorldSerial = -1;
+	m_CachedDecalBrushBlend = false;
+	SsrRtPass_SetPendingCachedWorld( 0 );
+	m_CacheEpoch++;
+}
+
+bool SsrRtPass::HasLiveRingState() const
+{
+	for( int i = 0; i < SSR_RT_RING_SLOTS; i++ )
+	{
+		if( m_TableTex[i].Num() > 0 ||
+				m_RetiredBuffers[i].Num() > 0 ||
+				m_RetiredAccelStructs[i].Num() > 0 ||
+				m_RetiredBindingSets[i].Num() > 0 ||
+				m_RetiredAnimSpans[i].Num() > 0 ||
+				m_PendingPoolBlas[i].Num() > 0 ||
+				m_Tlas[i] != nullptr )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 void SsrRtPass::InvalidateImages( bool waitIdle )
 {
-	if( m_Device && ( m_Images.Num() > 0 || m_SkyCubes.Num() > 0 || m_ModelCache.Num() > 0 ) )
+	if( m_Device && ( m_Images.Num() > 0 || m_SkyCubes.Num() > 0 || m_ModelCache.Num() > 0 || HasLiveRingState() ) )
 	{
 		InvalidateWorld( waitIdle );
 	}
@@ -2108,6 +2263,28 @@ void SsrRtPass::UpdateBindlessSlot( int slot )
 
 bool SsrRtPass::PrebuildNewModels( nvrhi::ICommandList* commandList, const viewDef_t* viewDef )
 {
+	struct ssrRtPrebuildPhaseTimer_t
+	{
+		uint64	startUs;
+		bool	enabled;
+		explicit ssrRtPrebuildPhaseTimer_t( bool enable )
+			: startUs( enable ? Sys_Microseconds() : 0ull )
+			, enabled( enable )
+		{
+		}
+		~ssrRtPrebuildPhaseTimer_t()
+		{
+			if( enabled )
+			{
+				const uint64 endUs = Sys_Microseconds();
+				if( endUs > startUs )
+				{
+					R_NoteSsrRtUs( endUs - startUs );
+				}
+			}
+		}
+	} rtPhaseTimer( !m_InExecute );
+
 	if( !m_Valid || commandList == NULL || viewDef == NULL || viewDef->ssrRtView == NULL )
 	{
 		return false;
@@ -2115,7 +2292,16 @@ bool SsrRtPass::PrebuildNewModels( nvrhi::ICommandList* commandList, const viewD
 	const ssrRtView_t* rtView = viewDef->ssrRtView;
 	if( rtView->worldKey != m_CachedWorldKey || rtView->worldSerial != m_CachedWorldSerial || rtView->decalBrushBlendActive != m_CachedDecalBrushBlend )
 	{
-		InvalidateWorld( true );
+		// Adopt the active world without calling InvalidateWorld(true) (which calls waitForIdle()
+		// when retired slots are non-empty) if the active world cache is already empty — e.g. right
+		// after InvalidateWorldDeferred() compacted orphaned static pools earlier this frame.
+		const bool hasLiveWorldCache = ( m_CachedWorldKey != 0 || m_ModelCache.Num() > 0 || m_VertBuf ||
+										 m_AnimVertBuf || m_SkinSrcBuf || m_AnimEntities.Num() > 0 ||
+										 m_AnimBlasPool.Num() > 0 || m_Images.Num() > 0 || m_SkyCubes.Num() > 0 );
+		if( hasLiveWorldCache )
+		{
+			InvalidateWorld( true );
+		}
 		m_CachedWorldKey = rtView->worldKey;
 		m_CachedWorldSerial = rtView->worldSerial;
 		m_CachedDecalBrushBlend = rtView->decalBrushBlendActive;

@@ -162,15 +162,68 @@ int idSaveGameThread::Save()
 	*/
 	// RB end
 
-	// Delete all previous files if needed
-	// ALL THE FILES RIGHT NOW----  could use pattern later...
-	for( int i = 0; i < filesToDelete.Num() && !callback->cancelled; i++ )
+	// Pre-compress deferred-compression files BEFORE deleting any previous slot files
+	// or writing/renaming any files so an oversized save never overwrites a valid slot.
+	int deferredFileIndex = -1;
+	idList<byte> deferredCompressedBuf;
+	for( int i = 0; i < callback->files.Num() && ret == ERROR_SUCCESS && !callback->cancelled; i++ )
+	{
+		idFile_SaveGame* file = callback->files[i];
+		if( ( file->type & SAVEGAMEFILE_DEFERRED_COMPRESS ) == 0 )
+		{
+			continue;
+		}
+		assert( deferredFileIndex < 0 );
+		bool exceededLimit = false;
+		int compressedPayloadBytes = 0;
+		const bool ok = SaveGame_CompressDeferredBuffer(
+			( const byte* )file->GetDataPtr(),
+			file->Length(),
+			file->deferredCompressOffset,
+			deferredCompressedBuf,
+			MIN_SAVEGAME_SIZE_BYTES,
+			&exceededLimit,
+			&compressedPayloadBytes );
+		callback->compressedStreamBytes = compressedPayloadBytes;
+		if( !ok || exceededLimit || compressedPayloadBytes > MIN_SAVEGAME_SIZE_BYTES )
+		{
+			if( exceededLimit || compressedPayloadBytes > MIN_SAVEGAME_SIZE_BYTES )
+			{
+				idLib::PrintfIf( saveGame_verbose.GetBool(), "[%s]: Save refused: %s compressed payload %d bytes exceeds limit %d bytes\n",
+					__FUNCTION__, file->GetName(), compressedPayloadBytes, MIN_SAVEGAME_SIZE_BYTES );
+				callback->errorCode = SAVEGAME_E_OVERSIZED;
+			}
+			else
+			{
+				idLib::Warning( "[%s]: Deferred compression failed for %s", __FUNCTION__, file->GetName() );
+				callback->errorCode = SAVEGAME_E_UNKNOWN;
+			}
+			file->error = true;
+			ret = -1;
+			break;
+		}
+		deferredFileIndex = i;
+	}
+
+	if( ret != ERROR_SUCCESS || callback->cancelled )
+	{
+		deferredCompressedBuf.Clear();
+		if( data.saveLoadParms->cancelled )
+		{
+			data.saveLoadParms->errorCode = SAVEGAME_E_CANCELLED;
+		}
+		return ret;
+	}
+
+	// Commit phase: once we begin deleting old files and renaming new ones, finish atomically
+	// rather than aborting mid-commit on CancelToTerminate and leaving a torn slot.
+	for( int i = 0; i < filesToDelete.Num(); i++ )
 	{
 		fileSystem->RemoveFile( filesToDelete[i].c_str() );
 	}
 
 	// Save the raw files.
-	for( int i = 0; i < callback->files.Num() && ret == ERROR_SUCCESS && !callback->cancelled; i++ )
+	for( int i = 0; i < callback->files.Num() && ret == ERROR_SUCCESS; i++ )
 	{
 		idFile_SaveGame* file = callback->files[i];
 
@@ -218,12 +271,16 @@ int idSaveGameThread::Save()
 		}
 		else
 		{
+			const bool isDeferred = ( ( file->type & SAVEGAMEFILE_DEFERRED_COMPRESS ) != 0 );
+			assert( !isDeferred || i == deferredFileIndex );
+			const void* writeData = isDeferred ? ( const void* )deferredCompressedBuf.Ptr() : file->GetDataPtr();
+			const int writeLen = isDeferred ? deferredCompressedBuf.Num() : file->Length();
 
 			if( ( file->type & SAVEGAMEFILE_BINARY ) || ( file->type & SAVEGAMEFILE_COMPRESSED ) )
 			{
 				if( saveGame_checksum.GetBool() )
 				{
-					unsigned int checksum = MD5_BlockChecksum( file->GetDataPtr(), file->Length() );
+					unsigned int checksum = MD5_BlockChecksum( writeData, writeLen );
 					size_t size = outputFile->WriteBig( checksum );
 					if( size != sizeof( checksum ) )
 					{
@@ -239,32 +296,60 @@ int idSaveGameThread::Save()
 				}
 			}
 
-			size_t size = outputFile->Write( file->GetDataPtr(), file->Length() );
-			if( size != ( size_t )file->Length() )
+			if( ret == ERROR_SUCCESS )
 			{
+				size_t size = outputFile->Write( writeData, writeLen );
+				if( size != ( size_t )writeLen )
+				{
 #ifdef _WIN32 // DG: unify windows and posix savegames => replace GetLastError with strerror(errno)
-				idLib::Warning( "[%s]: Write failed. Error = %08x", __FUNCTION__, GetLastError() );
+					idLib::Warning( "[%s]: Write failed. Error = %08x", __FUNCTION__, GetLastError() );
 #else
-				idLib::Warning( "[%s]: Write failed. Error = %s", __FUNCTION__, strerror( errno ) );
+					idLib::Warning( "[%s]: Write failed. Error = %s", __FUNCTION__, strerror( errno ) );
 #endif // DG end
-				file->error = true;
-				callback->errorCode = SAVEGAME_E_INSUFFICIENT_ROOM;
-				ret = -1;
+					file->error = true;
+					callback->errorCode = SAVEGAME_E_INSUFFICIENT_ROOM;
+					ret = -1;
+				}
+				else
+				{
+					idLib::PrintfIf( saveGame_verbose.GetBool(), "Saved %s (%s)\n", fileName.c_str(), outputFile->GetFullPath() );
+				}
 			}
-			else
+
+			if( isDeferred )
 			{
-				idLib::PrintfIf( saveGame_verbose.GetBool(), "Saved %s (%s)\n", fileName.c_str(), outputFile->GetFullPath() );
+				// Immediately release transient compressed buffer
+				deferredCompressedBuf.Clear();
 			}
+		}
+
+		if( ret == ERROR_SUCCESS && !outputFile->FlushChecked() )
+		{
+			file->error = true;
+			callback->errorCode = SAVEGAME_E_INSUFFICIENT_ROOM;
+			ret = -1;
 		}
 
 		delete outputFile;
 
 		if( ret == ERROR_SUCCESS )
 		{
-			// Remove the old file
-			if( !fileSystem->RenameFile( tempFileName, fileName, "fs_savePath" ) )
+			// Remove the old file and move the temporary file into place
+			bool renamed = fileSystem->RenameFile( tempFileName, fileName, "fs_savePath" );
+#ifdef _WIN32
+			for( int attempt = 0; !renamed && attempt < 3; ++attempt )
 			{
-				idLib::Warning( "Could not start to rename temporary file %s to %s.", tempFileName.c_str(), fileName.c_str() );
+				Sys_Sleep( 5 );
+				renamed = fileSystem->RenameFile( tempFileName, fileName, "fs_savePath" );
+			}
+#endif
+			if( !renamed )
+			{
+				idLib::Warning( "Could not rename temporary file %s to %s.", tempFileName.c_str(), fileName.c_str() );
+				fileSystem->RemoveFile( tempFileName );
+				file->error = true;
+				callback->errorCode = SAVEGAME_E_UNKNOWN;
+				ret = -1;
 			}
 		}
 		else
@@ -274,7 +359,7 @@ int idSaveGameThread::Save()
 		}
 	}
 
-	if( data.saveLoadParms->cancelled )
+	if( ret != ERROR_SUCCESS && data.saveLoadParms->cancelled )
 	{
 		data.saveLoadParms->errorCode = SAVEGAME_E_CANCELLED;
 	}

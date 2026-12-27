@@ -679,6 +679,8 @@ Exits with mapSpawned = false
 */
 void idCommonLocal::UnloadMap()
 {
+	DrainPendingSave();
+
 	// InputReplay: finalize active recording or abort active replay while player pose is still valid
 	InputReplay_OnMapUnload();
 
@@ -863,6 +865,8 @@ Exits with mapSpawned = true
 */
 void idCommonLocal::ExecuteMapChange()
 {
+	DrainPendingSave();
+
 	if( transitionTimelineStart == 0 )
 	{
 		BeginTransitionTimeline( "newgame" );
@@ -1686,6 +1690,36 @@ static bool dleSaveRefusedBusy = false;
 
 /*
 ===============
+idCommonLocal::DrainPendingSave
+
+Wait for any in-flight async save to finish writing saveFile/stringsFile and run OnSaveCompleted.
+===============
+*/
+void idCommonLocal::DrainPendingSave()
+{
+	if( !asyncSaveInFlight && !saveInProgress && pipelineFile == NULL )
+	{
+		return;
+	}
+	if( session == NULL || !idLib::IsMainThread() )
+	{
+		return;
+	}
+
+	idSaveGameManager& saveMgr = session->GetSaveGameManager();
+	saveMgr.WaitForAllProcessors( false );
+	if( asyncSaveInFlight || saveInProgress || pipelineFile != NULL )
+	{
+		saveMgr.Pump();
+	}
+	if( !saveInProgress && pipelineFile == NULL )
+	{
+		asyncSaveInFlight = false;
+	}
+}
+
+/*
+===============
 idCommonLocal::SaveGame
 ===============
 */
@@ -1694,14 +1728,6 @@ bool idCommonLocal::SaveGame( const char* saveName )
 	if( loadTransition != 0 || game->IsMapTransitionActive() )
 	{
 		Warning( "save refused while a map transition is pending" );
-		return false;
-	}
-	if( pipelineFile != NULL )
-	{
-		// We're already in the middle of a save. Leave us alone.
-#if defined( USE_SOUND_MIXER )
-		dleSaveRefusedBusy = true;
-#endif
 		return false;
 	}
 
@@ -1780,28 +1806,83 @@ bool idCommonLocal::SaveGame( const char* saveName )
 	}
 #endif
 
-	soundWorld->Pause();
-	soundSystem->SetPlayingSoundWorld( menuSoundWorld );
-	soundSystem->Render();
+	if( asyncSaveInFlight )
+	{
+		DrainPendingSave();
+	}
+	if( saveInProgress || pipelineFile != NULL )
+	{
+		// We're already in the middle of a save. Leave us alone.
+#if defined( USE_SOUND_MIXER )
+		dleSaveRefusedBusy = true;
+#endif
+		return false;
+	}
 
-	Dialog().ShowSaveIndicator( true );
+	const bool isAsyncAutosave = ( !insideExecuteMapChange && idStr::Icmp( saveName, "autosave" ) == 0 );
+
+	struct saveGameScopeGuard_t
+	{
+		idCommonLocal*	self;
+		bool			ownSave;
+		bool			ownIndicator;
+		bool			ownBgSwaps;
+
+		~saveGameScopeGuard_t()
+		{
+			if( ownSave )
+			{
+				if( self->pipelineFile != NULL )
+				{
+					delete self->pipelineFile;
+					self->pipelineFile = NULL;
+				}
+				self->saveFile.type &= ~SAVEGAMEFILE_DEFERRED_COMPRESS;
+				self->saveFile.Clear( true );
+				self->stringsFile.Clear( true );
+				self->saveInProgress = false;
+				self->asyncSaveInFlight = false;
+				self->pendingSaveGateLine = false;
+				self->pendingSavedPrintName.Clear();
+			}
+			if( ownIndicator )
+			{
+				self->Dialog().ShowSaveIndicator( false );
+			}
+			if( ownBgSwaps )
+			{
+				renderSystem->EndAutomaticBackgroundSwaps();
+			}
+		}
+	};
+	saveGameScopeGuard_t saveGuard = { this, false, false, false };
+
+	if( !isAsyncAutosave )
+	{
+		soundWorld->Pause();
+		soundSystem->SetPlayingSoundWorld( menuSoundWorld );
+		soundSystem->Render();
+	}
+
+	if( !isAsyncAutosave )
+	{
+		Dialog().ShowSaveIndicator( true );
+		saveGuard.ownIndicator = true;
+	}
 	if( insideExecuteMapChange )
 	{
 		UpdateLevelLoadPacifier();
 	}
-	else
+	else if( !isAsyncAutosave )
 	{
-		// Skip the blocking v-sync screen pump for mid-play autosaves; BeginAutomaticBackgroundSwaps still shows the icon.
-		if( idStr::Icmp( saveName, "autosave" ) != 0 )
+		// Heremake sure we pump the gui enough times to show the 'saving' dialog
+		const bool captureToImage = false;
+		for( int i = 0; i < com_saveScreenUpdates.GetInteger(); ++i )
 		{
-			// Heremake sure we pump the gui enough times to show the 'saving' dialog
-			const bool captureToImage = false;
-			for( int i = 0; i < com_saveScreenUpdates.GetInteger(); ++i )
-			{
-				UpdateScreen( captureToImage );
-			}
+			UpdateScreen( captureToImage );
 		}
 		renderSystem->BeginAutomaticBackgroundSwaps( AUTORENDER_DIALOGICON );
+		saveGuard.ownBgSwaps = true;
 	}
 
 	//puncho - P2b.0.1g (M3): the SAVE gate line's ms times the save's own work, MakeWritable through pipelineFile->Finish;
@@ -1809,15 +1890,34 @@ bool idCommonLocal::SaveGame( const char* saveName )
 	const bool saveGateLine = com_gateLines.GetBool();
 	const uint64 saveStartUs = saveGateLine ? Sys_Microseconds() : 0;
 
-	// Make sure the file is writable and the contents are cleared out (Set to write from the start of file)
+	// Defer zlib + 128 KiB block MD5 compression to the existing "Savegame" thread for all saves
+	// (including com_gateLines 1 and g_testSaveOverflow stream) so tests measure the shipped path.
+	const bool useDeferredCompress = true;
+
+	// Mark save in progress and clear buffers (set to write from the start of file)
+	saveInProgress = true;
+	saveGuard.ownSave = true;
+	saveFile.type &= ~SAVEGAMEFILE_DEFERRED_COMPRESS;
 	saveFile.MakeWritable();
 	saveFile.Clear( false );
 	stringsFile.MakeWritable();
 	stringsFile.Clear( false );
 
-	// Setup the save pipeline
-	pipelineFile = new( TAG_SAVEGAMES ) idFile_SaveGamePipelined();
-	pipelineFile->OpenForWriting( &saveFile );
+	// Pre-allocate once from the previous save's high-water mark to avoid mid-save regrowth copies
+	// while still releasing all RAM immediately via Clear(true) on save completion.
+	const int preAllocSave = idMath::ClampInt( 4 * 1024 * 1024, 16 * 1024 * 1024,
+		( lastSaveRawBytes > 0 ) ? ( lastSaveRawBytes + ( lastSaveRawBytes >> 2 ) ) : ( 8 * 1024 * 1024 ) );
+	const int preAllocStrings = idMath::ClampInt( 512 * 1024, MAX_SAVEGAME_STRING_TABLE_SIZE,
+		( lastSaveStringsBytes > 0 ) ? ( lastSaveStringsBytes + ( lastSaveStringsBytes >> 2 ) ) : ( 1024 * 1024 ) );
+	saveFile.PreAllocate( preAllocSave );
+	stringsFile.PreAllocate( preAllocStrings );
+
+	if( !useDeferredCompress )
+	{
+		// Setup the synchronous save pipeline
+		pipelineFile = new( TAG_SAVEGAMES ) idFile_SaveGamePipelined();
+		pipelineFile->OpenForWriting( &saveFile );
+	}
 
 	// Write SaveGame Header:
 	// Game Name / Version / Map Name / Persistant Player Info
@@ -1846,6 +1946,12 @@ bool idCommonLocal::SaveGame( const char* saveName )
 
 	game->GetServerInfo().WriteToFileHandle( &saveFile );
 
+	if( useDeferredCompress )
+	{
+		saveFile.deferredCompressOffset = saveFile.Length();
+		saveFile.type |= SAVEGAMEFILE_DEFERRED_COMPRESS;
+	}
+
 	// let the game save its state
 	//puncho start - P2b.1.10k: a save past the stream or string table limit is refused, not fatal. Finish joins the
 	// compressor whatever the game answered; the stream is tested again on its final compressed length, since Close saw
@@ -1854,29 +1960,62 @@ bool idCommonLocal::SaveGame( const char* saveName )
 	// as that save's HandleCommonErrors does, then runs the success tail
 	int storeBytes = 0;
 	int objectBytes = 0;
-	const bool fits = game->SaveGame( pipelineFile, &stringsFile, storeBytes, objectBytes );
+	idFile* gameSaveStream = useDeferredCompress ? ( idFile* )&saveFile : ( idFile* )pipelineFile;
+	const bool fits = game->SaveGame( gameSaveStream, &stringsFile, storeBytes, objectBytes );
 
-	pipelineFile->Finish();
+	int streamBytes = 0;
+	if( useDeferredCompress )
+	{
+		streamBytes = saveFile.Length() - saveFile.deferredCompressOffset;
+	}
+	else
+	{
+		pipelineFile->Finish();
+		streamBytes = pipelineFile->Length();
+	}
 	const uint64 saveUs = saveGateLine ? Sys_Microseconds() - saveStartUs : 0;	//puncho - P2b.0.1g (M3)
 
-	const int streamBytes = pipelineFile->Length();
-	if( !fits || streamBytes > MIN_SAVEGAME_SIZE_BYTES )
+	if( !fits || ( !useDeferredCompress && streamBytes > MIN_SAVEGAME_SIZE_BYTES ) )
 	{
-		if( objectBytes > 0 || streamBytes > MIN_SAVEGAME_SIZE_BYTES )	//puncho - R7.7 (E-HALO-21): a refusal before any object was written (the console's) has printed its own reason
+		if( objectBytes > 0 || ( !useDeferredCompress && streamBytes > MIN_SAVEGAME_SIZE_BYTES ) )	//puncho - R7.7 (E-HALO-21): a refusal before any object was written (the console's) has printed its own reason
 		{
-			Warning( "save refused: stream %d (compressed) strings %d store %d objects %d (limits %d/%d)", streamBytes, stringsFile.Length(), storeBytes, objectBytes, MIN_SAVEGAME_SIZE_BYTES, MAX_SAVEGAME_STRING_TABLE_SIZE );
+			Warning( "save refused: stream %d (%s) strings %d store %d objects %d (limits %d/%d)",
+				streamBytes, useDeferredCompress ? "uncompressed" : "compressed",
+				stringsFile.Length(), storeBytes, objectBytes, MIN_SAVEGAME_SIZE_BYTES, MAX_SAVEGAME_STRING_TABLE_SIZE );
 		}
-		delete pipelineFile;
-		pipelineFile = NULL;
-		Dialog().ShowSaveIndicator( false );
-		if( !insideExecuteMapChange )
+		if( pipelineFile != NULL )
+		{
+			delete pipelineFile;
+			pipelineFile = NULL;
+		}
+		saveFile.type &= ~SAVEGAMEFILE_DEFERRED_COMPRESS;
+		saveFile.Clear( true );
+		stringsFile.Clear( true );
+		saveInProgress = false;
+		asyncSaveInFlight = false;
+		pendingSaveGateLine = false;
+		pendingSavedPrintName.Clear();
+		saveGuard.ownSave = false;
+		if( !isAsyncAutosave )
+		{
+			Dialog().ShowSaveIndicator( false );
+			saveGuard.ownIndicator = false;
+		}
+		if( !insideExecuteMapChange && !isAsyncAutosave )
 		{
 			renderSystem->EndAutomaticBackgroundSwaps();
+			saveGuard.ownBgSwaps = false;
 		}
-		syncNextGameFrame = true;
+		if( !isAsyncAutosave )
+		{
+			syncNextGameFrame = true;
+		}
 		return false;
 	}
 	//puncho end
+
+	lastSaveRawBytes = saveFile.Length();
+	lastSaveStringsBytes = stringsFile.Length();
 
 	idSaveGameDetails gameDetails;
 	game->GetSaveGameDetails( gameDetails );
@@ -1891,32 +2030,53 @@ bool idCommonLocal::SaveGame( const char* saveName )
 	files.Append( &stringsFile );
 	files.Append( &saveFile );
 
-	//puncho - P2b.0.1g (M3): stream is the final compressed length after Finish. SaveGame.cpp's 4 MB check reads the
-	// compressed length before Finish, so the final value can be larger. Capture it before SaveGameSync's completion
-	// (OnSaveCompleted) deletes pipelineFile.
-	const int saveStreamBytes = saveGateLine ? pipelineFile->Length() : 0;
-	const int saveStringBytes = saveGateLine ? stringsFile.Length() : 0;
-
-	const saveGameHandle_t saveHandle = session->SaveGameSync( gameDetails.slotName, files, gameDetails );
-
-	//puncho start - P2b.0.1g (M3): wsto is the world store chunk's length, which idWorldStore::Save checked against
-	// MAX_WORLD_BYTES (mapGameStats_t::recordBytes); no line for a save that never started (handle 0)
-	if( saveGateLine && saveHandle != 0 )
+	lastSaveError = SAVEGAME_E_NONE;
+	pendingSaveStringsBytes = stringsFile.Length();
+	pendingSaveStoreBytes = storeBytes;
+	pendingSaveObjectBytes = objectBytes;
+	pendingSaveGateLine = saveGateLine;
+	pendingSaveUs = saveUs;
+	pendingSaveWstoBytes = 0;
+	if( saveGateLine )
 	{
 		mapGameStats_t stats = {};
 		game->GetMapStats( stats );
-		Printf( "SAVE %s stream %d strings %d wsto %d ms %.3f\n", gameDetails.slotName.c_str(), saveStreamBytes, saveStringBytes, stats.recordBytes, saveUs * 0.001 );
+		pendingSaveWstoBytes = stats.recordBytes;
 	}
-	//puncho end
+	pendingSavedPrintName.Clear();
 
-	if( !insideExecuteMapChange )
+	// Transfer save ownership & save indicator ownership to SaveGameAsync/SaveGameSync -> OnSaveCompleted.
+	saveGuard.ownSave = false;
+	saveGuard.ownIndicator = false;
+
+	const saveGameHandle_t saveHandle = isAsyncAutosave
+		? session->SaveGameAsync( gameDetails.slotName, files, gameDetails )
+		: session->SaveGameSync( gameDetails.slotName, files, gameDetails );
+
+	if( saveHandle == 0 )
+	{
+		saveGuard.ownSave = true;
+		saveGuard.ownIndicator = !isAsyncAutosave;
+		pendingSaveGateLine = false;
+		pendingSavedPrintName.Clear();
+	}
+	else if( isAsyncAutosave && saveInProgress )
+	{
+		asyncSaveInFlight = true;
+	}
+
+	if( !insideExecuteMapChange && !isAsyncAutosave )
 	{
 		renderSystem->EndAutomaticBackgroundSwaps();
+		saveGuard.ownBgSwaps = false;
 	}
 
-	syncNextGameFrame = true;
+	if( !isAsyncAutosave )
+	{
+		syncNextGameFrame = true;
+	}
 
-	return true;
+	return isAsyncAutosave ? ( saveHandle != 0 ) : ( saveHandle != 0 && lastSaveError == SAVEGAME_E_NONE );
 }
 
 //puncho start - MP-A5 (K44)
@@ -2070,6 +2230,8 @@ bool idCommonLocal::LoadGame( const char* saveName )
 		return false;
 	}
 
+	DrainPendingSave();
+
 	bool found = false;
 	const saveGameDetailsList_t& sgdl = session->GetSaveGameManager().GetEnumeratedSavegames();
 	for( int i = 0; i < sgdl.Num(); i++ )
@@ -2135,6 +2297,12 @@ bool idCommonLocal::LoadGame( const char* saveName )
 		return true;
 	}
 	mapSpawnData.savegameFile = NULL;
+	mapSpawnData.stringTableFile = NULL;
+	if( !saveInProgress )
+	{
+		saveFile.Clear( true );
+		stringsFile.Clear( true );
+	}
 	if( wipeForced )
 	{
 		ClearWipe();
@@ -2212,6 +2380,11 @@ bool HandleCommonErrors( const idSaveLoadParms& parms )
 		common->Dialog().AddDialog( GDM_INCOMPATIBLE_NEWER_SAVE, DIALOG_CONTINUE, NULL, NULL, false );
 		return true;
 	}
+	else if( parms.GetError() & SAVEGAME_E_OVERSIZED )
+	{
+		// Refusal warning is emitted by OnSaveCompleted; do not pop a pausing storage dialog.
+		return true;
+	}
 
 	return false;
 }
@@ -2223,11 +2396,40 @@ idCommonLocal::OnSaveCompleted
 */
 void idCommonLocal::OnSaveCompleted( idSaveLoadParms& parms )
 {
-	assert( pipelineFile != NULL );
-	delete pipelineFile;
-	pipelineFile = NULL;
+	assert( saveInProgress || pipelineFile != NULL );
+	if( pipelineFile != NULL )
+	{
+		delete pipelineFile;
+		pipelineFile = NULL;
+	}
+	saveFile.type &= ~SAVEGAMEFILE_DEFERRED_COMPRESS;
+	saveFile.Clear( true );
+	stringsFile.Clear( true );
+	saveInProgress = false;
+	asyncSaveInFlight = false;
+	lastSaveError = parms.GetError();
 
-	if( parms.GetError() == SAVEGAME_E_NONE )
+	if( ( parms.GetError() & SAVEGAME_E_OVERSIZED ) != 0 )
+	{
+		Warning( "save refused: stream %d (compressed) strings %d store %d objects %d (limits %d/%d)",
+			parms.compressedStreamBytes, pendingSaveStringsBytes, pendingSaveStoreBytes,
+			pendingSaveObjectBytes, MIN_SAVEGAME_SIZE_BYTES, MAX_SAVEGAME_STRING_TABLE_SIZE );
+	}
+	else if( pendingSaveGateLine && parms.GetError() == SAVEGAME_E_NONE )
+	{
+		Printf( "SAVE %s stream %d strings %d wsto %d ms %.3f\n",
+			parms.description.slotName.c_str(), parms.compressedStreamBytes,
+			pendingSaveStringsBytes, pendingSaveWstoBytes, pendingSaveUs * 0.001 );
+	}
+
+	if( parms.GetError() == SAVEGAME_E_NONE && !pendingSavedPrintName.IsEmpty() )
+	{
+		common->Printf( "Saved: %s\n", pendingSavedPrintName.c_str() );
+	}
+	pendingSaveGateLine = false;
+	pendingSavedPrintName.Clear();
+
+	if( parms.GetError() == SAVEGAME_E_NONE && game != NULL )
 	{
 		game->Shell_UpdateSavedGames();
 	}
@@ -2349,6 +2551,12 @@ void idCommonLocal::OnLoadFilesCompleted( idSaveLoadParms& parms )
 						{
 							// as below: left set, every later save and load was refused without a word until a restart
 							mapSpawnData.savegameFile = NULL;
+							mapSpawnData.stringTableFile = NULL;
+							if( !saveInProgress )
+							{
+								saveFile.Clear( true );
+								stringsFile.Clear( true );
+							}
 							return;
 						}
 						session->UpdateMatchParms( matchParameters );
@@ -2361,6 +2569,12 @@ void idCommonLocal::OnLoadFilesCompleted( idSaveLoadParms& parms )
 	}
 	// If we got here then we didn't actually load the save game for some reason
 	mapSpawnData.savegameFile = NULL;
+	mapSpawnData.stringTableFile = NULL;
+	if( !saveInProgress )
+	{
+		saveFile.Clear( true );
+		stringsFile.Clear( true );
+	}
 }
 
 /*
@@ -2423,7 +2637,14 @@ CONSOLE_COMMAND_SHIP( saveGame, "saves a game", NULL )
 	const char* savename = ( args.Argc() > 1 ) ? args.Argv( 1 ) : "quick";
 	if( commonLocal.SaveGame( savename ) )
 	{
-		common->Printf( "Saved: %s\n", savename );
+		if( commonLocal.IsAsyncSaveInFlight() )
+		{
+			commonLocal.SetPendingSavedPrintName( savename );
+		}
+		else
+		{
+			common->Printf( "Saved: %s\n", savename );
+		}
 	}
 }
 
@@ -2462,7 +2683,14 @@ static void DleRunHeldSave( int id )
 	dleSaveRefusedBusy = false;
 	if( commonLocal.SaveGame( slot ) )
 	{
-		common->Printf( "Saved: %s\n", slot.c_str() );
+		if( commonLocal.IsAsyncSaveInFlight() )
+		{
+			commonLocal.SetPendingSavedPrintName( slot.c_str() );
+		}
+		else
+		{
+			common->Printf( "Saved: %s\n", slot.c_str() );
+		}
 		return;
 	}
 

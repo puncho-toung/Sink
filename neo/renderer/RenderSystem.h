@@ -747,7 +747,22 @@ struct renderHitchCounters_t
 	uint64	gpuTexAllocs;
 };
 
+struct renderHitchPhaseCounters_t
+{
+	uint64	swapAcquireUs;
+	uint64	ssrRtUs;
+	uint64	rbCmdsUs;
+	uint64	presentUs;
+	uint64	cinematicUs;
+};
+
 void	R_GetHitchCounters( renderHitchCounters_t& out );
+void	R_GetHitchPhaseCounters( renderHitchPhaseCounters_t& out );
+void	R_NoteSwapAcquireUs( uint64 us );
+void	R_NoteSsrRtUs( uint64 us );
+void	R_NoteRbCmdsUs( uint64 us );
+void	R_NotePresentUs( uint64 us );
+void	R_NoteCinematicUs( uint64 us );
 void	R_NotePipelineCompile( uint64 compileUs );
 void	R_SetPipelineWarmUpActive( bool active );
 bool	R_IsPipelineWarmUpActive();

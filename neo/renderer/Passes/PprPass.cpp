@@ -223,7 +223,7 @@ bool PprPass::PrevColorValidFor( int frameIndex, int renderWidth, int renderHeig
 		   && m_RenderSize[0] == renderWidth && m_RenderSize[1] == renderHeight && m_PrevColor;
 }
 
-static const int PPR_IDLE_RELEASE_FRAMES = 60;
+static const int PPR_IDLE_RELEASE_FRAMES = 1800;
 compile_time_assert( PPR_IDLE_RELEASE_FRAMES > NUM_FRAME_DATA );
 
 void PprPass::ReleaseOpaqueHistoryImages()

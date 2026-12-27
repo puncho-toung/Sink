@@ -42,6 +42,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 )
 #include "RenderWorld_lightgrid_local.h"
 #include "../framework/BinaryContainer.h"
+#include "../framework/FileSystem_smfpack.h"
 
 // ---- TRACK J ( WP-J28 ) ----
 // the rest of a bake switch after its name must be a number; anything else is refused with a warning
@@ -1948,6 +1949,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	runBounces( NULL );
 
 	// ---- TRACK J ( WP-J29 ): each light set alone, by rays, at its reference strength, within its reach ----
+	bool bakeWriteOk = false;
 	if( setBake.sets.Num() > 0 )
 	{
 		// Carbon Minor 7: prebuild per-area base floor atlases once (0 on invalid, floorHalf on valid)
@@ -2187,6 +2189,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		R_LightSetsCommit( tr.primaryWorld, setsBefore, true );
 		R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
 		tr.primaryWorld->LoadLightGridImages( true );
+		bakeWriteOk = gridRenamed;
 	}
 	else
 	{
@@ -2207,6 +2210,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	{
 		filename.Format( "%s.lightgrid", baseName.c_str() );
 		tr.primaryWorld->WriteLightGridsToFile( filename );
+		bakeWriteOk = r_lightGridWriteOk;
 		if( r_lightGridWriteOk )
 		{
 			R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
@@ -2229,4 +2233,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	//puncho - concurrency TB0/RA2-04: restores every setting the bake changed ( vsync and clear among them ), prints
 	// "bake phase" lines, frees the tables
 	R_BakeEnd( true );
+
+	if( bakeWriteOk )
+	{
+		FS_PackMapBakeToSmf( baseName.c_str(), SMF_BAKE_LIGHTGRID );
+	}
 }

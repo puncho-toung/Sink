@@ -231,6 +231,8 @@ idCommonLocal::idCommonLocal() :
 
 	saveFile = NULL;
 	stringsFile = NULL;
+	pipelineFile = NULL;
+	asyncSaveInFlight = false;
 
 	ClearWipe();
 }
@@ -242,13 +244,25 @@ idCommonLocal::Quit
 */
 void idCommonLocal::Quit()
 {
+	if( idLib::IsMainThread() )
+	{
+		gameThread.WaitForThread();
+	}
 	// don't try to shutdown if we are in a recursive error
 	if( !com_errorEntered )
 	{
+		if( session != NULL )
+		{
+			DrainPendingSave();
+		}
 		InputReplay_Shutdown();
 		//puncho - Optick capture commands: a capture still open is saved before the systems go
 		OptickCapture_Shutdown();
 		Shutdown();
+	}
+	else if( session != NULL && idLib::IsMainThread() )
+	{
+		session->GetSaveGameManager().CancelToTerminate();
 	}
 	Sys_Quit();
 }
@@ -1299,15 +1313,11 @@ void idCommonLocal::Init( int argc, const char* const* argv, const char* cmdline
 		// Allow the system to set a default lanugage
 		Sys_SetLanguageFromSystem();
 
-		// Pre-allocate our 20 MB save buffer here on time, instead of on-demand for each save....
-
+		// Save buffers are allocated on demand when saving/loading and freed immediately after completion.
 		saveFile.SetNameAndType( SAVEGAME_CHECKPOINT_FILENAME, SAVEGAMEFILE_BINARY );
-		saveFile.PreAllocate( MIN_SAVEGAME_SIZE_BYTES );
-
 		stringsFile.SetNameAndType( SAVEGAME_STRINGS_FILENAME, SAVEGAMEFILE_BINARY );
-		stringsFile.PreAllocate( MAX_SAVEGAME_STRING_TABLE_SIZE );
 
-		fileSystem->BeginLevelLoad( "_startup", saveFile.GetDataPtr(), saveFile.GetAllocated() );
+		fileSystem->BeginLevelLoad( "_startup", NULL, 0 );
 
 		// initialize the declaration manager
 		declManager->Init();
@@ -1702,6 +1712,10 @@ void idCommonLocal::Shutdown()
 		{
 			parallelJobManager->Shutdown();
 		}
+		if( session != NULL )
+		{
+			DrainPendingSave();
+		}
 		saveFile.Clear( true );
 		stringsFile.Clear( true );
 		CloseLogFile();
@@ -1741,6 +1755,11 @@ void idCommonLocal::Shutdown()
 				session->GetSaveGameManager().WaitForAllProcessors();
 			}
 		}
+	}
+
+	if( session != NULL )
+	{
+		DrainPendingSave();
 	}
 
 	// Kill any pending saves...
@@ -1921,6 +1940,10 @@ called on errors and game exits
 */
 void idCommonLocal::Stop( bool resetSession )
 {
+	if( idLib::IsMainThread() )
+	{
+		gameThread.WaitForThread();
+	}
 	ClearWipe();
 
 	// clear mapSpawned and demo playing flags
@@ -2034,6 +2057,7 @@ void idCommonLocal::LeaveGame()
 {
 	gameThread.WaitForThread();
 	gameThread.ClearSessionCommand();
+	DrainPendingSave();
 	game->ClearMapTransition();
 	loadTransition = 0;
 	transitionLoaded = false;

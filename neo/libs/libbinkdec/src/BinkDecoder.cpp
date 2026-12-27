@@ -46,11 +46,25 @@
 #include "BinkDecoder.h"
 #include "LogError.h"
 #include "FFmpeg_includes.h"
+#include <mutex>
+#include <string.h>
 
+static std::mutex s_binkInstancesMutex;
 std::vector<class BinkDecoder*> classInstances;
+
+static BinkDecoder* GetValidDecoder(BinkHandle &handle)
+{
+	std::lock_guard<std::mutex> lock(s_binkInstancesMutex);
+	if (!handle.isValid || handle.instanceIndex < 0 || handle.instanceIndex >= static_cast<int>(classInstances.size()))
+	{
+		return nullptr;
+	}
+	return classInstances[handle.instanceIndex];
+}
 
 static BinkHandle RegisterBinkInstance(BinkDecoder *newDecoder)
 {
+	std::lock_guard<std::mutex> lock(s_binkInstancesMutex);
 	BinkHandle newHandle;
 	newHandle.isValid = true;
 	newHandle.instanceIndex = -1;
@@ -115,41 +129,40 @@ BinkHandle Bink_OpenStream(const BinkStreamCallbacks &callbacks)
 
 void Bink_Close(BinkHandle &handle)
 {
-	if (handle.instanceIndex < 0 || handle.instanceIndex >= static_cast<int>(classInstances.size()))
+	BinkDecoder *decoderToDelete = nullptr;
 	{
-		// invalid handle
-		handle.instanceIndex = -1;
-		handle.isValid = false;
-		return;
+		std::lock_guard<std::mutex> lock(s_binkInstancesMutex);
+		if (handle.instanceIndex >= 0 && handle.instanceIndex < static_cast<int>(classInstances.size()))
+		{
+			decoderToDelete = classInstances[handle.instanceIndex];
+			classInstances[handle.instanceIndex] = 0;
+		}
 	}
-
-	if (!classInstances[handle.instanceIndex])
-	{
-		// invalid handle
-		handle.instanceIndex = -1;
-		handle.isValid = false;
-		return;
-	}
-
-	// close bink decoder
-	delete classInstances[handle.instanceIndex];
-	classInstances[handle.instanceIndex] = 0;
 
 	handle.instanceIndex = -1;
 	handle.isValid = false;
+
+	// close bink decoder outside lock
+	delete decoderToDelete;
 }
 
 uint32_t Bink_GetNumAudioTracks(BinkHandle &handle)
 {
-	if (handle.instanceIndex == -1)
+	BinkDecoder *decoder = GetValidDecoder(handle);
+	if (!decoder)
 		return 0;
-	else
-		return classInstances[handle.instanceIndex]->GetNumAudioTracks();
+	return decoder->GetNumAudioTracks();
 }
 
 AudioInfo Bink_GetAudioTrackDetails(BinkHandle &handle, uint32_t trackIndex)
 {
-	return classInstances[handle.instanceIndex]->GetAudioTrackDetails(trackIndex);
+	BinkDecoder *decoder = GetValidDecoder(handle);
+	if (!decoder)
+	{
+		AudioInfo empty = {};
+		return empty;
+	}
+	return decoder->GetAudioTrackDetails(trackIndex);
 }
 
 /* Get a frame's worth of audio data. 
@@ -160,44 +173,86 @@ AudioInfo Bink_GetAudioTrackDetails(BinkHandle &handle, uint32_t trackIndex)
  */
 uint32_t Bink_GetAudioData(BinkHandle &handle, uint32_t trackIndex, int16_t *data)
 {
-	return classInstances[handle.instanceIndex]->GetAudioData(trackIndex, data);
+	BinkDecoder *decoder = GetValidDecoder(handle);
+	if (!decoder)
+		return 0;
+	return decoder->GetAudioData(trackIndex, data);
 }
 
 uint32_t Bink_GetNumFrames(BinkHandle &handle)
 {
-	return classInstances[handle.instanceIndex]->GetNumFrames();
+	BinkDecoder *decoder = GetValidDecoder(handle);
+	if (!decoder)
+		return 0;
+	return decoder->GetNumFrames();
 }
 
 void Bink_GetFrameSize(BinkHandle &handle, uint32_t &width, uint32_t &height)
 {
-	width  = classInstances[handle.instanceIndex]->frameWidth;
-	height = classInstances[handle.instanceIndex]->frameHeight;
+	BinkDecoder *decoder = GetValidDecoder(handle);
+	if (!decoder)
+	{
+		width = 0;
+		height = 0;
+		return;
+	}
+	width  = decoder->frameWidth;
+	height = decoder->frameHeight;
 }
 
 uint32_t Bink_GetCurrentFrameNum(BinkHandle &handle)
 {
-	return classInstances[handle.instanceIndex]->GetCurrentFrameNum();
+	BinkDecoder *decoder = GetValidDecoder(handle);
+	if (!decoder)
+		return 0;
+	return decoder->GetCurrentFrameNum();
 }
 
 uint32_t Bink_GetNextFrame(BinkHandle &handle, YUVbuffer yuv)
 {
-	BinkDecoder *decoder = classInstances[handle.instanceIndex];
+	return Bink_GetNextFrameEx(handle, yuv, true);
+}
+
+uint32_t Bink_GetNextFrameEx(BinkHandle &handle, YUVbuffer yuv, bool decodeAudio)
+{
+	BinkDecoder *decoder = GetValidDecoder(handle);
+	if (!decoder)
+	{
+		return 0;
+	}
 
 	uint32_t frameIndex = decoder->GetCurrentFrameNum();
 
-	decoder->GetNextFrame(yuv);
+	decoder->GetNextFrame(yuv, decodeAudio);
 
 	return frameIndex;
 }
 
+uint32_t Bink_SeekToNearestKeyframe(BinkHandle &handle, uint32_t targetFrame)
+{
+	BinkDecoder *decoder = GetValidDecoder(handle);
+	if (!decoder)
+	{
+		return 0;
+	}
+
+	return decoder->SeekToNearestKeyframe(targetFrame);
+}
+
 float Bink_GetFrameRate(BinkHandle &handle)
 {
-	return classInstances[handle.instanceIndex]->GetFrameRate();
+	BinkDecoder *decoder = GetValidDecoder(handle);
+	if (!decoder)
+		return 0.0f;
+	return decoder->GetFrameRate();
 }
 
 void Bink_GotoFrame(BinkHandle &handle, uint32_t frameNum)
 {
-	classInstances[handle.instanceIndex]->GotoFrame(frameNum);
+	BinkDecoder *decoder = GetValidDecoder(handle);
+	if (!decoder)
+		return;
+	decoder->GotoFrame(frameNum);
 }
 
 BinkDecoder::BinkDecoder()
@@ -261,10 +316,66 @@ float BinkDecoder::GetFrameRate()
 	return (float)fpsDividend / (float)fpsDivider;
 }
 
+void BinkDecoder::ResetAudioState()
+{
+	for (uint32_t i = 0; i < audioTracks.size(); i++)
+	{
+		audioTracks[i]->first = true;
+		audioTracks[i]->bytesReadThisFrame = 0;
+		memset(audioTracks[i]->previous, 0, sizeof(audioTracks[i]->previous));
+	}
+}
+
 void BinkDecoder::GotoFrame(uint32_t frameNum)
 {
 	// seek to the desired frame (clamp to valid range)
 	currentFrame = (frameNum < nFrames) ? frameNum : nFrames;
+	ResetAudioState();
+	if (currentFrame < frames.size())
+	{
+		file.Seek(frames[currentFrame].offset);
+	}
+}
+
+uint32_t BinkDecoder::SeekToNearestKeyframe(uint32_t targetFrame)
+{
+	if (frames.empty())
+	{
+		return currentFrame;
+	}
+
+	const uint32_t maxFrame = static_cast<uint32_t>(frames.size()) - 1u;
+	const uint32_t target = (targetFrame < maxFrame) ? targetFrame : maxFrame;
+
+	if (target <= currentFrame)
+	{
+		return currentFrame;
+	}
+
+	uint32_t keyIdx = currentFrame;
+	for (uint32_t k = target; k > currentFrame; --k)
+	{
+		if (frames[k].keyFrame != 0)
+		{
+			keyIdx = k;
+			break;
+		}
+	}
+
+	if (keyIdx <= currentFrame)
+	{
+		return currentFrame;
+	}
+
+	if (!file.Seek(frames[keyIdx].offset))
+	{
+		return currentFrame;
+	}
+
+	currentFrame = keyIdx;
+	ResetAudioState();
+
+	return currentFrame;
 }
 
 bool BinkDecoder::Open(const std::string &fileName)
@@ -555,17 +666,18 @@ bool BinkDecoder::OpenCommon()
 	return true;
 }
 
-void BinkDecoder::GetNextFrame(YUVbuffer yuv)
+void BinkDecoder::GetNextFrame(YUVbuffer yuv, bool decodeAudio)
 {
-	if (currentFrame >= nFrames)
+	if (currentFrame >= nFrames || currentFrame >= frames.size())
 	{
 		return;
 	}
 
 	const uint32_t maxOutPlanes = (planes.size() < 3u) ? static_cast<uint32_t>(planes.size()) : 3u;
 
-	// seek to frame offset
-	if (!file.Seek(frames[currentFrame].offset))
+	// seek to frame offset if not already positioned there
+	const int64_t targetOffset = static_cast<int64_t>(frames[currentFrame].offset);
+	if ((file.Is_Eos() || file.GetPosition() != targetOffset) && !file.Seek(targetOffset))
 	{
 		for (uint32_t i = 0; i < maxOutPlanes; i++)
 		{
@@ -601,7 +713,17 @@ void BinkDecoder::GetNextFrame(YUVbuffer yuv)
 
 		frameSize -= 4u + audioPacketSize;
 
-		if (audioPacketSize >= 4u)
+		if (!decodeAudio)
+		{
+			audioTracks[trackIndex]->first = true;
+			memset(audioTracks[trackIndex]->previous, 0, sizeof(audioTracks[trackIndex]->previous));
+			if (audioPacketSize > 0u && !file.Skip(static_cast<int64_t>(audioPacketSize)))
+			{
+				frameSize = 0;
+				break;
+			}
+		}
+		else if (audioPacketSize >= 4u)
 		{
 			uint32_t nSamples = file.ReadUint32LE();
 			(void)nSamples;

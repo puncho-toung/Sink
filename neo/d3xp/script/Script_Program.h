@@ -535,6 +535,8 @@ private:
 	int											top_defs;
 	int											top_files;
 	bool										consoleCompiled;	//puncho - R7.7 (E-HALO-21): a console compile listed the pseudo-file "console"
+	mutable int									cachedRuntimeChecksum;
+	mutable bool								hasCachedRuntimeChecksum;
 
 	void										CompileStats();
 	byte*										ReserveDefMemory( int size );

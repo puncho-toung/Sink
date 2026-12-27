@@ -1068,35 +1068,10 @@ void R_LoadImage( const char* cname, byte** pic, int* width, int* height, ID_TIM
 	name.ToLower();
 	idStr ext;
 	name.ExtractFileExtension( ext );
-	idStr origName = name;
+	( void )usage;
 
 	// RB begin
-
-	// PBR HACK - look for the same file name that provides a _rmao[d] suffix and prefer it
-	// if it is available, otherwise
-	bool pbrImageLookup = false;
-	if( usage && *usage == TD_SPECULAR )
-	{
-		name.StripFileExtension();
-
-		if( name.StripTrailingOnce( "_s" ) )
-		{
-			name += "_rmao";
-
-			ext = "png";
-			name.DefaultFileExtension( ".png" );
-
-			pbrImageLookup = true;
-		}
-		else
-		{
-			name = origName;
-		}
-	}
-
-retry:
-
-	// try
+	// Legacy _s -> _rmao resolution is handled pre-hash in idImageManager::ImageFromFile.
 	if( !ext.IsEmpty() )
 	{
 		// try only the image with the specified extension: default .tga
@@ -1117,6 +1092,10 @@ retry:
 				// image with the specified extension was not found so try all extensions
 				for( i = 0; i < numImageLoaders; i++ )
 				{
+					if( !ext.Icmp( imageLoaders[i].ext ) )
+					{
+						continue;
+					}
 					name.SetFileExtension( imageLoaders[i].ext );
 					imageLoaders[i].ImageLoader( name.c_str(), pic, width, height, timestamp );
 
@@ -1132,24 +1111,6 @@ retry:
 						break;
 					}
 				}
-			}
-		}
-
-		if( pbrImageLookup )
-		{
-			if( ( pic && *pic == NULL ) || ( !pic && timestamp && *timestamp == FILE_NOT_FOUND_TIMESTAMP ) )
-			{
-				name = origName;
-				name.ExtractFileExtension( ext );
-
-				pbrImageLookup = false;
-				goto retry;
-			}
-
-			if( ( pic && *pic != NULL ) || ( !pic && timestamp && *timestamp != FILE_NOT_FOUND_TIMESTAMP ) )
-			{
-				idLib::Printf( "PBR hack: using '%s' instead of '%s'\n", name.c_str(), origName.c_str() );
-				*usage = TD_SPECULAR_PBR_RMAO;
 			}
 		}
 	}

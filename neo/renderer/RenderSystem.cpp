@@ -38,6 +38,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "ColorLut.h"
 // ---- END TRACK K ----
 
+#include <atomic>
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
 
@@ -1208,4 +1209,59 @@ bool R_GetMaterialBounceAlbedo( const idMaterial* material, float timeSec, const
 	}
 
 	return outAlbedo.x > 0.0f || outAlbedo.y > 0.0f || outAlbedo.z > 0.0f;
+}
+
+static std::atomic<uint64> g_hitchSwapAcquireUs( 0 );
+static std::atomic<uint64> g_hitchSsrRtUs( 0 );
+static std::atomic<uint64> g_hitchRbCmdsUs( 0 );
+static std::atomic<uint64> g_hitchPresentUs( 0 );
+static std::atomic<uint64> g_hitchCinematicUs( 0 );
+
+void R_GetHitchPhaseCounters( renderHitchPhaseCounters_t& out )
+{
+	out.swapAcquireUs = g_hitchSwapAcquireUs.load( std::memory_order_relaxed );
+	out.ssrRtUs = g_hitchSsrRtUs.load( std::memory_order_relaxed );
+	out.rbCmdsUs = g_hitchRbCmdsUs.load( std::memory_order_relaxed );
+	out.presentUs = g_hitchPresentUs.load( std::memory_order_relaxed );
+	out.cinematicUs = g_hitchCinematicUs.load( std::memory_order_relaxed );
+}
+
+void R_NoteSwapAcquireUs( uint64 us )
+{
+	if( us > 0 )
+	{
+		g_hitchSwapAcquireUs.fetch_add( us, std::memory_order_relaxed );
+	}
+}
+
+void R_NoteSsrRtUs( uint64 us )
+{
+	if( us > 0 )
+	{
+		g_hitchSsrRtUs.fetch_add( us, std::memory_order_relaxed );
+	}
+}
+
+void R_NoteRbCmdsUs( uint64 us )
+{
+	if( us > 0 )
+	{
+		g_hitchRbCmdsUs.fetch_add( us, std::memory_order_relaxed );
+	}
+}
+
+void R_NotePresentUs( uint64 us )
+{
+	if( us > 0 )
+	{
+		g_hitchPresentUs.fetch_add( us, std::memory_order_relaxed );
+	}
+}
+
+void R_NoteCinematicUs( uint64 us )
+{
+	if( us > 0 )
+	{
+		g_hitchCinematicUs.fetch_add( us, std::memory_order_relaxed );
+	}
 }

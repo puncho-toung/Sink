@@ -100,6 +100,8 @@ float      Bink_GetFrameRate         (BinkHandle &handle);
 uint32_t   Bink_GetNumFrames         (BinkHandle &handle);
 uint32_t   Bink_GetCurrentFrameNum   (BinkHandle &handle);
 uint32_t   Bink_GetNextFrame         (BinkHandle &handle, YUVbuffer yuv);
+uint32_t   Bink_GetNextFrameEx       (BinkHandle &handle, YUVbuffer yuv, bool decodeAudio);
+uint32_t   Bink_SeekToNearestKeyframe(BinkHandle &handle, uint32_t targetFrame);
 void       Bink_GotoFrame            (BinkHandle &handle, uint32_t frameNum);
 
 // for internal use only
@@ -154,7 +156,8 @@ class BinkDecoder
 		uint32_t GetNumFrames();
 		uint32_t GetCurrentFrameNum();
 		float GetFrameRate();
-		void GetNextFrame(YUVbuffer yuv);
+		void GetNextFrame(YUVbuffer yuv, bool decodeAudio = true);
+		uint32_t SeekToNearestKeyframe(uint32_t targetFrame);
 		void GotoFrame(uint32_t frameNum);
 
 		AudioInfo GetAudioTrackDetails(uint32_t trackIndex);
@@ -227,6 +230,7 @@ class BinkDecoder
 		bool CreateAudioTrack(uint32_t sampleRate, uint16_t flags);
 		void AudioPacket(uint32_t trackIndex, uint32_t packetSize);
 		void DecodeAudioBlock(uint32_t trackIndex, BinkCommon::BitReader &bits);
+		void ResetAudioState();
 };
 
 #endif

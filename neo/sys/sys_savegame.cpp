@@ -79,6 +79,7 @@ const char* saveGameErrorStrings[ SAVEGAME_E_NUM ] =
 	ASSERT_ENUM_STRING_BITFIELD( SAVEGAME_E_PROFILE_TOO_BIG,					11 ),
 	ASSERT_ENUM_STRING_BITFIELD( SAVEGAME_E_DISC_SWAP,							12 ),
 	ASSERT_ENUM_STRING_BITFIELD( SAVEGAME_E_INCOMPATIBLE_NEWER_VERSION,			13 ),
+	ASSERT_ENUM_STRING_BITFIELD( SAVEGAME_E_OVERSIZED,							14 ),
 };
 
 CONSOLE_COMMAND( savegamePrintErrors, "Prints error code corresponding to each bit", 0 )
@@ -306,6 +307,7 @@ void idSaveLoadParms::Init()
 	pattern = "";
 	postPattern = "";
 	requiredSpaceInBytes = 0;
+	compressedStreamBytes = 0;
 	description.Clear();
 	detailList.Clear();
 	callbackSignal.Clear();

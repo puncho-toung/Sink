@@ -1417,22 +1417,12 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		else
 		{
 			opts.textureType = DTT_2D;
-			R_LoadImageProgram( GetName(), NULL, NULL, NULL, &sourceFileTime, &usage );
+			R_LoadImageProgram( GetName(), NULL, NULL, NULL, &sourceFileTime, NULL );
 		}
 	}
 
-	// RB: PBR HACK - RMAO maps should end with _rmao insted of _s
-	if( usage == TD_SPECULAR_PBR_RMAO )
-	{
-		idStr baseName = imgName;
-		baseName.StripFileExtension();
-
-		if( baseName.StripTrailingOnce( "_s" ) )
-		{
-			imgName = baseName + "_rmao";
-		}
-	}
-	else if( usage == TD_SPECULAR && imgName.Icmp( "_defaultRmao" ) != 0 && imgName.Icmp( "_black" ) != 0 )
+	// Legacy _s -> _rmao resolution is performed pre-hash in idImageManager::ImageFromFile.
+	if( usage == TD_SPECULAR && imgName.Icmp( "_defaultRmao" ) != 0 && imgName.Icmp( "_black" ) != 0 )
 	{
 		static std::mutex legacySpecWarnMutex;
 		static std::unordered_set<std::string> legacySpecWarned;
@@ -1845,7 +1835,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 			byte* pic;
 
 			// load the full specification, and perform any image program calculations
-			R_LoadImageProgram( GetName(), &pic, &width, &height, &sourceFileTime, &usage );
+			R_LoadImageProgram( GetName(), &pic, &width, &height, &sourceFileTime, NULL );
 
 			if( pic == NULL )
 			{

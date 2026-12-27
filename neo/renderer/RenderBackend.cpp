@@ -779,6 +779,9 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	{
 		return;
 	}
+	const uint64 rbCmdsStartUs = Sys_Microseconds();
+	renderHitchPhaseCounters_t rbPhaseBefore = {};
+	R_GetHitchPhaseCounters( rbPhaseBefore );
 	if( unlikely( skinProfileMode > 0 ) )
 	{
 		SkinProfileBeginBackendFrame();
@@ -930,7 +933,23 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	{
 		MarkBackendPass( BP_END );
 	}
+	const uint64 rbCmdsEndUs = Sys_Microseconds();
+	if( rbCmdsEndUs > rbCmdsStartUs )
+	{
+		renderHitchPhaseCounters_t rbPhaseAfter = {};
+		R_GetHitchPhaseCounters( rbPhaseAfter );
+		const uint64 nestedRtUs = ( rbPhaseAfter.ssrRtUs >= rbPhaseBefore.ssrRtUs ) ? ( rbPhaseAfter.ssrRtUs - rbPhaseBefore.ssrRtUs ) : 0;
+		const uint64 totalRbUs = rbCmdsEndUs - rbCmdsStartUs;
+		const uint64 exclRbUs = ( totalRbUs > nestedRtUs ) ? ( totalRbUs - nestedRtUs ) : 0;
+		R_NoteRbCmdsUs( exclRbUs );
+	}
+	const uint64 presentStartUs = rbCmdsEndUs;
 	GL_EndFrame();
+	const uint64 presentEndUs = Sys_Microseconds();
+	if( presentEndUs > presentStartUs )
+	{
+		R_NotePresentUs( presentEndUs - presentStartUs );
+	}
 	//puncho
 	if( concurrencyStats )
 	{

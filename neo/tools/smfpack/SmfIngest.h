@@ -18,7 +18,7 @@ ingestors for standalone smfpack.
 #include <string>
 #include <vector>
 
-#include "SmfFormat.h"
+#include "../../idlib/containers/SmfFormat.h"
 
 namespace smfpack
 {

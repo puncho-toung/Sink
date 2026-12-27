@@ -1244,13 +1244,21 @@ int idFile_Memory::Write( const void* buffer, int len )
 			common->Error( "idFile_Memory::Write: exceeded maximum size %" PRIuSIZE "", maxSize );
 			return 0;
 		}
-		const size_t gran = ( granularity > 0 ) ? ( size_t )granularity : 16384;
-		const size_t deficit = needed - allocated;
-		const size_t chunks = 1 + ( deficit / gran );
+		const size_t gran = ( granularity > 0 ) ? ( size_t )granularity : 16384u;
+		const size_t maxGrowStep = 2u * 1024u * 1024u; // cap overshoot <= 2 MiB on low-RAM systems
+		const size_t geoStep = Min( Max( allocated, gran ), maxGrowStep );
+		const size_t target = ( allocated <= SIZE_MAX - geoStep ) ? Max( needed, allocated + geoStep ) : needed;
+		size_t deficit = target - allocated;
+		size_t chunks = 1u + ( ( deficit - 1u ) / gran );
 		if( chunks > ( SIZE_MAX - allocated ) / gran )
 		{
-			common->Error( "idFile_Memory::Write: allocation overflow" );
-			return 0;
+			deficit = needed - allocated;
+			chunks = 1u + ( ( deficit - 1u ) / gran );
+			if( chunks > ( SIZE_MAX - allocated ) / gran )
+			{
+				common->Error( "idFile_Memory::Write: allocation overflow" );
+				return 0;
+			}
 		}
 		const size_t newAllocated = allocated + chunks * gran;
 		char* newPtr = ( char* )Mem_AllocAligned( newAllocated, allocAlign, TAG_IDFILE );

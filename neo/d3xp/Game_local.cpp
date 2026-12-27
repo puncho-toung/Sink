@@ -641,9 +641,9 @@ bool idGameLocal::SaveGame( idFile* f, idFile* strings, int& storeBytes, int& ob
 #if defined( USE_SOUND_MIXER )
 	//puncho - DL3g (R-DL-5): the stream's version is the wire the details carry (BuildVersion.h's one switch): untagged
 	// BUILD_NUMBER until DL3r's codecs, then tagged, writes and reads together
-	idSaveGame savegame( f, strings, CurrentSaveWire() );
+	idSaveGame savegame( f, strings, CurrentSaveWire(), true );
 #else
-	idSaveGame savegame( f, strings, BUILD_NUMBER );
+	idSaveGame savegame( f, strings, BUILD_NUMBER, true );
 #endif
 
 	if( g_flushSave.GetBool() == true )
@@ -704,10 +704,29 @@ bool idGameLocal::SaveGame( idFile* f, idFile* strings, int& storeBytes, int& ob
 		savegame.WriteDict( &persistentPlayerInfo[ i ] );
 	}
 
-	for( i = 0; i < MAX_GENTITIES; i++ )
+	if( savegame.IsStreamTraced() )
 	{
-		savegame.WriteObject( entities[ i ] );
-		savegame.WriteInt( spawnIds[ i ] );
+		for( i = 0; i < MAX_GENTITIES; i++ )
+		{
+			savegame.WriteObject( entities[ i ] );
+			savegame.WriteInt( spawnIds[ i ] );
+		}
+	}
+	else
+	{
+		int pairBuf[ 512 ]; // 256 (objectIndex, spawnId) pairs = 2 KiB stack buffer
+		for( i = 0; i < MAX_GENTITIES; )
+		{
+			const int batch = Min( 256, MAX_GENTITIES - i );
+			for( int k = 0; k < batch; ++k )
+			{
+				const idEntity* slotEnt = entities[ i + k ];
+				pairBuf[ k * 2 + 0 ] = ( slotEnt != NULL ) ? savegame.GetObjectIndex( slotEnt ) : 0;
+				pairBuf[ k * 2 + 1 ] = spawnIds[ i + k ];
+			}
+			savegame.WriteBigIntArray( pairBuf, batch * 2 );
+			i += batch;
+		}
 	}
 
 	// There shouldn't be any non-replicated entities in SP,
@@ -794,10 +813,7 @@ bool idGameLocal::SaveGame( idFile* f, idFile* strings, int& storeBytes, int& ob
 	savegame.WriteBool( mapCycleLoaded );
 	//puncho start - identity (P1-A2, K13): the per-slot generations where the global spawnCount was
 	// (BUILD_NUMBER_SAVE_VERSION_SLOT_GENERATION)
-	for( i = 0; i < MAX_GENTITIES; i++ )
-	{
-		savegame.WriteInt( slotGen[ i ] );
-	}
+	savegame.WriteBigIntArray( slotGen, MAX_GENTITIES );
 	//puncho end
 
 	if( !locationEntities )

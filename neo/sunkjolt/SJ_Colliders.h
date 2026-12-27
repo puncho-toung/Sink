@@ -37,7 +37,9 @@ public:
 	bool CanLiftRigid( std::uint64_t rigidSerial, float carrierMass, float strengthMod ) const;
 
 	// SJ2 deterministic state snapshot / restore.
+	bool BuildStateBlob( const JPH::PhysicsSystem& physics, std::vector<std::uint8_t>& outBlob ) const;
 	bool SaveStateBlob( const JPH::PhysicsSystem& physics, std::uint8_t* buffer, std::size_t capacity, std::size_t& outSize ) const;
+	bool SaveStateBlobStream( const JPH::PhysicsSystem& physics, void ( *sink )( const void* data, std::size_t size, void* user ), void* user ) const;
 	bool RestoreStateBlob( JPH::PhysicsSystem& physics, JPH::BodyID groundBody, const std::uint8_t* data, std::size_t size, const char*& error );
 
 private:

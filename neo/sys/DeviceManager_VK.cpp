@@ -2290,11 +2290,17 @@ void DeviceManager_VK::BeginFrame()
 	vk::Semaphore acquireSem = m_AcquireSemaphores[m_AcquireSemaphoreIndex];
 	m_AcquireSemaphoreIndex = ( m_AcquireSemaphoreIndex + 1 ) % m_AcquireSemaphores.size();
 
+	const uint64 acqStartUs = Sys_Microseconds();
 	vk::Result res = m_VulkanDevice.acquireNextImageKHR( m_SwapChain,
 					 std::numeric_limits<uint64_t>::max(), // timeout
 					 acquireSem,
 					 vk::Fence(),
 					 &m_SwapChainIndex );
+	const uint64 acqEndUs = Sys_Microseconds();
+	if( acqEndUs > acqStartUs )
+	{
+		R_NoteSwapAcquireUs( acqEndUs - acqStartUs );
+	}
 
 	if( res == vk::Result::eErrorOutOfDateKHR )
 	{
@@ -2318,11 +2324,17 @@ void DeviceManager_VK::BeginFrame()
 			{
 				acquireSem = m_AcquireSemaphores[m_AcquireSemaphoreIndex];
 				m_AcquireSemaphoreIndex = ( m_AcquireSemaphoreIndex + 1 ) % m_AcquireSemaphores.size();
+				const uint64 retryAcqStartUs = Sys_Microseconds();
 				res = m_VulkanDevice.acquireNextImageKHR( m_SwapChain,
 					  std::numeric_limits<uint64_t>::max(), // timeout
 					  acquireSem,
 					  vk::Fence(),
 					  &m_SwapChainIndex );
+				const uint64 retryAcqEndUs = Sys_Microseconds();
+				if( retryAcqEndUs > retryAcqStartUs )
+				{
+					R_NoteSwapAcquireUs( retryAcqEndUs - retryAcqStartUs );
+				}
 			}
 		}
 	}

@@ -567,14 +567,12 @@ idAnimator::SaveJoints
 */
 void idAnimator::SaveJoints( idSaveGame* savefile ) const
 {
-	for( int i = 0; i < numJoints; i++ )
+	if( numJoints <= 0 )
 	{
-		float* data = joints[i].ToFloatPtr();
-		for( int j = 0; j < 12; j++ )
-		{
-			savefile->WriteFloat( data[j] );
-		}
+		return;
 	}
+	// idJointMat is 12 contiguous floats (assert_sizeof( idJointMat, 4*3*4 ) in JointTransform.h)
+	savefile->WriteBigFloatArray( joints[0].ToFloatPtr(), numJoints * 12 );
 }
 
 /*

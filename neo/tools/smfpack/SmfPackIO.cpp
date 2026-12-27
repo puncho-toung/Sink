@@ -722,6 +722,53 @@ bool AtomicFileWriter::Commit( std::string& err )
 		{
 			break;
 		}
+		// Windows 10 RS1+ NTFS POSIX-semantics atomic rename: allows replacing a live-mounted
+		// .smf pack while open read handles (FILE_SHARE_DELETE) continue reading the old inode.
+		if( attempt == 0 )
+		{
+			HANDLE hTmp = CreateFileW(
+				wTmp.c_str(),
+				DELETE | SYNCHRONIZE,
+				FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+				nullptr,
+				OPEN_EXISTING,
+				FILE_ATTRIBUTE_NORMAL,
+				nullptr );
+			if( hTmp != INVALID_HANDLE_VALUE )
+			{
+				struct SmfFileRenameInfoEx
+				{
+					DWORD  Flags;
+					HANDLE RootDirectory;
+					DWORD  FileNameLength;
+					WCHAR  FileName[1];
+				};
+				constexpr DWORD kReplaceIfExists = 0x00000001u;
+				constexpr DWORD kPosixSemantics  = 0x00000002u;
+				constexpr int   kFileRenameInfoExClass = 22;
+				const size_t nameBytes = wFinal.size() * sizeof( WCHAR );
+				const size_t bufBytes  = std::max<size_t>(
+					sizeof( SmfFileRenameInfoEx ),
+					offsetof( SmfFileRenameInfoEx, FileName ) + nameBytes + sizeof( WCHAR ) );
+				std::vector<uint8_t> renameBuf( bufBytes, 0u );
+				auto* info = reinterpret_cast<SmfFileRenameInfoEx*>( renameBuf.data() );
+				info->Flags          = kReplaceIfExists | kPosixSemantics;
+				info->RootDirectory  = nullptr;
+				info->FileNameLength = static_cast<DWORD>( nameBytes );
+				std::memcpy( info->FileName, wFinal.data(), nameBytes );
+				const BOOL posixOk = SetFileInformationByHandle(
+					hTmp,
+					static_cast<FILE_INFO_BY_HANDLE_CLASS>( kFileRenameInfoExClass ),
+					info,
+					static_cast<DWORD>( bufBytes ) );
+				CloseHandle( hTmp );
+				if( posixOk )
+				{
+					moved = true;
+					break;
+				}
+			}
+		}
 		Sleep( 15 );
 	}
 	if( !moved )

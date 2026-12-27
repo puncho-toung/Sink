@@ -36,15 +36,19 @@ struct AcousticGpuConstants
 	float	duration;
 	float	irradianceMinDistance;
 	float	scalar;					// (4.0f * idMath::PI) / (float)numRays
-	uint32	histProbeStride;		// 12u * numBins
+	uint32	histProbeStride;		// 2u * 12u * numBins (lo limbs, then hi limbs)
 	uint32	numTris;
 	uint32	numMaterials;
 	uint32	seedLo;					// 0x85A308D3u
 	uint32	seedHi;					// 0x243F6A88u
-	uint32	flags;					// 0u
+	uint32	flags;					// bit 0: ACOUSTIC_GPU_FLAG_ACCUMULATE
 	uint32	pad0;					// 0u
+	uint32	rayOffset;
+	uint32	rayCount;
+	uint32	pad1;
+	uint32	pad2;
 };
-static_assert( sizeof( AcousticGpuConstants ) == 64, "AcousticGpuConstants must be 64 bytes" );
+static_assert( sizeof( AcousticGpuConstants ) == 80, "AcousticGpuConstants must be 80 bytes" );
 
 struct AcousticGpuTri
 {
@@ -90,6 +94,7 @@ static_assert( sizeof( idVec4 ) == 16, "idVec4 must be 16 bytes" );
 
 static const uint32 ACOUSTIC_GPU_SEED_LO = 0x85A308D3u;
 static const uint32 ACOUSTIC_GPU_SEED_HI = 0x243F6A88u;
+static const uint32 ACOUSTIC_GPU_FLAG_ACCUMULATE = 1u;
 static const int    ACOUSTIC_GPU_BASE_BINS = 208;
 static const uint32 ACOUSTIC_GPU_BASE_SHARED_MEMORY = 20480u;	// 20 KiB (USE_EXTENDED_BINS=0: 19,968 B LDS)
 static const uint32 ACOUSTIC_GPU_EXT_SHARED_MEMORY  = 40960u;	// 40 KiB (USE_EXTENDED_BINS=1: 39,936 B LDS)
@@ -544,13 +549,36 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 							 input.probes[p].radius * DOOM_TO_METERS );
 		}
 
-		// Steam Audio Sampling::generateSphereSamples(numRays) + order-1 SH coefficients
+		// Steam Audio Sampling::generateSphereSamples(numRays) + order-1 SH coefficients.
+		// Decorrelate upload order with a golden-ratio coprime stride so every 256-ray TDR calibration
+		// chunk samples all 360 deg of azimuth uniformly while preserving bit-exact RNG seeds and firstEscapeKey
+		// via the original ray index stored as an exact normal IEEE-754 float in listenerDirs[j].w.
+		auto gcdU32 = []( uint32 a, uint32 b ) -> uint32
+		{
+			while( b != 0u )
+			{
+				const uint32 t = a % b;
+				a = b;
+				b = t;
+			}
+			return a;
+		};
+		uint32 rayStride = ( numRays > 1 ) ? Max( 1u, ( uint32 )( ( ( uint64 )numRays * 2654435769ull ) >> 32 ) ) : 1u;
+		while( numRays > 1 && gcdU32( rayStride, ( uint32 )numRays ) != 1u )
+		{
+			if( ++rayStride >= ( uint32 )numRays )
+			{
+				rayStride = 1u;
+				break;
+			}
+		}
 		idList<idVec4, TAG_TOOLS> listenerDirs;
 		idList<idVec4, TAG_TOOLS> listenerCoeffs;
 		listenerDirs.SetNum( numRays );
 		listenerCoeffs.SetNum( numRays );
-		for( int i = 0; i < numRays; i++ )
+		for( int j = 0; j < numRays; j++ )
 		{
+			const int i = ( int )( ( ( uint64 )( uint32 )j * ( uint64 )rayStride ) % ( uint64 )( uint32 )numRays );
 			const float u = ( ( float )i + 0.5f ) / ( float )numRays;
 			const float v = AcousticGpu_Hammersley( i );
 			const float az = 2.0f * idMath::PI * u;
@@ -559,8 +587,8 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 			const float dx = horiz * cosf( az );
 			const float dy = h;
 			const float dz = horiz * -sinf( az );
-			listenerDirs[i].Set( dx, dy, dz, 0.0f );
-			listenerCoeffs[i].Set( 0.282095f,
+			listenerDirs[j].Set( dx, dy, dz, ( float )i );
+			listenerCoeffs[j].Set( 0.282095f,
 								   0.488603f * ( -dx ),
 								   0.488603f * dy,
 								   0.488603f * ( -dz ) );
@@ -676,6 +704,7 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 		if( !device->waitForIdle() )
 		{
 			state.deviceLost = true;
+			common->SetRefreshOnPrint( false );
 			common->Warning( "bakeAcoustics: Vulkan device lost during BLAS/TLAS build; falling back to CPU phonon.dll" );
 			return ACOUSTIC_GPU_FALLBACK;
 		}
@@ -699,8 +728,8 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 	}
 
 	// 4. Choose VRAM-bounded batch capacity and allocate CB / UAV / staging readback buffers with step-down.
-	//    When auto-batching (override <= 0), decouple buffer capacity (up to 512 probes) from per-submit dispatch
-	//    count so closed-loop timing can ramp up to full GPU SM occupancy while staying safely under WDDM TDR.
+	//    When auto-batching (override <= 0), cap batchCapacity at 256 probes and decouple probe parallelism
+	//    from per-submit ray chunk size so GPUs stay saturated while staying strictly under WDDM/Linux TDR.
 	int batchCapacity = 1;
 	if( input.batchProbesOverride > 0 )
 	{
@@ -709,9 +738,10 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 	}
 	else
 	{
-		batchCapacity = Max( 1, Min( 512, input.numProbes ) );
-
-		const uint64 bytesPerProbe = 2ull * ( 12ull * ( uint64 )numBins * sizeof( float ) + sizeof( AcousticGpuProbeStats ) );
+		batchCapacity = Max( 1, Min( 256, input.numProbes ) );
+	}
+	{
+		const uint64 bytesPerProbe = 2ull * ( 2ull * 12ull * ( uint64 )numBins * sizeof( uint32 ) + sizeof( AcousticGpuProbeStats ) );
 		uint64 budgetBytes = 128ull * 1024ull * 1024ull;
 		const int64_t availMB = deviceManager->QueryAvailableDeviceMemoryMB();
 		if( availMB > 0 )
@@ -742,11 +772,11 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 	bool batchAllocOk = false;
 	while( batchCapacity >= 1 )
 	{
-		const uint64 histBytes = ( uint64 )batchCapacity * 12ull * ( uint64 )numBins * sizeof( float );
+		const uint64 histBytes = ( uint64 )batchCapacity * 2ull * 12ull * ( uint64 )numBins * sizeof( uint32 );
 		const uint64 statsBytes = ( uint64 )batchCapacity * sizeof( AcousticGpuProbeStats );
 		{
 			DefaultMessageCallback::ScopedSoftErrors softErrors;
-			state.outHistBuffer      = AcousticGpu_CreateBuffer( device, "AcousticGpu/OutHist", histBytes, sizeof( float ), true, false, nvrhi::ResourceStates::UnorderedAccess );
+			state.outHistBuffer      = AcousticGpu_CreateBuffer( device, "AcousticGpu/OutHist", histBytes, sizeof( uint32 ), true, false, nvrhi::ResourceStates::UnorderedAccess );
 			state.outStatsBuffer     = AcousticGpu_CreateBuffer( device, "AcousticGpu/OutStats", statsBytes, sizeof( AcousticGpuProbeStats ), true, false, nvrhi::ResourceStates::UnorderedAccess );
 			state.stagingHistBuffer  = AcousticGpu_CreateReadbackBuffer( device, "AcousticGpu/StagingHist", histBytes );
 			state.stagingStatsBuffer = AcousticGpu_CreateReadbackBuffer( device, "AcousticGpu/StagingStats", statsBytes );
@@ -798,91 +828,183 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 		return ACOUSTIC_GPU_FALLBACK;
 	}
 
-	int currentBatch = batchCapacity;
-	if( input.batchProbesOverride <= 0 )
-	{
-		const uint64 effectiveBounces = Min( ( uint64 )input.numBounces, Max( 8ull, ( uint64 )ceilf( input.duration * 34.0f ) ) );
-		const uint64 estRayQueriesPerProbe = Max( 1ull, ( uint64 )input.numRays * effectiveBounces );
-		currentBatch = idMath::ClampInt( 1, batchCapacity, ( int )Min( ( uint64 )batchCapacity, Max( 1ull, 24000000ull / estRayQueriesPerProbe ) ) );
-	}
+	int currentBatch = ( input.batchProbesOverride > 0 ) ? batchCapacity : Min( batchCapacity, 128 );
+	const int minRayChunk = Min( 256, input.numRays );
+	const int firstChunkCap = minRayChunk;
+	int currentRayChunk = minRayChunk;
 	output.batchUsed = currentBatch;
 
-	// 5. Dispatch batches, read back histograms & stats, poll ESC cancel and log progress
+	// 5. Dispatch probe batches in TDR-safe ray chunks, read back Q11.52 histograms & stats once per
+	//    probe batch, poll ESC cancel between chunks, and log progress.
 	const int bakeStartMs = Sys_Milliseconds();
 	int lineMs = bakeStartMs;
 	int lineStep = 0;
 
-	const size_t wStride   = ( size_t )3 * ( size_t )numBins;
-	const size_t foaStride = ( size_t )9 * ( size_t )numBins;
-	const size_t gpuStride = ( size_t )12 * ( size_t )numBins;
+	const size_t wStride       = ( size_t )3 * ( size_t )numBins;
+	const size_t foaStride     = ( size_t )9 * ( size_t )numBins;
+	const size_t histLen       = ( size_t )12 * ( size_t )numBins;
+	const size_t gpuHistStride = ( size_t )2 * histLen;
 
 	for( int firstProbe = 0; firstProbe < input.numProbes; )
 	{
-#if defined( _WIN32 )
-		// Keep the engine window responsive to avoid Windows ghost-window masking ESC polling (DR-162)
-		MSG message;
-		PeekMessage( &message, NULL, 0, 0, PM_NOREMOVE );
-#endif
-		if( input.escapeHeldFn != NULL && input.escapeHeldFn() )
-		{
-			output.probesDone = firstProbe;
-			output.elapsedSec = ( Sys_Microseconds() - totalStartUs ) * 1e-6;
-			return ACOUSTIC_GPU_CANCELLED;
-		}
-
 		const int batchCount = Min( currentBatch, input.numProbes - firstProbe );
 		output.batchUsed = Max( output.batchUsed, batchCount );
 
-		AcousticGpuConstants c;
-		memset( &c, 0, sizeof( c ) );
-		c.probeOffset           = ( uint32 )firstProbe;
-		c.probeCount            = ( uint32 )batchCount;
-		c.numRays               = ( uint32 )input.numRays;
-		c.numDiffuseSamples     = ( uint32 )input.numDiffuseSamples;
-		c.numBounces            = ( uint32 )input.numBounces;
-		c.numBins               = ( uint32 )numBins;
-		c.duration              = input.duration;
-		c.irradianceMinDistance = input.irradianceMinDistance;
-		c.scalar                = ( 4.0f * idMath::PI ) / ( float )input.numRays;
-		c.histProbeStride       = 12u * ( uint32 )numBins;
-		c.numTris               = ( uint32 )input.numTris;
-		c.numMaterials          = ( uint32 )input.numMaterials;
-		c.seedLo                = ACOUSTIC_GPU_SEED_LO;
-		c.seedHi                = ACOUSTIC_GPU_SEED_HI;
-		c.flags                 = 0u;
-		c.pad0                  = 0u;
+		const int batchFirstCap = idMath::ClampInt( 64, firstChunkCap, Max( 64, 65536 / Max( 1, batchCount ) ) );
+		const int fullBatchMinRays = Max( minRayChunk, input.numRays - batchFirstCap );
 
-		const uint64 histCopyBytes  = ( uint64 )batchCount * 12ull * ( uint64 )numBins * sizeof( float );
+		const uint64 histCopyBytes  = ( uint64 )batchCount * 2ull * 12ull * ( uint64 )numBins * sizeof( uint32 );
 		const uint64 statsCopyBytes = ( uint64 )batchCount * sizeof( AcousticGpuProbeStats );
 
-		state.cmd->open();
-		state.cmdOpen = true;
-		state.cmd->writeBuffer( state.constantBuffer, &c, sizeof( c ) );
-
-		nvrhi::ComputeState computeState;
-		computeState.pipeline = state.pipeline;
-		computeState.bindings = { state.bindingSet };
-		state.cmd->setComputeState( computeState );
-		state.cmd->dispatch( ( uint32 )batchCount, 1, 1 );
-
-		state.cmd->copyBuffer( state.stagingHistBuffer, 0, state.outHistBuffer, 0, histCopyBytes );
-		state.cmd->copyBuffer( state.stagingStatsBuffer, 0, state.outStatsBuffer, 0, statsCopyBytes );
-		state.cmd->close();
-		state.cmdOpen = false;
-
-		const uint64 submitStartUs = Sys_Microseconds();
-		device->executeCommandList( state.cmd );
-		state.gpuSubmitted = true;
-		if( !device->waitForIdle() )
+		for( int rayOffset = 0; rayOffset < input.numRays; )
 		{
-			state.deviceLost = true;
-			common->Warning( "bakeAcoustics: Vulkan device lost at probe %i/%i; falling back to CPU phonon.dll",
-							 firstProbe, input.numProbes );
-			return ACOUSTIC_GPU_FALLBACK;
-		}
-		const double submitMs = ( Sys_Microseconds() - submitStartUs ) * 1e-3;
+#if defined( _WIN32 )
+			// Keep the engine window responsive to avoid Windows ghost-window masking ESC polling (DR-162)
+			MSG message;
+			PeekMessage( &message, NULL, 0, 0, PM_NOREMOVE );
+#endif
+			if( input.escapeHeldFn != NULL && input.escapeHeldFn() )
+			{
+				output.probesDone = firstProbe;
+				output.elapsedSec = ( Sys_Microseconds() - totalStartUs ) * 1e-6;
+				return ACOUSTIC_GPU_CANCELLED;
+			}
 
-		const float* histMapped = ( const float* )device->mapBuffer( state.stagingHistBuffer, nvrhi::CpuAccessMode::Read );
+			const int remainingRays = input.numRays - rayOffset;
+			// Transition guard: cap chunk 0 of every new probe batch so outdoor->indoor transitions
+			// calibrate currentRayChunk safely before submitting larger chunks.
+			const int cappedChunk = ( rayOffset == 0 ) ? Min( currentRayChunk, batchFirstCap ) : currentRayChunk;
+			const int chunkRays = Min( cappedChunk, remainingRays );
+			const bool isFirstChunkCapped = ( rayOffset == 0 && chunkRays < currentRayChunk && chunkRays < remainingRays );
+			const bool isFinalChunk = ( rayOffset + chunkRays >= input.numRays );
+
+			AcousticGpuConstants c;
+			memset( &c, 0, sizeof( c ) );
+			c.probeOffset           = ( uint32 )firstProbe;
+			c.probeCount            = ( uint32 )batchCount;
+			c.numRays               = ( uint32 )input.numRays;
+			c.numDiffuseSamples     = ( uint32 )input.numDiffuseSamples;
+			c.numBounces            = ( uint32 )input.numBounces;
+			c.numBins               = ( uint32 )numBins;
+			c.duration              = input.duration;
+			c.irradianceMinDistance = input.irradianceMinDistance;
+			c.scalar                = ( 4.0f * idMath::PI ) / ( float )input.numRays;
+			c.histProbeStride       = 2u * 12u * ( uint32 )numBins;
+			c.numTris               = ( uint32 )input.numTris;
+			c.numMaterials          = ( uint32 )input.numMaterials;
+			c.seedLo                = ACOUSTIC_GPU_SEED_LO;
+			c.seedHi                = ACOUSTIC_GPU_SEED_HI;
+			c.flags                 = ( rayOffset > 0 ) ? ACOUSTIC_GPU_FLAG_ACCUMULATE : 0u;
+			c.pad0                  = 0u;
+			c.rayOffset             = ( uint32 )rayOffset;
+			c.rayCount              = ( uint32 )chunkRays;
+			c.pad1                  = 0u;
+			c.pad2                  = 0u;
+
+			state.cmd->open();
+			state.cmdOpen = true;
+			state.cmd->writeBuffer( state.constantBuffer, &c, sizeof( c ) );
+
+			nvrhi::ComputeState computeState;
+			computeState.pipeline = state.pipeline;
+			computeState.bindings = { state.bindingSet };
+			state.cmd->setComputeState( computeState );
+			state.cmd->dispatch( ( uint32 )batchCount, 1, 1 );
+
+			if( isFinalChunk )
+			{
+				state.cmd->copyBuffer( state.stagingHistBuffer, 0, state.outHistBuffer, 0, histCopyBytes );
+				state.cmd->copyBuffer( state.stagingStatsBuffer, 0, state.outStatsBuffer, 0, statsCopyBytes );
+			}
+			state.cmd->close();
+			state.cmdOpen = false;
+
+			const uint64 submitStartUs = Sys_Microseconds();
+			device->executeCommandList( state.cmd );
+			state.gpuSubmitted = true;
+			if( !device->waitForIdle() )
+			{
+				state.deviceLost = true;
+				common->SetRefreshOnPrint( false );
+				common->Warning( "bakeAcoustics: Vulkan device lost at probe %i/%i (rayOffset %i/%i); falling back to CPU phonon.dll",
+								 firstProbe, input.numProbes, rayOffset, input.numRays );
+				return ACOUSTIC_GPU_FALLBACK;
+			}
+			const double submitMs = ( Sys_Microseconds() - submitStartUs ) * 1e-3;
+			device->runGarbageCollection();
+
+			rayOffset += chunkRays;
+
+			// Closed-loop TDR-safe ray-chunk & batch adaptation targeting ~150 ms per submit
+			// (13x below Windows 2 s WDDM TDR, 66x below Linux 10 s amdgpu TDR).
+			// Never shrink currentBatch until currentRayChunk has reached minRayChunk (256 rays).
+			if( isFirstChunkCapped )
+			{
+				const double estFullChunkMs = submitMs * ( ( double )currentRayChunk / ( double )chunkRays );
+				if( estFullChunkMs > 250.0 )
+				{
+					const int rawTarget = ( submitMs > 0.01 ) ? ( int )( ( double )chunkRays * ( 150.0 / submitMs ) ) : minRayChunk;
+					const int maxTarget = Max( minRayChunk, currentRayChunk - 256 );
+					const int rounded = ( rawTarget / 256 ) * 256;
+					currentRayChunk = idMath::ClampInt( minRayChunk, maxTarget, rounded );
+				}
+				if( submitMs > 250.0 && chunkRays <= minRayChunk && currentBatch > 1 && ( input.batchProbesOverride <= 0 || submitMs > 800.0 ) )
+				{
+					const int shrunk = ( int )( ( double )currentBatch * ( 150.0 / submitMs ) );
+					currentBatch = idMath::ClampInt( 1, currentBatch - 1, Max( 1, shrunk ) );
+				}
+			}
+			else if( submitMs < 90.0 )
+			{
+				if( chunkRays == currentRayChunk && currentRayChunk < input.numRays )
+				{
+					const int maxGrow = Min( input.numRays, currentRayChunk * 2 );
+					const int rawGrown = ( submitMs > 1.0 ) ? ( int )( ( double )currentRayChunk * ( 150.0 / submitMs ) ) : maxGrow;
+					int grown = ( ( rawGrown + 128 ) / 256 ) * 256;
+					const int minNext = Min( input.numRays, currentRayChunk + 256 );
+					if( grown < minNext )
+					{
+						grown = minNext;
+					}
+					if( grown > maxGrow )
+					{
+						grown = maxGrow;
+					}
+					if( grown < input.numRays )
+					{
+						grown = Max( minRayChunk, ( grown / 256 ) * 256 );
+						if( grown <= currentRayChunk )
+						{
+							grown = Min( input.numRays, currentRayChunk + 256 );
+						}
+					}
+					currentRayChunk = grown;
+				}
+				else if( currentRayChunk >= input.numRays && chunkRays >= fullBatchMinRays &&
+						 batchCount == currentBatch && currentBatch < batchCapacity && input.batchProbesOverride <= 0 )
+				{
+					const int maxGrow = Min( batchCapacity, currentBatch * 2 );
+					const int grown = ( submitMs > 1.0 ) ? ( int )( ( double )currentBatch * ( 150.0 / submitMs ) ) : maxGrow;
+					currentBatch = idMath::ClampInt( currentBatch + 1, maxGrow, grown );
+				}
+			}
+			else if( submitMs > 250.0 )
+			{
+				if( currentRayChunk > minRayChunk )
+				{
+					const int rawShrunk = ( int )( ( double )chunkRays * ( 150.0 / submitMs ) );
+					const int rounded = ( rawShrunk / 256 ) * 256;
+					currentRayChunk = idMath::ClampInt( minRayChunk, Max( minRayChunk, currentRayChunk - 256 ), rounded );
+				}
+				else if( currentBatch > 1 && ( input.batchProbesOverride <= 0 || submitMs > 800.0 ) )
+				{
+					const int shrunk = ( int )( ( double )currentBatch * ( 150.0 / submitMs ) );
+					currentBatch = idMath::ClampInt( 1, currentBatch - 1, Max( 1, shrunk ) );
+				}
+			}
+		}
+
+		const uint32* histMapped = ( const uint32* )device->mapBuffer( state.stagingHistBuffer, nvrhi::CpuAccessMode::Read );
 		const AcousticGpuProbeStats* statsMapped = ( const AcousticGpuProbeStats* )device->mapBuffer( state.stagingStatsBuffer, nvrhi::CpuAccessMode::Read );
 		if( histMapped == NULL || statsMapped == NULL )
 		{
@@ -903,11 +1025,31 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 		for( int lp = 0; lp < batchCount; lp++ )
 		{
 			const int globalProbe = firstProbe + lp;
-			const float* probeSrc = histMapped + ( size_t )lp * gpuStride;
-			memcpy( output.outHistograms + ( size_t )globalProbe * wStride, probeSrc, wStride * sizeof( float ) );
-			if( output.outFoa != NULL )
+			const uint32* probeSrc = histMapped + ( size_t )lp * gpuHistStride;
+			float* wDst = output.outHistograms + ( size_t )globalProbe * wStride;
+			float* foaDst = ( output.outFoa != NULL ) ? ( output.outFoa + ( size_t )globalProbe * foaStride ) : NULL;
+
+			const size_t decodeCount = ( foaDst != NULL ) ? histLen : wStride;
+			for( size_t idx = 0; idx < decodeCount; idx++ )
 			{
-				memcpy( output.outFoa + ( size_t )globalProbe * foaStride, probeSrc + wStride, foaStride * sizeof( float ) );
+				uint32 rawLo = probeSrc[idx];
+				uint32 rawHi = probeSrc[histLen + idx];
+				const bool neg = ( ( rawHi & 0x80000000u ) != 0u );
+				if( neg )
+				{
+					rawLo = ~rawLo + 1u;
+					rawHi = ~rawHi + ( ( rawLo == 0u ) ? 1u : 0u );
+				}
+				const float mag = ( float )rawHi * ( 1.0f / 1048576.0f ) + ( float )rawLo * ( 1.0f / 4503599627370496.0f );
+				const float val = neg ? -mag : mag;
+				if( idx < wStride )
+				{
+					wDst[idx] = val;
+				}
+				else
+				{
+					foaDst[idx - wStride] = val;
+				}
 			}
 
 			const AcousticGpuProbeStats& src = statsMapped[lp];
@@ -934,22 +1076,6 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 		firstProbe += batchCount;
 		const int done = firstProbe;
 		output.probesDone = done;
-
-		// Closed-loop TDR-safe batch adaptation targeting ~200 ms per submit (10x below Windows 2s WDDM TDR)
-		if( input.batchProbesOverride <= 0 )
-		{
-			if( submitMs < 120.0 && batchCount == currentBatch && currentBatch < batchCapacity )
-			{
-				const int maxGrow = Min( batchCapacity, currentBatch * 4 );
-				const int grown = ( submitMs > 1.0 ) ? ( int )( ( double )currentBatch * ( 200.0 / submitMs ) ) : maxGrow;
-				currentBatch = idMath::ClampInt( currentBatch + 1, maxGrow, grown );
-			}
-			else if( submitMs > 350.0 && currentBatch > 1 )
-			{
-				const int shrunk = ( int )( ( double )currentBatch * ( 200.0 / submitMs ) );
-				currentBatch = idMath::ClampInt( 1, currentBatch - 1, Max( 1, shrunk ) );
-			}
-		}
 
 		const int total = input.numProbes;
 		const int now = Sys_Milliseconds();

@@ -171,6 +171,7 @@ public:
 	}
 	virtual bool			GetPackSortKey( const char* fileName, uint32& outPackId, uint64& outOffset, int layer = -1 );
 	virtual int				ReadFilePrefix( const char* relativePath, void* dst, int maxBytes, int layer = -1 );
+	virtual bool			ReloadSmfPack( const char* packFileName, const char* gameDir = NULL );
 
 	virtual void			StartPreload( const idStrList& _preload );
 	virtual void			StopPreload();

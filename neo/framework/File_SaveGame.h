@@ -42,8 +42,9 @@ enum saveGameType_t
 	SAVEGAMEFILE_PIPELINED		= BIT( 3 ),
 	SAVEGAMEFILE_THUMB			= BIT( 4 ),	// for special processing on certain platforms
 	SAVEGAMEFILE_BKGRND_IMAGE	= BIT( 5 ),	// for special processing on certain platforms, large background used on PS3
-	SAVEGAMEFILE_AUTO_DELETE	= BIT( 6 ),	// to be deleted automatically after completed
-	SAVEGAMEFILE_OPTIONAL		= BIT( 7 )	// if this flag is not set and missing, there is an error
+	SAVEGAMEFILE_AUTO_DELETE		= BIT( 6 ),	// to be deleted automatically after completed
+	SAVEGAMEFILE_OPTIONAL			= BIT( 7 ),	// if this flag is not set and missing, there is an error
+	SAVEGAMEFILE_DEFERRED_COMPRESS	= BIT( 8 )	// compress [deferredCompressOffset .. Length()) on Savegame thread
 };
 
 /*
@@ -54,11 +55,17 @@ idFile_SaveGame
 class idFile_SaveGame : public idFile_Memory
 {
 public:
-	idFile_SaveGame() : type( SAVEGAMEFILE_NONE ), error( false ) {}
-	idFile_SaveGame( const char* _name ) : idFile_Memory( _name ), type( SAVEGAMEFILE_NONE ), error( false ) {}
-	idFile_SaveGame( const char* _name, int type_ ) : idFile_Memory( _name ), type( type_ ), error( false ) {}
+	idFile_SaveGame() : type( SAVEGAMEFILE_NONE ), error( false ), deferredCompressOffset( 0 ) {}
+	idFile_SaveGame( const char* _name ) : idFile_Memory( _name ), type( SAVEGAMEFILE_NONE ), error( false ), deferredCompressOffset( 0 ) {}
+	idFile_SaveGame( const char* _name, int type_ ) : idFile_Memory( _name ), type( type_ ), error( false ), deferredCompressOffset( 0 ) {}
 
 	virtual ~idFile_SaveGame() { }
+
+	virtual void Clear( bool freeMemory = true )
+	{
+		idFile_Memory::Clear( freeMemory );
+		deferredCompressOffset = 0;
+	}
 
 	bool operator==( const idFile_SaveGame& other ) const
 	{
@@ -75,8 +82,9 @@ public:
 	}
 public: // TODO_KC_CR for now...
 
-	int					type;			// helps platform determine what to do with the file (encrypt, checksum, etc.)
-	bool				error;			// when loading, this is set if there is a problem
+	int					type;					// helps platform determine what to do with the file (encrypt, checksum, etc.)
+	bool				error;					// when loading, this is set if there is a problem
+	int					deferredCompressOffset;	// uncompressed header bytes before compressed payload
 };
 
 class idFile_SaveGamePipelined;
@@ -298,6 +306,11 @@ private:
 	void					DecompressBlock();
 	void					ReadBlock();
 };
+
+// Compresses [headerLen .. srcLen) using the exact idFile_SaveGamePipelined 128 KiB block framing
+// (raw deflate Z_BEST_SPEED + per-block little-endian MD5 checksums when sgf_checksums is enabled),
+// preceded verbatim by the uncompressed header [0 .. headerLen).
+bool SaveGame_CompressDeferredBuffer( const byte* srcData, int srcLen, int headerLen, idList<byte>& outCompressed, int maxCompressedPayloadBytes, bool* outExceededLimit = NULL, int* outCompressedPayloadBytes = NULL );
 #endif // !defined( DMAP )
 
 #endif // !__FILE_SAVEGAME_H__

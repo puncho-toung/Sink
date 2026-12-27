@@ -525,9 +525,8 @@ if(BUILD_GLTFCONV)
 	add_subdirectory(tools/gltfconv)
 endif()
 option(BUILD_SMFPACK "Build smfpack standalone SMF1 pack archive tool" ON)
-if(BUILD_SMFPACK)
-	add_subdirectory(tools/smfpack)
-endif()
+# Always add tools/smfpack so smfpack_lib is built for engine auto-packing even when BUILD_SMFPACK is OFF
+add_subdirectory(tools/smfpack)
 
 # Add zlib include directory only after tools/compilers so rbdmap inherits zero zlib include paths.
 if(ZLIB_FOUND)
@@ -591,8 +590,8 @@ file(GLOB MIKKTSPACE_SOURCES libs/mikktspace/*.c)
 set(CGLTF_INCLUDES libs/cgltf/cgltf.h)
 set(CGLTF_SOURCES libs/cgltf/cgltf_impl.c)
 
-set(LZ4_INCLUDES libs/lz4/lz4.h)
-set(LZ4_SOURCES libs/lz4/lz4.c)
+set(LZ4_INCLUDES libs/lz4/lz4.h libs/lz4/lz4hc.h)
+set(LZ4_SOURCES libs/lz4/lz4.c libs/lz4/lz4hc.c)
 
 #puncho - C1-K (WP-C1 R-C1-2): PFFFT, vendored but for R-R4-10's setup checks (SOURCE.txt). C files, compiled outside
 # the precompiled header (below). Its NEON path needs the define; without it an ARM64 build gets the scalar path.
@@ -1469,6 +1468,7 @@ if(MSVC)
 	endif()
 	target_link_libraries(${APP_NAME}
 		idlib
+		smfpack_lib
 		${DirectX_LIBRARIES}
 		dbghelp
 		#eaxguid
@@ -1706,6 +1706,7 @@ else()
 
 		target_link_libraries(${APP_NAME}
 			idlib
+			smfpack_lib
 			${Vulkan_LIBRARY}
 			pthread
 			${RT_LIBRARY}
@@ -1717,6 +1718,8 @@ else()
 		if(OPENAL AND NOT SOUND_MIXER)
 			target_link_libraries(${APP_NAME} ${OPENAL_LIBRARY})
 		endif()
+	else()
+		target_link_libraries(${APP_NAME} smfpack_lib)
 	endif()
 endif()
 

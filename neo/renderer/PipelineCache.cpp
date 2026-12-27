@@ -720,35 +720,23 @@ void PipelineCache::WarmUp()
 		return;
 	}
 
-	// Cold "pipelines 4" bootstrap: if no 3D scene PSO records exist yet (fresh fs_savepath or
-	// post-format bump where only GUI swapchain draws were recorded), seed a compact core gameplay
-	// PSO list targeting the currently active real framebuffers so first-sight gameplay never stalls.
-	int sceneRecordCount = 0;
-	for( int i = 0; i < records.Num(); i++ )
-	{
-		const idStr& fbName = records[i].framebuffer;
-		if( fbName == "_hdr" || fbName == "_hdrGlow" || fbName == "_hdrDepth"
-				|| fbName == "_gbuffer" || fbName == "_shadowAtlas"
-				|| fbName.Icmpn( "_msaa", 5 ) == 0 )
-		{
-			sceneRecordCount++;
-		}
-	}
-
-	if( sceneRecordCount == 0 )
+	// Additive core gameplay PSO bootstrap: runs on every WarmUp() (deduped via FindRecord) so
+	// both fresh caches and existing pipelines_vulkan.txt warm core, refract, bumpy-env SSR,
+	// shadow-atlas, subview (_hdr), A2C, glow, and mirror-view states before play.
 	{
 		const bool seedPreSkinned = r_skinCompute.GetBool();
-		auto addBootstrapRecord = [&]( const pipelineFbFormat_t& fbFmt, const char* fbName, const idStr& progId, uint64 state, uint8 preSkinned )
+		auto addBootstrapRecord = [&]( const pipelineFbFormat_t& fbFmt, const char* fbName, const idStr& progId, uint64 state, int depthBias, float slopeBias, uint8 preSkinned )
 		{
-			const int hashKey = HashRecord( state, 0, 0.0f, preSkinned, fbFmt, fbName, progId.c_str() );
-			if( FindRecord( state, 0, 0.0f, preSkinned, fbFmt, fbName, progId.c_str(), hashKey ) >= 0 )
+			const float canonicalSlope = CanonicalSlopeBias( slopeBias );
+			const int hashKey = HashRecord( state, depthBias, canonicalSlope, preSkinned, fbFmt, fbName, progId.c_str() );
+			if( FindRecord( state, depthBias, canonicalSlope, preSkinned, fbFmt, fbName, progId.c_str(), hashKey ) >= 0 )
 			{
 				return;
 			}
 			pipelineRecord_t& r = records.Alloc();
 			r.state = state;
-			r.depthBias = 0;
-			r.slopeBias = 0.0f;
+			r.depthBias = depthBias;
+			r.slopeBias = canonicalSlope;
 			r.fbFormat = fbFmt;
 			r.framebuffer = fbName;
 			r.program = progId;
@@ -774,12 +762,30 @@ void PipelineCache::WarmUp()
 			{
 				return;
 			}
+			int seedDepthBias = 0;
+			float seedSlopeBias = 0.0f;
+			if( ( state & GLS_POLYGON_OFFSET ) != 0 )
+			{
+				float keyDepthBias = r_offsetUnits.GetFloat();
+				float keySlopeBias = r_offsetFactor.GetFloat();
+#if ID_REVERSED_Z
+				if( R_IsReversedDepth( fb ) )
+				{
+					const float forwardUnits = idMath::Fabs( r_offsetUnits.GetFloat() );
+					const float unitsScale = ( forwardUnits > 0.0f ) ? ( r_offsetUnitsReversed.GetFloat() / forwardUnits ) : 1.0f;
+					keyDepthBias = DEPTH_CONVENTION_BIAS_SIGN * keyDepthBias * unitsScale;
+					keySlopeBias = DEPTH_CONVENTION_BIAS_SIGN * keySlopeBias;
+				}
+#endif
+				seedDepthBias = static_cast<int>( keyDepthBias );
+				seedSlopeBias = CanonicalSlopeBias( keySlopeBias );
+			}
 			const idStr progId = idRenderBackend::GetRenderProgramId( progIdx );
 			const char* fbName = fb->GetName();
-			addBootstrapRecord( fbFmt, fbName, progId, state, 0 );
+			addBootstrapRecord( fbFmt, fbName, progId, state, seedDepthBias, seedSlopeBias, 0 );
 			if( seedPreSkinned && renderProgManager.HasPreSkinnedVariant( progIdx ) )
 			{
-				addBootstrapRecord( fbFmt, fbName, progId, state, 1 );
+				addBootstrapRecord( fbFmt, fbName, progId, state, seedDepthBias, seedSlopeBias, 1 );
 			}
 		};
 
@@ -790,13 +796,23 @@ void PipelineCache::WarmUp()
 								   ? globalFramebuffers.msaaDepthFBO
 								   : globalFramebuffers.hdrDepthFBO;
 
+		auto seedMainAndSubview = [&]( int builtin, uint64 state )
+		{
+			seedBootstrap( mainColorFb, builtin, state );
+			if( mainColorFb != globalFramebuffers.hdrFBO && globalFramebuffers.hdrFBO != NULL )
+			{
+				seedBootstrap( globalFramebuffers.hdrFBO, builtin, state );
+			}
+		};
+
 		const uint64 kOpaqueEq = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL;
 		const uint64 kOpaqueLess = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHFUNC_LESS;
 		const uint64 kTransFwd = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS | GLS_STENCIL_FUNC_ALWAYS;
 		const uint64 kGlassCopy = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK | GLS_ALPHAMASK;
 		const uint64 kGlassNoCopy = GLS_SRCBLEND_ONE | GLS_DSTBLEND_SRC_ALPHA | GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK | GLS_ALPHAMASK;
+		const uint64 kRefract = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK;
 
-		// Depth prepass (depth-only & color+depth FBOs, plus alpha-tested depth)
+		// Depth prepass (depth-only & color+depth FBOs, alpha-tested depth, A2C, and mirror-view depth)
 		const int depthBuiltins[] =
 		{
 			BUILTIN_DEPTH,
@@ -818,13 +834,31 @@ void PipelineCache::WarmUp()
 			seedBootstrap( mainColorFb, b, GLS_DEFAULT );
 			seedBootstrap( mainColorFb, b, GLS_DEFAULT | GLS_ALPHAMASK );
 		}
+		seedBootstrap( globalFramebuffers.hdrDepthFBO, BUILTIN_DEPTH, GLS_DEFAULT | GLS_MIRROR_VIEW );
+		seedBootstrap( globalFramebuffers.hdrDepthFBO, BUILTIN_DEPTH_SKINNED, GLS_DEFAULT | GLS_MIRROR_VIEW );
+		seedBootstrap( globalFramebuffers.hdrDepthFBO, BUILTIN_DEPTH_ONLY, GLS_DEFAULT | GLS_MIRROR_VIEW );
+
 		seedBootstrap( mainDepthFb, BUILTIN_TEXTURE_VERTEXCOLOR, GLS_DEFAULT | GLS_ALPHAMASK );
 		seedBootstrap( mainDepthFb, BUILTIN_TEXTURE_VERTEXCOLOR, GLS_DEFAULT | GLS_ALPHAMASK | GLS_CULL_TWOSIDED );
 		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR, GLS_DEFAULT | GLS_ALPHAMASK );
 		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR, GLS_DEFAULT | GLS_ALPHAMASK | GLS_CULL_TWOSIDED );
 		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED, GLS_DEFAULT | GLS_ALPHAMASK );
+		if( globalFramebuffers.msaaSamples > 1 )
+		{
+			// 0x20000 (standard MSAA prepass) and 0x20780 (depthOnlyOpaque MSAA prepass with color+alpha masked)
+			const uint64 kA2c = GLS_DEFAULT | GLS_ALPHA_TO_COVERAGE;
+			const uint64 kA2cDepthOnly = GLS_DEFAULT | GLS_COLORMASK | GLS_ALPHAMASK | GLS_ALPHA_TO_COVERAGE;
+			seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR_A2C, kA2c );
+			seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR_A2C, kA2c | GLS_CULL_TWOSIDED );
+			seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR_A2C, kA2cDepthOnly );
+			seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR_A2C, kA2cDepthOnly | GLS_CULL_TWOSIDED );
+			seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_A2C, kA2c );
+			seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_A2C, kA2c | GLS_CULL_TWOSIDED );
+			seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_A2C, kA2cDepthOnly );
+			seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_A2C, kA2cDepthOnly | GLS_CULL_TWOSIDED );
+		}
 
-		// WP-SFX5: Cold bootstrap core _msaaGlow / _hdrGlow glow twin states (additive + alpha + opaque)
+		// WP-SFX5: Cold bootstrap core _msaaGlow / _hdrGlow glow twin states (additive + alpha + opaque + bink)
 		Framebuffer* mainGlowFb = ( globalFramebuffers.msaaSamples > 1 && globalFramebuffers.msaaGlowFBO != NULL )
 								  ? globalFramebuffers.msaaGlowFBO
 								  : globalFramebuffers.hdrGlowFBO;
@@ -834,6 +868,7 @@ void PipelineCache::WarmUp()
 			const uint64 kGlowAddEq = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL;
 			const uint64 kGlowSrcAlphaAdd = GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
 			const uint64 kGlowAlpha = GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
+			const uint64 kBinkOpaque = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK; // 0x40; | TWOSIDED = 0x10040
 			const int glowBuiltins[] =
 			{
 				BUILTIN_TEXTURE_VERTEXCOLOR_GLOW,
@@ -854,6 +889,10 @@ void PipelineCache::WarmUp()
 				seedBootstrap( mainGlowFb, b, kGlowAlpha );
 				seedBootstrap( mainGlowFb, b, kOpaqueEq );
 			}
+			seedBootstrap( mainGlowFb, BUILTIN_BINK_GLOW, kBinkOpaque );
+			seedBootstrap( mainGlowFb, BUILTIN_BINK_GLOW, kBinkOpaque | GLS_CULL_TWOSIDED );
+			seedBootstrap( mainGlowFb, BUILTIN_BINK_GLOW, kGlowAdd );
+			seedBootstrap( mainGlowFb, BUILTIN_BINK_GLOW, kGlowAlpha );
 			if( mainGlowFb != globalFramebuffers.hdrGlowFBO && globalFramebuffers.hdrGlowFBO != NULL )
 			{
 				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_GLOW, kGlowAdd );
@@ -866,6 +905,7 @@ void PipelineCache::WarmUp()
 				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW, kGlowAdd );
 				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW, kGlowAddEq );
 				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_SKINNED_GLOW, kGlowSrcAlphaAdd );
+				seedBootstrap( globalFramebuffers.hdrGlowFBO, BUILTIN_BINK_GLOW, kBinkOpaque | GLS_CULL_TWOSIDED );
 			}
 		}
 
@@ -884,7 +924,7 @@ void PipelineCache::WarmUp()
 			seedBootstrap( globalFramebuffers.shadowAtlasFBO, b, GLS_DEFAULT | GLS_CULL_TWOSIDED );
 		}
 
-		// G-buffer + SSR G-buffer
+		// G-buffer + SSR G-buffer (standard + mirror view)
 		const int gbufBuiltins[] =
 		{
 			BUILTIN_SMALL_GEOMETRY_BUFFER,
@@ -901,9 +941,11 @@ void PipelineCache::WarmUp()
 			seedBootstrap( globalFramebuffers.geometryBufferFBO, b, kOpaqueEq );
 			seedBootstrap( globalFramebuffers.geometryBufferFBO, b, kOpaqueEq | GLS_CULL_TWOSIDED );
 			seedBootstrap( globalFramebuffers.geometryBufferFBO, b, kOpaqueLess );
+			seedBootstrap( globalFramebuffers.geometryBufferFBO, b, kOpaqueEq | GLS_MIRROR_VIEW );
+			seedBootstrap( globalFramebuffers.geometryBufferFBO, b, kOpaqueEq | GLS_CULL_TWOSIDED | GLS_MIRROR_VIEW );
 		}
 
-		// Forward+ opaque & Ambient IBL
+		// Forward+ opaque & Ambient IBL (main + 1x _hdr subviews)
 		const int forwardOpaqueBuiltins[] =
 		{
 			BUILTIN_FORWARD_DEF,
@@ -923,26 +965,170 @@ void PipelineCache::WarmUp()
 		};
 		for( int b : forwardOpaqueBuiltins )
 		{
-			seedBootstrap( mainColorFb, b, kOpaqueEq );
-			seedBootstrap( mainColorFb, b, kOpaqueEq | GLS_CULL_TWOSIDED );
+			seedMainAndSubview( b, kOpaqueEq );
+			seedMainAndSubview( b, kOpaqueEq | GLS_CULL_TWOSIDED );
 		}
 
-		// Forward+ translucent
-		seedBootstrap( mainColorFb, BUILTIN_FORWARD_TRANSLUCENT_DEF, kTransFwd );
-		seedBootstrap( mainColorFb, BUILTIN_FORWARD_TRANSLUCENT_DEF, kTransFwd | GLS_CULL_TWOSIDED );
-		seedBootstrap( mainColorFb, BUILTIN_FORWARD_TRANSLUCENT_SKINNED_DEF, kTransFwd );
-		seedBootstrap( mainColorFb, BUILTIN_FORWARD_TRANSLUCENT_SKINNED_DEF, kTransFwd | GLS_CULL_TWOSIDED );
+		// Forward+ translucent (main + 1x _hdr subviews)
+		seedMainAndSubview( BUILTIN_FORWARD_TRANSLUCENT_DEF, kTransFwd );
+		seedMainAndSubview( BUILTIN_FORWARD_TRANSLUCENT_DEF, kTransFwd | GLS_CULL_TWOSIDED );
+		seedMainAndSubview( BUILTIN_FORWARD_TRANSLUCENT_SKINNED_DEF, kTransFwd );
+		seedMainAndSubview( BUILTIN_FORWARD_TRANSLUCENT_SKINNED_DEF, kTransFwd | GLS_CULL_TWOSIDED );
 
-		// Glass PBR
+		// Glass PBR (main + 1x _hdr subviews)
 		const int glassBuiltins[] = { BUILTIN_GLASS_PBR, BUILTIN_GLASS_PBR_FOG };
 		for( int b : glassBuiltins )
 		{
-			seedBootstrap( mainColorFb, b, kGlassCopy | GLS_CULL_FRONTSIDED );
-			seedBootstrap( mainColorFb, b, kGlassCopy | GLS_CULL_BACKSIDED );
-			seedBootstrap( mainColorFb, b, kGlassCopy | GLS_CULL_TWOSIDED );
-			seedBootstrap( mainColorFb, b, kGlassNoCopy | GLS_CULL_FRONTSIDED );
-			seedBootstrap( mainColorFb, b, kGlassNoCopy | GLS_CULL_TWOSIDED );
+			seedMainAndSubview( b, kGlassCopy | GLS_CULL_FRONTSIDED );
+			seedMainAndSubview( b, kGlassCopy | GLS_CULL_BACKSIDED );
+			seedMainAndSubview( b, kGlassCopy | GLS_CULL_TWOSIDED );
+			seedMainAndSubview( b, kGlassNoCopy | GLS_CULL_FRONTSIDED );
+			seedMainAndSubview( b, kGlassNoCopy | GLS_CULL_BACKSIDED );
+			seedMainAndSubview( b, kGlassNoCopy | GLS_CULL_TWOSIDED );
 		}
+
+		// Refract (DrawRefractPass: ONE/ZERO + DEPTHFUNC_LESS + DEPTHMASK, optional polygonOffset)
+		const int refractMainBuiltins[] =
+		{
+			BUILTIN_REFRACT,
+			BUILTIN_REFRACT_FOG,
+			BUILTIN_REFRACT_MIRROR,
+			BUILTIN_REFRACT_MIRROR_FOG
+		};
+		for( int b : refractMainBuiltins )
+		{
+			seedMainAndSubview( b, kRefract | GLS_CULL_FRONTSIDED );
+			seedMainAndSubview( b, kRefract | GLS_CULL_BACKSIDED );
+			seedMainAndSubview( b, kRefract | GLS_CULL_TWOSIDED );
+		}
+		const int refractPolyBuiltins[] = { BUILTIN_REFRACT, BUILTIN_REFRACT_FOG };
+		for( int b : refractPolyBuiltins )
+		{
+			seedMainAndSubview( b, kRefract | GLS_POLYGON_OFFSET | GLS_CULL_FRONTSIDED );
+			seedMainAndSubview( b, kRefract | GLS_POLYGON_OFFSET | GLS_CULL_BACKSIDED );
+			seedMainAndSubview( b, kRefract | GLS_POLYGON_OFFSET | GLS_CULL_TWOSIDED );
+		}
+		const int refractSkinnedBuiltins[] = { BUILTIN_REFRACT_SKINNED, BUILTIN_REFRACT_SKINNED_FOG };
+		for( int b : refractSkinnedBuiltins )
+		{
+			seedBootstrap( mainColorFb, b, kRefract | GLS_CULL_FRONTSIDED );
+			seedBootstrap( mainColorFb, b, kRefract | GLS_CULL_BACKSIDED );
+			seedBootstrap( mainColorFb, b, kRefract | GLS_CULL_TWOSIDED );
+		}
+
+		// Bumpy environment & SSR (0x48 additive, 0x44e dst_alpha+maskAlpha, 0x144e + polygonOffset)
+		const uint64 kBumpyAdd = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
+		const uint64 kBumpyDstAlpha = GLS_SRCBLEND_DST_ALPHA | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_ALPHAMASK | GLS_DEPTHFUNC_LESS;
+		const uint64 kBumpyDstAlphaPoly = kBumpyDstAlpha | GLS_POLYGON_OFFSET;
+		const int bumpyEnvBuiltins[] =
+		{
+			BUILTIN_BUMPY_ENVIRONMENT,
+			BUILTIN_BUMPY_ENVIRONMENT2,
+			BUILTIN_BUMPY_ENVIRONMENT2_SSR
+		};
+		for( int b : bumpyEnvBuiltins )
+		{
+			seedMainAndSubview( b, kBumpyAdd );
+			seedMainAndSubview( b, kBumpyDstAlpha );
+			seedMainAndSubview( b, kBumpyDstAlphaPoly );
+			seedBootstrap( mainColorFb, b, kBumpyAdd | GLS_CULL_TWOSIDED );
+			seedBootstrap( mainColorFb, b, kBumpyDstAlpha | GLS_CULL_TWOSIDED );
+		}
+		const int bumpyEnvSkinnedBuiltins[] =
+		{
+			BUILTIN_BUMPY_ENVIRONMENT_SKINNED,
+			BUILTIN_BUMPY_ENVIRONMENT2_SKINNED,
+			BUILTIN_BUMPY_ENVIRONMENT2_SSR_SKINNED
+		};
+		for( int b : bumpyEnvSkinnedBuiltins )
+		{
+			seedBootstrap( mainColorFb, b, kBumpyAdd );
+			seedBootstrap( mainColorFb, b, kBumpyDstAlpha );
+		}
+
+		// Shadow-atlas interactions (_DEF at ruled defaults, _FOG_DEF for post-fog translucents, plain for non-default configs)
+		const uint64 kInterEq = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL;
+		const uint64 kInterLess = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
+		const int shadowAtlasDefBuiltins[] =
+		{
+			BUILTIN_INTERACTION_SHADOW_ATLAS_SPOT_DEF,
+			BUILTIN_INTERACTION_SHADOW_ATLAS_SPOT_SKINNED_DEF,
+			BUILTIN_INTERACTION_SHADOW_ATLAS_POINT_DEF,
+			BUILTIN_INTERACTION_SHADOW_ATLAS_POINT_SKINNED_DEF,
+			BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL_DEF,
+			BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_DEF
+		};
+		for( int b : shadowAtlasDefBuiltins )
+		{
+			seedMainAndSubview( b, kInterEq );
+			seedMainAndSubview( b, kInterLess );
+		}
+		seedMainAndSubview( BUILTIN_INTERACTION_SHADOW_ATLAS_SPOT_DEF, kInterEq | GLS_CULL_TWOSIDED );
+		seedMainAndSubview( BUILTIN_INTERACTION_SHADOW_ATLAS_POINT_DEF, kInterEq | GLS_CULL_TWOSIDED );
+		seedMainAndSubview( BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL_DEF, kInterEq | GLS_CULL_TWOSIDED );
+
+		const int shadowAtlasFogDefBuiltins[] =
+		{
+			BUILTIN_INTERACTION_SHADOW_ATLAS_SPOT_FOG_DEF,
+			BUILTIN_INTERACTION_SHADOW_ATLAS_SPOT_SKINNED_FOG_DEF,
+			BUILTIN_INTERACTION_SHADOW_ATLAS_POINT_FOG_DEF,
+			BUILTIN_INTERACTION_SHADOW_ATLAS_POINT_SKINNED_FOG_DEF,
+			BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL_FOG_DEF,
+			BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_FOG_DEF
+		};
+		for( int b : shadowAtlasFogDefBuiltins )
+		{
+			seedBootstrap( mainColorFb, b, kInterLess );
+		}
+
+		const int shadowAtlasPlainBuiltins[] =
+		{
+			BUILTIN_INTERACTION_SHADOW_ATLAS_SPOT,
+			BUILTIN_INTERACTION_SHADOW_ATLAS_POINT,
+			BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL
+		};
+		for( int b : shadowAtlasPlainBuiltins )
+		{
+			seedBootstrap( mainColorFb, b, kInterEq );
+			seedBootstrap( mainColorFb, b, kInterLess );
+		}
+
+		// Texture color stage blends: 0x44e (dst_alpha add), 0x10042 (filter twoSided), 0x3c0 (maskColor alpha-write), alpha & additive
+		const uint64 kStageFilterTwoSided = GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_CULL_TWOSIDED;
+		const uint64 kStageMaskAlphaWrite = GLS_COLORMASK | GLS_DEPTHMASK;
+		const uint64 kStageAlpha = GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS;
+		seedMainAndSubview( BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED, kBumpyDstAlpha );
+		seedMainAndSubview( BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED, kStageFilterTwoSided );
+		seedMainAndSubview( BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED, kStageMaskAlphaWrite );
+		seedMainAndSubview( BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED, kStageAlpha );
+		seedMainAndSubview( BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED, kBumpyAdd );
+		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR, kStageMaskAlphaWrite );
+		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR, kStageMaskAlphaWrite | GLS_POLYGON_OFFSET );
+		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR, kStageFilterTwoSided );
+		seedBootstrap( mainColorFb, BUILTIN_TEXTURE_VERTEXCOLOR, kStageAlpha );
+
+		// Mirror view (GLS_MIRROR_VIEW on _hdr)
+		const int mirrorOpaqueBuiltins[] =
+		{
+			BUILTIN_FORWARD_DEF,
+			BUILTIN_FORWARD_LIGHTGRID_DEF,
+			BUILTIN_FORWARD_LIGHTGRID_SKINNED_DEF,
+			BUILTIN_AMBIENT_LIGHTGRID_IBL_DEF,
+			BUILTIN_AMBIENT_LIGHTGRID_IBL_SKINNED_DEF
+		};
+		for( int b : mirrorOpaqueBuiltins )
+		{
+			seedBootstrap( globalFramebuffers.hdrFBO, b, kOpaqueEq | GLS_MIRROR_VIEW );
+			seedBootstrap( globalFramebuffers.hdrFBO, b, kOpaqueEq | GLS_CULL_TWOSIDED | GLS_MIRROR_VIEW );
+		}
+		seedBootstrap( globalFramebuffers.hdrFBO, BUILTIN_GLASS_PBR, kGlassCopy | GLS_CULL_FRONTSIDED | GLS_MIRROR_VIEW );
+		seedBootstrap( globalFramebuffers.hdrFBO, BUILTIN_GLASS_PBR, kGlassCopy | GLS_CULL_BACKSIDED | GLS_MIRROR_VIEW );
+		seedBootstrap( globalFramebuffers.hdrFBO, BUILTIN_GLASS_PBR, kGlassCopy | GLS_CULL_TWOSIDED | GLS_MIRROR_VIEW );
+		seedBootstrap( globalFramebuffers.hdrFBO, BUILTIN_GLASS_PBR, kGlassNoCopy | GLS_CULL_FRONTSIDED | GLS_MIRROR_VIEW );
+		seedBootstrap( globalFramebuffers.hdrFBO, BUILTIN_GLASS_PBR, kGlassNoCopy | GLS_CULL_TWOSIDED | GLS_MIRROR_VIEW );
+		seedBootstrap( globalFramebuffers.hdrFBO, BUILTIN_REFRACT, kRefract | GLS_CULL_FRONTSIDED | GLS_MIRROR_VIEW );
+		seedBootstrap( globalFramebuffers.hdrFBO, BUILTIN_REFRACT, kRefract | GLS_CULL_BACKSIDED | GLS_MIRROR_VIEW );
+		seedBootstrap( globalFramebuffers.hdrFBO, BUILTIN_REFRACT, kRefract | GLS_CULL_TWOSIDED | GLS_MIRROR_VIEW );
 	}
 
 	if( records.Num() == 0 )

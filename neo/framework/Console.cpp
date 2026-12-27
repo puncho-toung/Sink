@@ -72,6 +72,8 @@ public:
 	virtual idDebugGraph* 	CreateGraph( int numItems );
 	virtual void			DestroyGraph( idDebugGraph* graph );
 
+	virtual void		DrawImGuiStats();
+
 	void				Dump( const char* toFile );
 	void				Clear();
 
@@ -98,6 +100,7 @@ private:
 	void				DrawTextLeftAlign( float x, float& y, const char* text, ... );
 	void				DrawTextRightAlign( float x, float& y, const char* text, ... );
 
+	bool				SampleFPS( int& outFps, float& outCpuUsage, float& outGpuUsage );
 	float				DrawFPS( float y );
 	float				DrawMemoryUsage( float y );
 
@@ -148,6 +151,16 @@ private:
 
 	int					lastVirtualScreenWidth;
 	int					lastVirtualScreenHeight;
+
+	static const int	FPS_FRAMES = 6;
+	static const int	FPS_FRAMES_HISTORY = 90;
+	float				fpsPreviousTimes[FPS_FRAMES];
+	float				fpsPreviousCpuUsage[FPS_FRAMES];
+	float				fpsPreviousGpuUsage[FPS_FRAMES];
+	float				fpsPreviousTimesNormalized[FPS_FRAMES_HISTORY];
+	int					fpsIndex;
+	int					fpsPrevious;
+	int					fpsValuesOffset;
 
 	static idCVar		con_speed;
 	static idCVar		con_notifyTime;
@@ -214,7 +227,80 @@ void idConsoleLocal::DrawTextRightAlign( float x, float& y, const char* text, ..
 
 /*
 ==================
+idConsoleLocal::SampleFPS
+==================
+*/
+bool idConsoleLocal::SampleFPS( int& outFps, float& outCpuUsage, float& outGpuUsage )
+{
+	// don't use serverTime, because that will be drifting to
+	// correct for internet lag changes, timescales, timedemos, etc
+	int t = Sys_Milliseconds();
+	int frameTime = t - fpsPrevious;
+	fpsPrevious = t;
+
+	outFps = 0;
+	outCpuUsage = 0.0f;
+	outGpuUsage = 0.0f;
+
+	const float milliSecondsPerFrame = 1000.0f / com_engineHz_latched;
+
+	fpsPreviousTimes[fpsIndex % FPS_FRAMES] = frameTime;
+	fpsPreviousTimesNormalized[fpsIndex % FPS_FRAMES_HISTORY] = frameTime / milliSecondsPerFrame;
+	fpsValuesOffset = ( fpsValuesOffset + 1 ) % FPS_FRAMES_HISTORY;
+	fpsIndex++;
+	if( fpsIndex > FPS_FRAMES )
+	{
+		// average multiple frames together to smooth changes out a bit
+		int total = 0;
+		for( int i = 0 ; i < FPS_FRAMES ; i++ )
+		{
+			total += fpsPreviousTimes[i];
+			outCpuUsage += fpsPreviousCpuUsage[i];
+			outGpuUsage += fpsPreviousGpuUsage[i];
+		}
+		if( !total )
+		{
+			total = 1;
+		}
+		outFps = 1000000 * FPS_FRAMES / total;
+		outFps = ( outFps + 500 ) / 1000;
+		outCpuUsage /= FPS_FRAMES;
+		outGpuUsage /= FPS_FRAMES;
+		return true;
+	}
+
+	return false;
+}
+
+/*
+==================
 idConsoleLocal::DrawFPS
+==================
+*/
+float idConsoleLocal::DrawFPS( float y )
+{
+	// DG: "com_showFPS 1" means: show FPS only, like in classic doom3.
+	// Levels > 1 are submitted as an ImGui overlay in DrawImGuiStats() before ImGuiHook::Render().
+	if( com_showFPS.GetInteger() == 1 )
+	{
+		int fps = 0;
+		float cpuUsage = 0.0f;
+		float gpuUsage = 0.0f;
+		if( SampleFPS( fps, cpuUsage, gpuUsage ) )
+		{
+			idStr s = va( "%ifps", fps );
+			int w = strlen( s ) * BIGCHAR_WIDTH;
+			renderSystem->DrawBigStringExt( LOCALSAFE_RIGHT - w, idMath::Ftoi( y ) + 2, s, colorWhite, true );
+		}
+	}
+
+	y += BIGCHAR_HEIGHT + 4;
+	return y;
+}
+
+/*
+==================
+idConsoleLocal::DrawImGuiStats
 ==================
 */
 extern bool R_UseTemporalAA();
@@ -222,75 +308,20 @@ extern void R_SupersampleFrameInUse( int& quarters, bool& taa );		// TRACK J ( W
 extern int R_MsaaLastDrawnSamples();		// TRACK J ( WP-J17 )
 extern int R_MsaaFrameInUse();				// TRACK J ( WP-J17 )
 
-#define	FPS_FRAMES	6
-#define FPS_FRAMES_HISTORY 90
-float idConsoleLocal::DrawFPS( float y )
+void idConsoleLocal::DrawImGuiStats()
 {
+	if( com_showFPS.GetInteger() <= 1 )
+	{
+		return;
+	}
+
 	extern idCVar r_swapInterval;
 	extern idCVar net_snapDryRun;		//puncho - ai-harness: Common_network.cpp, tags the snap: row
 
-	static float previousTimes[FPS_FRAMES];
-	static float previousCpuUsage[FPS_FRAMES] = {};
-	static float previousGpuUsage[FPS_FRAMES] = {};
-	static float previousTimesNormalized[FPS_FRAMES_HISTORY];
-	static int index = 0;
-	static int previous;
-	static int valuesOffset = 0;
-
-	bool renderImGuiPerfWindow = ImGuiHook::IsReadyToRender() && ( com_showFPS.GetInteger() > 1 );
-
-	// don't use serverTime, because that will be drifting to
-	// correct for internet lag changes, timescales, timedemos, etc
-	int t = Sys_Milliseconds();
-	int frameTime = t - previous;
-	previous = t;
-
 	int fps = 0;
-	float cpuUsage = 0.0;
-	float gpuUsage = 0.0;
-
-	const float milliSecondsPerFrame = 1000.0f / com_engineHz_latched;
-
-	previousTimes[index % FPS_FRAMES] = frameTime;
-	previousTimesNormalized[index % FPS_FRAMES_HISTORY] = frameTime / milliSecondsPerFrame;
-	valuesOffset = ( valuesOffset + 1 ) % FPS_FRAMES_HISTORY;
-	index++;
-	if( index > FPS_FRAMES )
-	{
-		// average multiple frames together to smooth changes out a bit
-		int total = 0;
-		for( int i = 0 ; i < FPS_FRAMES ; i++ )
-		{
-			total += previousTimes[i];
-			cpuUsage += previousCpuUsage[i];
-			gpuUsage += previousGpuUsage[i];
-		}
-		if( !total )
-		{
-			total = 1;
-		}
-		fps = 1000000 * FPS_FRAMES / total;
-		fps = ( fps + 500 ) / 1000;
-		cpuUsage /= FPS_FRAMES;
-		gpuUsage /= FPS_FRAMES;
-
-		idStr s = va( "%ifps", fps );
-		int w = strlen( s ) * BIGCHAR_WIDTH;
-
-		if( com_showFPS.GetInteger() == 1 )
-		{
-			renderSystem->DrawBigStringExt( LOCALSAFE_RIGHT - w, idMath::Ftoi( y ) + 2, s, colorWhite, true );
-		}
-	}
-
-	y += BIGCHAR_HEIGHT + 4;
-
-	// DG: "com_showFPS 1" means: show FPS only, like in classic doom3
-	if( com_showFPS.GetInteger() == 1 )
-	{
-		return y;
-	}
-	// DG end
+	float cpuUsage = 0.0f;
+	float gpuUsage = 0.0f;
+	SampleFPS( fps, cpuUsage, gpuUsage );
 
 	// SRS - Shouldn't use these getters since they access and return int-sized variables measured in milliseconds
 	//const uint64 gameThreadTotalTime = commonLocal.GetGameThreadTotalTime();
@@ -367,8 +398,8 @@ float idConsoleLocal::DrawFPS( float y )
 #endif
 
 	// SRS - Save current CPU and GPU usage factors in ring buffer to calculate smoothed averages for future frames
-	previousCpuUsage[( index - 1 ) % FPS_FRAMES] = float( rendererCPUBusyTime ) / float( frameBusyTime + frameIdleTime ) * 100.0;
-	previousGpuUsage[( index - 1 ) % FPS_FRAMES] = float( rendererGPUTime ) / float( rendererGPUTime + rendererGPUIdleTime ) * 100.0;
+	fpsPreviousCpuUsage[( fpsIndex - 1 ) % FPS_FRAMES] = float( rendererCPUBusyTime ) / float( frameBusyTime + frameIdleTime ) * 100.0f;
+	fpsPreviousGpuUsage[( fpsIndex - 1 ) % FPS_FRAMES] = float( rendererGPUTime ) / float( rendererGPUTime + rendererGPUIdleTime ) * 100.0f;
 
 	// RB: use ImGui to show more detailed stats about the scene loads
 	if( ImGuiHook::IsReadyToRender() )
@@ -452,7 +483,7 @@ float idConsoleLocal::DrawFPS( float y )
 		static ImVec4 colorGold		= ImVec4( 0.68f, 0.63f, 0.36f, 1.00f );
 		static ImVec4 colorPastelMagenta = ImVec4( 1.0f, 0.5f, 1.0f, 1.00f );
 
-		ImGui::Begin( "Performance Stats" );
+		ImGui::Begin( "Performance Stats", NULL, ImGuiWindowFlags_NoSavedSettings );
 
 		static const int gfxNumValues = 3;
 
@@ -715,7 +746,7 @@ float idConsoleLocal::DrawFPS( float y )
 		{
 			idStr overlay = va( "Average FPS %-4i", fps );
 
-			ImGui::PlotLines( "Relative\nFrametime ms", previousTimesNormalized, FPS_FRAMES_HISTORY, valuesOffset, overlay, -10.0f, 10.0f, ImVec2( 0, 50 ) );
+			ImGui::PlotLines( "Relative\nFrametime ms", fpsPreviousTimesNormalized, FPS_FRAMES_HISTORY, fpsValuesOffset, overlay, -10.0f, 10.0f, ImVec2( 0, 50 ) );
 		}
 		else
 		{
@@ -864,8 +895,6 @@ float idConsoleLocal::DrawFPS( float y )
 
 		ImGui::End();
 	}
-
-	return y;
 }
 
 /*
@@ -937,6 +966,14 @@ void idConsoleLocal::Init()
 
 	lastKeyEvent = -1;
 	nextKeyEvent = CONSOLE_FIRSTREPEAT;
+
+	memset( fpsPreviousTimes, 0, sizeof( fpsPreviousTimes ) );
+	memset( fpsPreviousCpuUsage, 0, sizeof( fpsPreviousCpuUsage ) );
+	memset( fpsPreviousGpuUsage, 0, sizeof( fpsPreviousGpuUsage ) );
+	memset( fpsPreviousTimesNormalized, 0, sizeof( fpsPreviousTimesNormalized ) );
+	fpsIndex = 0;
+	fpsPrevious = 0;
+	fpsValuesOffset = 0;
 
 	consoleField.Clear();
 	consoleField.SetWidthInChars( LINE_WIDTH );

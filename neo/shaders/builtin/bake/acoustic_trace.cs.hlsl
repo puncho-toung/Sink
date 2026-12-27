@@ -1,14 +1,15 @@
 // acoustic_trace.cs.hlsl - GPU Vulkan RayQuery acoustic reverb baker matching Steam Audio v4.8.1 + local patches 0001/0002.
 //
-// One 256-thread workgroup per probe:
+// One 256-thread workgroup per probe (ray-chunked across dispatches for TDR safety):
 //   Phase A: Cooperatively zero groupshared Q11.52 fixed-point histogram (lo at [0..histLen-1], hi at [histLen..2*histLen-1];
-//            19,968 B for USE_EXTENDED_BINS=0 <=208 bins or 39,936 B for USE_EXTENDED_BINS=1 <=416 bins), trace numRays
-//            paths with per-ray splitmix64 RNG (uint2 software 64-bit arithmetic, zero Int64/Float64 capabilities), accumulate
-//            order-1 SH x 3-band energy histograms via associative signed 64-bit two's-complement Q11.52 InterlockedAdd, and
-//            track thread-local patch-0002 probe stats.
-//   Phase B: Cooperatively flush the 12 * numBins histogram to u_OutHist[localProbeIdx * histProbeStride + ...].
+//            19,968 B for USE_EXTENDED_BINS=0 <=208 bins or 39,936 B for USE_EXTENDED_BINS=1 <=416 bins), trace rays in
+//            [rayOffset, min(numRays, rayOffset + rayCount)) with per-ray splitmix64 RNG (uint2 software 64-bit arithmetic,
+//            zero Int64/Float64 capabilities), accumulate order-1 SH x 3-band energy histograms via associative signed 64-bit
+//            two's-complement Q11.52 InterlockedAdd, and track thread-local patch-0002 probe stats.
+//   Phase B: Cooperatively store (chunk 0) or u64_add-accumulate (flags & 1) the raw Q11.52 (lo, hi) histogram limbs in
+//            u_OutHist[localProbeIdx * histProbeStride + ...], where histProbeStride = 2 * histLen.
 //   Phase C: Reuse gsBuf[0..4095] (16,384 B) for deterministic 256->1 tree reduction of the 16-uint
-//            probe stats record, written by thread 0 to u_OutStats[localProbeIdx].
+//            probe stats record, stored (chunk 0) or associatively merged (flags & 1) by thread 0 in u_OutStats[localProbeIdx].
 //
 // Built only for Vulkan (SPIR-V, SM 6.0, --WX) via neo/shaders/bake.cfg (-D USE_EXTENDED_BINS={0,1}).
 
@@ -31,6 +32,7 @@ static const float ACOUSTIC_HIT_SURFACE_OFFSET	= 0.01f;
 static const float ACOUSTIC_LISTENER_RADIUS_SQ	= 0.01f;		// 0.1 m ^ 2
 static const float ACOUSTIC_SPECULAR_EXPONENT	= 100.0f;
 static const float ACOUSTIC_CEILING_ENERGY		= 3.16227766e-4f;	// 10^-3.5 (patch 0002)
+static const uint  ACOUSTIC_GPU_FLAG_ACCUMULATE	= 1u;
 
 // *INDENT-OFF*
 cbuffer AcousticCb : register( b0 VK_DESCRIPTOR_SET( 0 ) )
@@ -46,14 +48,19 @@ cbuffer AcousticCb : register( b0 VK_DESCRIPTOR_SET( 0 ) )
 	float	irradianceMinDistance;
 
 	float	scalar;					// (4.0f * PI) / (float)numRays
-	uint	histProbeStride;		// 12 * numBins
+	uint	histProbeStride;		// 2 * 12 * numBins (lo limbs, then hi limbs)
 	uint	numTris;
 	uint	numMaterials;
 
 	uint	seedLo;					// 0x85A308D3u
 	uint	seedHi;					// 0x243F6A88u
-	uint	flags;					// 0
+	uint	flags;					// bit 0: ACOUSTIC_GPU_FLAG_ACCUMULATE
 	uint	pad0;					// 0
+
+	uint	rayOffset;
+	uint	rayCount;
+	uint	pad1;
+	uint	pad2;
 };
 
 struct AcousticGpuTri
@@ -99,7 +106,7 @@ StructuredBuffer<float4>					t_Probes			: register( t3 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<float4>					t_ListenerDirs		: register( t4 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<float4>					t_ListenerCoeffs	: register( t5 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<float4>					t_DiffuseSamples	: register( t6 VK_DESCRIPTOR_SET( 0 ) );
-RWStructuredBuffer<float>					u_OutHist			: register( u0 VK_DESCRIPTOR_SET( 0 ) );
+RWStructuredBuffer<uint>					u_OutHist			: register( u0 VK_DESCRIPTOR_SET( 0 ) );
 RWStructuredBuffer<AcousticGpuProbeStats>	u_OutStats			: register( u1 VK_DESCRIPTOR_SET( 0 ) );
 // *INDENT-ON*
 
@@ -276,13 +283,16 @@ void main( uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID )
 	uint2	localCeilingPathMm	= uint2( 0xFFFFFFFFu, 0xFFFFFFFFu );
 	uint	localCeilingRays	= 0u;
 
-	for( uint rayIdx = tid; rayIdx < numRays; rayIdx += 256u )
+	const uint rayEnd = min( numRays, rayOffset + rayCount );
+	for( uint slotIdx = rayOffset + tid; slotIdx < rayEnd; slotIdx += 256u )
 	{
+		const float4 dirAndIdx = t_ListenerDirs[slotIdx];
+		const uint rayIdx = uint( dirAndIdx.w + 0.5f );
 		uint2 rngState = uint2( seedLo, seedHi + rayIdx );
 
 		float3 rayOrigin = probeOrigin;
-		float3 rayDir = t_ListenerDirs[rayIdx].xyz;
-		const float4 coeffs = t_ListenerCoeffs[rayIdx];
+		float3 rayDir = dirAndIdx.xyz;
+		const float4 coeffs = t_ListenerCoeffs[slotIdx];
 		float3 accumEnergy = float3( 1.0f, 1.0f, 1.0f );
 		float accumDistance = 0.0f;
 
@@ -451,22 +461,26 @@ void main( uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID )
 		}
 	}
 
-	// ---- Phase B: Flush groupshared histogram to u_OutHist ----
+	// ---- Phase B: Flush / accumulate groupshared Q11.52 histogram into u_OutHist ----
 	GroupMemoryBarrierWithGroupSync();
 
+	const bool accumulate = ( ( flags & ACOUSTIC_GPU_FLAG_ACCUMULATE ) != 0u );
 	const uint outBase = localProbeIdx * histProbeStride;
 	for( uint idx = tid; idx < histLen; idx += 256u )
 	{
-		uint rawLo = gsBuf[idx];
-		uint rawHi = gsBuf[idx + histLen];
-		const bool neg = ( ( rawHi & 0x80000000u ) != 0u );
-		if( neg )
+		const uint2 cur = uint2( gsBuf[idx], gsBuf[idx + histLen] );
+		if( accumulate )
 		{
-			rawLo = ~rawLo + 1u;
-			rawHi = ~rawHi + ( ( rawLo == 0u ) ? 1u : 0u );
+			const uint2 prev = uint2( u_OutHist[outBase + idx], u_OutHist[outBase + histLen + idx] );
+			const uint2 sum = u64_add( prev, cur );
+			u_OutHist[outBase + idx]           = sum.x;
+			u_OutHist[outBase + histLen + idx] = sum.y;
 		}
-		const float mag = float( rawHi ) * ( 1.0f / 1048576.0f ) + float( rawLo ) * ( 1.0f / 4503599627370496.0f );
-		u_OutHist[outBase + idx] = neg ? -mag : mag;
+		else
+		{
+			u_OutHist[outBase + idx]           = cur.x;
+			u_OutHist[outBase + histLen + idx] = cur.y;
+		}
 	}
 
 	GroupMemoryBarrierWithGroupSync();
@@ -554,6 +568,46 @@ void main( uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID )
 		outStats.ceilingPathMmHi	= gsBuf[13u];
 		outStats.ceilingRays		= gsBuf[14u];
 		outStats.reserved0			= 0u;
+
+		if( accumulate )
+		{
+			const AcousticGpuProbeStats prev = u_OutStats[localProbeIdx];
+
+			outStats.escapedRays += prev.escapedRays;
+			outStats.segments    += prev.segments;
+
+			const uint2 segSum = u64_add(
+				uint2( prev.segmentMmLo, prev.segmentMmHi ),
+				uint2( outStats.segmentMmLo, outStats.segmentMmHi ) );
+			outStats.segmentMmLo = segSum.x;
+			outStats.segmentMmHi = segSum.y;
+
+			const uint2 prevEscKey = uint2( prev.firstEscapeKeyLo, prev.firstEscapeKeyHi );
+			const uint2 curEscKey  = uint2( outStats.firstEscapeKeyLo, outStats.firstEscapeKeyHi );
+			if( !u64_lt( curEscKey, prevEscKey ) )
+			{
+				outStats.firstEscapeKeyLo = prev.firstEscapeKeyLo;
+				outStats.firstEscapeKeyHi = prev.firstEscapeKeyHi;
+				outStats.escapeOriginX    = prev.escapeOriginX;
+				outStats.escapeOriginY    = prev.escapeOriginY;
+				outStats.escapeOriginZ    = prev.escapeOriginZ;
+				outStats.escapeDirX       = prev.escapeDirX;
+				outStats.escapeDirY       = prev.escapeDirY;
+				outStats.escapeDirZ       = prev.escapeDirZ;
+			}
+
+			const uint2 prevCeil = uint2( prev.ceilingPathMmLo, prev.ceilingPathMmHi );
+			const uint2 curCeil  = uint2( outStats.ceilingPathMmLo, outStats.ceilingPathMmHi );
+			if( u64_lt( prevCeil, curCeil ) )
+			{
+				outStats.ceilingPathMmLo = prev.ceilingPathMmLo;
+				outStats.ceilingPathMmHi = prev.ceilingPathMmHi;
+			}
+
+			outStats.ceilingRays += prev.ceilingRays;
+			outStats.reserved0    = 0u;
+		}
+
 		u_OutStats[localProbeIdx]	= outStats;
 	}
 }

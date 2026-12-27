@@ -1859,9 +1859,25 @@ void idWorldSplatAtlas::FlushToGpu( nvrhi::ICommandList* commandList, const view
 Helpers for compact dword RLE serialization
 ================
 */
+static void ReserveBytesForAppend( idList<byte>& out, int extraBytes )
+{
+	const int needed = out.Num() + extraBytes;
+	if( needed > out.NumAllocated() )
+	{
+		const int gran = Max( out.GetGranularity(), 16384 );
+		const int curCap = out.NumAllocated();
+		const int growStep = Min( Max( curCap, gran ), 1024 * 1024 ); // bounded geometric <= 1 MiB step
+		int newCap = Max( needed, curCap + growStep );
+		newCap += gran - 1;
+		newCap -= newCap % gran;
+		out.Resize( newCap );
+	}
+}
+
 static void AppendU32( idList<byte>& out, uint32 v )
 {
 	const int pos = out.Num();
+	ReserveBytesForAppend( out, 4 );
 	out.SetNum( pos + 4 );
 	memcpy( out.Ptr() + pos, &v, 4 );
 }
@@ -1869,6 +1885,7 @@ static void AppendU32( idList<byte>& out, uint32 v )
 static void AppendI32( idList<byte>& out, int32 v )
 {
 	const int pos = out.Num();
+	ReserveBytesForAppend( out, 4 );
 	out.SetNum( pos + 4 );
 	memcpy( out.Ptr() + pos, &v, 4 );
 }
@@ -1876,6 +1893,7 @@ static void AppendI32( idList<byte>& out, int32 v )
 static void AppendF32( idList<byte>& out, float v )
 {
 	const int pos = out.Num();
+	ReserveBytesForAppend( out, 4 );
 	out.SetNum( pos + 4 );
 	memcpy( out.Ptr() + pos, &v, 4 );
 }
@@ -1946,6 +1964,10 @@ void idWorldSplatAtlas::EncodeRLE( idList<byte>& outBytes ) const
 		return;
 	}
 
+	outBytes.SetGranularity( 16384 );
+	const int estBytes = Min( 12 + liveSlots.Num() * 256, 256 * 1024 );
+	outBytes.Resize( estBytes );
+
 	AppendU32( outBytes, WORLD_SPLAT_RLE_MAGIC );
 	AppendU32( outBytes, WORLD_SPLAT_RLE_VERSION );
 	AppendU32( outBytes, ( uint32 )liveSlots.Num() );
@@ -2010,6 +2032,9 @@ void idWorldSplatAtlas::EncodeRLE( idList<byte>& outBytes ) const
 			}
 		}
 
+		const int tokBytes = rleTokens.Num() * 4;
+		ReserveBytesForAppend( outBytes, 8 * 4 + tokBytes );
+
 		AppendI32( outBytes, tile.uTile );
 		AppendI32( outBytes, tile.vTile );
 		AppendU32( outBytes, tile.axis6 );
@@ -2020,7 +2045,6 @@ void idWorldSplatAtlas::EncodeRLE( idList<byte>& outBytes ) const
 		AppendU32( outBytes, ( uint32 )rleTokens.Num() );
 
 		const int bytePos = outBytes.Num();
-		const int tokBytes = rleTokens.Num() * 4;
 		outBytes.SetNum( bytePos + tokBytes );
 		memcpy( outBytes.Ptr() + bytePos, rleTokens.Ptr(), tokBytes );
 	}

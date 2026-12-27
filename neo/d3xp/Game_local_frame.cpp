@@ -765,7 +765,7 @@ int idGameLocal::RunPhaseBlock()
 	const int fullMax = Max( 1, ai_lodFullMax.GetInteger() );
 
 	// First pass over awake AI: distance, PVS, urgency, raw tier
-	int nonUrgentT0 = 0;
+	int rawT0 = 0;
 	for( int a = 0; a < awake; a++ )
 	{
 		const int k = s_lodAwakeIdx[ a ];
@@ -797,20 +797,16 @@ int idGameLocal::RunPhaseBlock()
 		const bool urgent = reset || forced || ai->IsLodUrgent( time );
 
 		byte natTier;
-		if( bestDistSqr < closeSq )
+		if( bestDistSqr < closeSq || inPVS )
 		{
 			natTier = 0;
-		}
-		else if( bestDistSqr < t1Sq && inPVS )
-		{
-			natTier = 1;
 		}
 		else
 		{
 			natTier = 2;
 		}
 		const byte tier = urgent ? ( byte )0 : natTier;
-		const byte natPeriod = ( byte )( ( natTier == 0 ) ? 1 : ( ( natTier == 1 ) ? p1 : p2 ) );
+		const byte natPeriod = ( byte )( ( natTier == 0 ) ? 1 : p2 );
 
 		aiLodScratch_t& e = s_lodEntries[ a ];
 		e.entityNum = n;
@@ -829,19 +825,42 @@ int idGameLocal::RunPhaseBlock()
 		e.mustRun = false;
 		e.admit = false;
 
-		if( tier == 0 && !urgent )
+		if( natTier == 0 )
 		{
-			s_lodTier0Idx[ nonUrgentT0++ ] = a;
+			s_lodTier0Idx[ rawT0++ ] = a;
 		}
 	}
 
-	// Enforce ai_lodFullMax: excess non-urgent Tier 0 AI step down to Tier 1 by (distSqr, entityNum)
-	if( nonUrgentT0 > fullMax )
+	// Enforce ai_lodFullMax: rank all close/in-PVS Tier 0 candidates by (distSqr, entityNum).
+	// Keep up to fullMax non-urgent entries at Tier 0; step excess non-urgent entries down to Tier 1/2
+	// and tag excess urgent/reset entries' natTier/natPeriod so they stagger lastRunTic on exit.
+	if( rawT0 > fullMax )
 	{
-		idSortLodDist().Sort( s_lodTier0Idx, nonUrgentT0 );
-		for( int i = fullMax; i < nonUrgentT0; i++ )
+		idSortLodDist().Sort( s_lodTier0Idx, rawT0 );
+		int keptNonUrgent = 0;
+		for( int i = 0; i < rawT0; i++ )
 		{
-			s_lodEntries[ s_lodTier0Idx[ i ] ].tier = 1;
+			aiLodScratch_t& e = s_lodEntries[ s_lodTier0Idx[ i ] ];
+			const byte steppedTier = ( e.inPVS && e.distSqr < t1Sq ) ? ( byte )1 : ( byte )2;
+			const byte steppedPeriod = ( byte )( ( steppedTier == 1 ) ? p1 : p2 );
+			if( e.urgent )
+			{
+				if( i >= fullMax )
+				{
+					e.natTier = steppedTier;
+					e.natPeriod = steppedPeriod;
+				}
+			}
+			else if( keptNonUrgent < fullMax )
+			{
+				keptNonUrgent++;
+			}
+			else
+			{
+				e.tier = steppedTier;
+				e.natTier = steppedTier;
+				e.natPeriod = steppedPeriod;
+			}
 		}
 	}
 

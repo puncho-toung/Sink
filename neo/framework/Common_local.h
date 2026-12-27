@@ -631,6 +631,7 @@ public:	// These are public because they are called directly by static functions
 	// loads a map and starts a new game on it
 	void	StartNewGame( const char* mapName, bool devmap, int gameMode );
 	void	LeaveGame();
+	void	DrainPendingSave();
 
 	// localization
 	void	InitLanguageDict();
@@ -674,6 +675,24 @@ private:
 	idFile_SaveGame 			saveFile;
 	idFile_SaveGame 			stringsFile;
 	idFile_SaveGamePipelined*	 pipelineFile;
+	bool						asyncSaveInFlight = false;
+	bool						saveInProgress = false;
+	int							lastSaveRawBytes = 0;
+	int							lastSaveStringsBytes = 0;
+	int							lastSaveError = 0;
+	int							pendingSaveStringsBytes = 0;
+	int							pendingSaveStoreBytes = 0;
+	int							pendingSaveObjectBytes = 0;
+	int							pendingSaveWstoBytes = 0;
+	uint64						pendingSaveUs = 0;
+	bool						pendingSaveGateLine = false;
+	idStr						pendingSavedPrintName;
+
+public:
+	bool						IsAsyncSaveInFlight() const { return asyncSaveInFlight; }
+	void						SetPendingSavedPrintName( const char* name ) { pendingSavedPrintName = ( name != NULL ) ? name : ""; }
+
+private:
 
 	// The main render world and sound world
 	idRenderWorld* 		renderWorld;

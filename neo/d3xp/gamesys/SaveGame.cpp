@@ -77,7 +77,7 @@ static idCVar g_testSaveOverflow( "g_testSaveOverflow", "0", CVAR_GAME | CVAR_CH
 idSaveGame::idSaveGame()
 ================
 */
-idSaveGame::idSaveGame( idFile* savefile, idFile* stringTableFile, int saveVersion )
+idSaveGame::idSaveGame( idFile* savefile, idFile* stringTableFile, int saveVersion, bool allowWriteBufIn )
 {
 	//compressor = idCompressor::AllocLZW();
 	//compressor->Init( savefile, true, 8 );
@@ -95,6 +95,9 @@ idSaveGame::idSaveGame( idFile* savefile, idFile* stringTableFile, int saveVersi
 	version = saveVersion;
 #endif
 	objectBytes = 0;	//puncho - P2b.1.10k
+	writeBufUsed = 0;
+	allowWriteBuf = allowWriteBufIn;
+	useWriteBuf = false;
 
 	// Put NULL at the start of the list so we can skip over it.
 	objects.Clear();
@@ -104,8 +107,7 @@ idSaveGame::idSaveGame( idFile* savefile, idFile* stringTableFile, int saveVersi
 	objectHash.Clear( 16384, 16384 );
 	// the strings alike: at the default 1,024 buckets every WriteString compared its way down a chain of tens of strings
 	stringHash.Clear( 65536, 65536 );
-
-	curStringTableOffset = 0;
+	stringTable.SetGranularity( 2048 );
 
 	//puncho start - stream-trace (P1-A1c, K1): an armed trace sees every byte from here on
 	streamTrace = idStreamTrace::armed;
@@ -120,6 +122,11 @@ idSaveGame::idSaveGame( idFile* savefile, idFile* stringTableFile, int saveVersi
 		counter.capture = &testStream;
 	}
 #endif
+
+	// Inline 32 KiB write buffer eliminates per-primitive virtual dispatch for real gameplay save streams
+	// when neither tracing, capture, nor g_flushSave is active.
+	// Plain idFile_Memory unit tests (e.g. recordTestMixed) pass allowWriteBuf=false so saveFile.Length() stays unbuffered.
+	useWriteBuf = ( allowWriteBuf && streamTrace == NULL && counter.capture == NULL && !g_flushSave.GetBool() );
 }
 
 /*
@@ -129,12 +136,62 @@ idSaveGame::~idSaveGame()
 */
 idSaveGame::~idSaveGame()
 {
-	//compressor->FinishCompress();
-	//delete compressor;
+	// Do not call Close() or FlushWriteBuf() here: both normal callers invoke Close() explicitly,
+	// and unwinding after common->Error() -> Stop() -> MapClear(true) has already freed objects[].
+}
 
-	if( objects.Num() )
+/*
+================
+idSaveGame::FlushWriteBuf
+================
+*/
+void idSaveGame::FlushWriteBuf()
+{
+	if( writeBufUsed > 0 )
 	{
-		Close();
+		counter.file->Write( writeBuf, writeBufUsed );
+		writeBufUsed = 0;
+	}
+}
+
+/*
+================
+idSaveGame::WriteBuffered
+================
+*/
+void idSaveGame::WriteBuffered( const void* buffer, int len )
+{
+	if( len <= 0 )
+	{
+		return;
+	}
+	if( !useWriteBuf || streamTrace != NULL || counter.capture != NULL )
+	{
+		if( writeBufUsed > 0 )
+		{
+			FlushWriteBuf();
+		}
+		file->Write( buffer, len );
+		return;
+	}
+
+	counter.count += len;
+	if( len <= WRITE_BUF_SIZE - writeBufUsed )
+	{
+		memcpy( writeBuf + writeBufUsed, buffer, ( size_t )len );
+		writeBufUsed += len;
+		return;
+	}
+
+	FlushWriteBuf();
+	if( len < WRITE_BUF_SIZE )
+	{
+		memcpy( writeBuf, buffer, ( size_t )len );
+		writeBufUsed = len;
+	}
+	else
+	{
+		counter.file->Write( buffer, len );
 	}
 }
 
@@ -172,6 +229,7 @@ bool idSaveGame::Close()
 	if( gameRenderWorld != NULL && gameRenderWorld->HasAnyWorldSplats() )
 	{
 		idList<byte> splatChunk;
+		splatChunk.SetGranularity( 16384 );
 		gameRenderWorld->SerializeWorldSplatsRLE( splatChunk );
 		if( splatChunk.Num() > 0 )
 		{
@@ -241,16 +299,19 @@ bool idSaveGame::Close()
 	//puncho end
 #endif
 
-	// Save out the string table at the end of the file
-	for( int i = 0; i < stringTable.Num(); ++i )
-	{
-		stringFile->WriteString( stringTable[i].string );
-	}
-
+	// All unique strings were streamed directly into stringFile in table-index order by WriteString.
 	stringHash.Free();
 	stringTable.Clear();
 
-	if( file->Length() > MIN_SAVEGAME_SIZE_BYTES || stringFile->Length() > MAX_SAVEGAME_STRING_TABLE_SIZE )
+	FlushWriteBuf();
+
+	// For deferred-compressed saves (idFile_SaveGame memory buffer; pipelined SaveTraced returns NULL),
+	// file->Length() is uncompressed (~5-15 MiB) while the compressed MIN_SAVEGAME_SIZE_BYTES limit is
+	// enforced after zlib compression on the Savegame thread.
+	const bool isDeferredCompress = ( allowWriteBuf && counter.file->GetMemoryBuffer( NULL ) != NULL );
+	static const int MAX_DEFERRED_RAW_SAVEGAME_BYTES = 64 * 1024 * 1024;
+	const int streamLimit = isDeferredCompress ? MAX_DEFERRED_RAW_SAVEGAME_BYTES : MIN_SAVEGAME_SIZE_BYTES;
+	if( file->Length() > streamLimit || stringFile->Length() > MAX_SAVEGAME_STRING_TABLE_SIZE )
 	{
 		return false;	//puncho - P2b.1.10k: was FatalError( "OVERFLOWED SAVE GAME FILE BUFFER" ); common prints the refusal
 	}
@@ -409,12 +470,32 @@ int idSaveGame::FindObject( const idClass* obj ) const
 
 /*
 ================
+idSaveGame::GetObjectIndex
+================
+*/
+int idSaveGame::GetObjectIndex( const idClass* obj ) const
+{
+	if( obj == NULL )
+	{
+		return 0;
+	}
+	int index = FindObject( obj );	//puncho - E-R4-6 (L-D1): through the hash, as objects.FindIndex
+	if( index < 0 )
+	{
+		gameLocal.DPrintf( "idSaveGame::WriteObject - WriteObject FindIndex failed\n" );
+		index = 0;
+	}
+	return index;
+}
+
+/*
+================
 idSaveGame::Write
 ================
 */
 void idSaveGame::Write( const void* buffer, int len )
 {
-	file->Write( buffer, len );
+	WriteBuffered( buffer, len );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -425,12 +506,72 @@ void idSaveGame::Write( const void* buffer, int len )
 
 /*
 ================
+idSaveGame::WriteBigIntArray
+================
+*/
+void idSaveGame::WriteBigIntArray( const int* values, int count )
+{
+	if( count <= 0 )
+	{
+		return;
+	}
+	if( streamTrace != NULL )
+	{
+		for( int i = 0; i < count; ++i )
+		{
+			WriteInt( values[i] );
+		}
+		return;
+	}
+	int chunk[ 512 ];
+	for( int i = 0; i < count; )
+	{
+		const int n = Min( 512, count - i );
+		memcpy( chunk, values + i, ( size_t )n * sizeof( int ) );
+		idSwap::BigArray( chunk, n );
+		WriteBuffered( chunk, n * ( int )sizeof( int ) );
+		i += n;
+	}
+}
+
+/*
+================
+idSaveGame::WriteBigFloatArray
+================
+*/
+void idSaveGame::WriteBigFloatArray( const float* values, int count )
+{
+	if( count <= 0 )
+	{
+		return;
+	}
+	if( streamTrace != NULL )
+	{
+		for( int i = 0; i < count; ++i )
+		{
+			WriteFloat( values[i] );
+		}
+		return;
+	}
+	float chunk[ 512 ];
+	for( int i = 0; i < count; )
+	{
+		const int n = Min( 512, count - i );
+		memcpy( chunk, values + i, ( size_t )n * sizeof( float ) );
+		idSwap::BigArray( chunk, n );
+		WriteBuffered( chunk, n * ( int )sizeof( float ) );
+		i += n;
+	}
+}
+
+/*
+================
 idSaveGame::WriteInt
 ================
 */
 void idSaveGame::WriteInt( const int value )
 {
-	file->WriteBig( value );
+	WriteBigBuffered( value );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -446,7 +587,8 @@ idSaveGame::WriteJoint
 */
 void idSaveGame::WriteJoint( const jointHandle_t value )
 {
-	file->WriteBig( ( int& )value );
+	const int v = ( int )value;
+	WriteBigBuffered( v );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -462,7 +604,7 @@ idSaveGame::WriteShort
 */
 void idSaveGame::WriteShort( const short value )
 {
-	file->WriteBig( value );
+	WriteBigBuffered( value );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -478,7 +620,7 @@ idSaveGame::WriteByte
 */
 void idSaveGame::WriteByte( const byte value )
 {
-	file->Write( &value, sizeof( value ) );
+	WriteBuffered( &value, sizeof( value ) );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -494,7 +636,7 @@ idSaveGame::WriteSignedChar
 */
 void idSaveGame::WriteSignedChar( const signed char value )
 {
-	file->Write( &value, sizeof( value ) );
+	WriteBuffered( &value, sizeof( value ) );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -510,7 +652,7 @@ idSaveGame::WriteFloat
 */
 void idSaveGame::WriteFloat( const float value )
 {
-	file->WriteBig( value );
+	WriteBigBuffered( value );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -526,7 +668,8 @@ idSaveGame::WriteBool
 */
 void idSaveGame::WriteBool( const bool value )
 {
-	file->WriteBool( value );
+	const byte b = value ? 1 : 0;
+	WriteBuffered( &b, sizeof( b ) );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -543,35 +686,57 @@ idSaveGame::WriteString
 void idSaveGame::WriteString( const char* string )
 {
 	//puncho start - stream-trace (P1-A1c, K1): one exit, so the string is one STRING primitive hashed by its text, never by
-	// its table offset; the offset goes out through file->WriteBig as WriteInt sent it
+	// its table offset; the offset goes out through WriteBigBuffered as WriteInt sent it
 	int offset = -1;
 	if( string != NULL && *string != 0 )
 	{
-		// If we already have this string in our hash, write out of the offset in the table
+		const int strLen = ( int )strlen( string );
+		// If we already have this string in our hash, write out its offset in the table
 		const int hash = idStr::Hash( string );		// not GenerateKey: its mask is the default size's until the first Add ( FindObject )
-		for( int i = stringHash.First( hash ); i != -1; i = stringHash.Next( i ) )
+		const char* tableData = ( const char* )stringFile->GetMemoryBuffer( NULL );
+		assert( tableData != NULL || stringTable.Num() == 0 );
+		if( tableData != NULL )
 		{
-			if( stringTable[i].string.Cmp( string ) == 0 )
+			for( int i = stringHash.First( hash ); i != -1; i = stringHash.Next( i ) )
 			{
-				offset = stringTable[i].offset;
-				break;
+				const stringTableIndex_s& entry = stringTable[i];
+				if( entry.length == strLen && memcmp( tableData + entry.fileOffset + 4, string, ( size_t )strLen ) == 0 )
+				{
+					offset = entry.fileOffset;
+					break;
+				}
 			}
 		}
 
 		if( offset < 0 )
 		{
-			// Add the string to our hash, generate the index, and update our current table offset
+			// Stream the unique string directly into stringFile in exact idFile::WriteString wire format
+			// (4-byte LittleLong length + raw chars, no trailing NUL) and store only { fileOffset, length }.
+			const int fileOffset = stringFile->Length();
+			const int littleLen = LittleLong( strLen );
+			if( strLen <= 252 )
+			{
+				char stackEntry[ 256 ];
+				memcpy( stackEntry, &littleLen, 4 );
+				memcpy( stackEntry + 4, string, ( size_t )strLen );
+				stringFile->Write( stackEntry, 4 + strLen );
+			}
+			else
+			{
+				stringFile->Write( &littleLen, 4 );
+				stringFile->Write( string, strLen );
+			}
+
 			stringTableIndex_s& tableIndex = stringTable.Alloc();
-			tableIndex.offset = curStringTableOffset;
-			tableIndex.string = string;
+			tableIndex.fileOffset = fileOffset;
+			tableIndex.length = strLen;
 			stringHash.Add( hash, stringTable.Num() - 1 );
 
-			offset = curStringTableOffset;
-			curStringTableOffset += ( strlen( string ) + 4 );
+			offset = fileOffset;
 		}
 	}
 
-	file->WriteBig( offset );
+	WriteBigBuffered( offset );
 	if( streamTrace != NULL )
 	{
 		streamTrace->Primitive( SP_STRING, sizeof( offset ), idStreamTrace::StringHash( string ) );
@@ -586,7 +751,7 @@ idSaveGame::WriteVec2
 */
 void idSaveGame::WriteVec2( const idVec2& vec )
 {
-	file->WriteBig( vec );
+	WriteBigBuffered( vec );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -602,7 +767,7 @@ idSaveGame::WriteVec3
 */
 void idSaveGame::WriteVec3( const idVec3& vec )
 {
-	file->WriteBig( vec );
+	WriteBigBuffered( vec );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -618,7 +783,7 @@ idSaveGame::WriteVec4
 */
 void idSaveGame::WriteVec4( const idVec4& vec )
 {
-	file->WriteBig( vec );
+	WriteBigBuffered( vec );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -634,7 +799,7 @@ idSaveGame::WriteVec6
 */
 void idSaveGame::WriteVec6( const idVec6& vec )
 {
-	file->WriteBig( vec );
+	WriteBigBuffered( vec );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -650,7 +815,7 @@ idSaveGame::WriteBounds
 */
 void idSaveGame::WriteBounds( const idBounds& bounds )
 {
-	file->WriteBig( bounds );
+	WriteBigBuffered( bounds );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -668,11 +833,10 @@ void idSaveGame::WriteWinding( const idWinding& w )
 {
 	int i, num;
 	num = w.GetNumPoints();
-	file->WriteBig( num );
+	WriteBigBuffered( num );
 	for( i = 0; i < num; i++ )
 	{
-		idVec5 v = w[i];
-		file->WriteBig( v );
+		WriteBigBuffered( w[i] );
 	}
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
@@ -690,7 +854,7 @@ idSaveGame::WriteMat3
 */
 void idSaveGame::WriteMat3( const idMat3& mat )
 {
-	file->WriteBig( mat );
+	WriteBigBuffered( mat );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -706,7 +870,7 @@ idSaveGame::WriteAngles
 */
 void idSaveGame::WriteAngles( const idAngles& angles )
 {
-	file->WriteBig( angles );
+	WriteBigBuffered( angles );
 	//puncho start - stream-trace (P1-A1c)
 	if( streamTrace != NULL )
 	{
@@ -722,19 +886,10 @@ idSaveGame::WriteObject
 */
 void idSaveGame::WriteObject( const idClass* obj )
 {
-	int index;
-
-	index = FindObject( obj );	//puncho - E-R4-6 (L-D1): through the hash, as objects.FindIndex
-	if( index < 0 )
-	{
-		gameLocal.DPrintf( "idSaveGame::WriteObject - WriteObject FindIndex failed\n" );
-
-		// Use the NULL index
-		index = 0;
-	}
+	const int index = GetObjectIndex( obj );
 
 	//puncho start - stream-trace (P1-A1c): one OBJECT primitive; the index goes out as WriteInt sent it
-	file->WriteBig( index );
+	WriteBigBuffered( index );
 	if( streamTrace != NULL )
 	{
 		streamTrace->Primitive( SP_OBJECT, sizeof( index ), 0 );
@@ -752,7 +907,7 @@ WriteInt's bytes, traced as an SP_HANDLE named by field: the one entry the round
 */
 void idSaveGame::WriteRenderHandle( const int handle, const char* field )
 {
-	file->WriteBig( handle );
+	WriteBigBuffered( handle );
 	if( streamTrace != NULL )
 	{
 		streamTrace->Handle( field );
@@ -950,6 +1105,7 @@ void idSaveGame::WriteUserInterface( const idUserInterface* ui, bool unique )
 		name = ui->Name();
 		WriteString( name );
 		WriteBool( unique );
+		FlushWriteBuf();
 		//puncho start - stream-trace (P1-A1c, K1): the GUI's state bypasses the primitives, one OPAQUE entry
 		bool written;
 		if( streamTrace != NULL )
@@ -1322,7 +1478,7 @@ void idSaveGame::WriteTraceModel( const idTraceModel& trace )
 	// padding win32 native structs
 	char tmp[3];
 	memset( tmp, 0, sizeof( tmp ) );
-	file->Write( tmp, 3 );
+	WriteBuffered( tmp, 3 );
 	//puncho start - stream-trace (P1-A1c, K1): the padding bypasses the primitives, one OPAQUE entry
 	if( streamTrace != NULL )
 	{
@@ -1367,6 +1523,7 @@ idSaveGame::WriteSoundCommands
 */
 void idSaveGame::WriteSoundCommands()
 {
+	FlushWriteBuf();
 	//puncho start - stream-trace (P1-A1c, K1): the sound world bypasses the primitives, one OPAQUE entry in <sound>
 	if( streamTrace != NULL )
 	{

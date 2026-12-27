@@ -239,14 +239,24 @@ struct hitchFrameSnapshot_t
 	uint64	vmaAllocs;
 	uint64	gpuTexAllocs;
 	uint64	frontendJobWaitUs;
+	uint64	swapAcquireUs;
+	uint64	ssrRtUs;
+	uint64	rbCmdsUs;
+	uint64	presentUs;
+	uint64	cinematicUs;
 	uint64	bakeCount;
 	bool	mapSpawned;
 	bool	activeApp;
+	int		frameNumber;
 	int		graceFrames;
 	bool	valid;
 };
 
 static hitchFrameSnapshot_t g_hitchSnap = {};
+
+static std::atomic<uint64>	g_drawGameUs( 0 );
+static std::atomic<uint64>	g_drawImGuiUs( 0 );
+static std::atomic<uint64>	g_drawConsoleUs( 0 );
 
 static std::atomic<int>		g_wdPhase( 0 );			// 0 = idle, 1 = SwapCommandBuffers/Present, 2 = RenderCommandBuffers/GPU
 static std::atomic<uint64>	g_wdEnterUs( 0 );
@@ -1438,6 +1448,10 @@ idCommonLocal::Draw
 */
 void idCommonLocal::Draw()
 {
+	g_drawGameUs.store( 0, std::memory_order_relaxed );
+	g_drawImGuiUs.store( 0, std::memory_order_relaxed );
+	g_drawConsoleUs.store( 0, std::memory_order_relaxed );
+
 	// P1-PACER-HUD: When TakeScreenshot() calls Draw() out-of-sequence inside RunEventLoop(),
 	// suppress false views=0 hitch autopsy logs for the screenshot & settling frames and ensure
 	// finishSyncTime is not stale relative to mainFrameTiming.
@@ -1558,7 +1572,10 @@ void idCommonLocal::Draw()
 	// RB end
 	else if( game && game->Shell_IsActive() )
 	{
+		const uint64 drawGameStartUs = Sys_Microseconds();
 		bool gameDraw = game->Draw( game->GetLocalClientNum() );
+		const uint64 drawGameEndUs = Sys_Microseconds();
+		g_drawGameUs.store( ( drawGameEndUs >= drawGameStartUs ) ? ( drawGameEndUs - drawGameStartUs ) : 0, std::memory_order_relaxed );
 		if( gameDraw )
 		{
 			RecordTransitionDraw();
@@ -1591,6 +1608,7 @@ void idCommonLocal::Draw()
 		if( !com_skipGameDraw.GetBool() && Game()->GetLocalClientNum() >= 0 )
 		{
 			// draw the game view
+			const uint64 drawGameStartUs = Sys_Microseconds();
 			int	start = Sys_Milliseconds();
 			if( game )
 			{
@@ -1601,6 +1619,8 @@ void idCommonLocal::Draw()
 				}
 			}
 			int end = Sys_Milliseconds();
+			const uint64 drawGameEndUs = Sys_Microseconds();
+			g_drawGameUs.store( ( drawGameEndUs >= drawGameStartUs ) ? ( drawGameEndUs - drawGameStartUs ) : 0, std::memory_order_relaxed );
 			time_gameDraw += ( end - start );	// note time used for com_speeds
 		}
 		if( !gameDraw )
@@ -1618,8 +1638,15 @@ void idCommonLocal::Draw()
 	{
 		SCOPED_PROFILE_EVENT( "Post-Draw" );
 
+		// Submit ImGui performance stats before ImGuiHook::Render() so they render in the same
+		// frame using the main thread's ImGuiHook::NewFrame() instead of falling back on gameThread.
+		const uint64 drawImGuiStartUs = Sys_Microseconds();
+		console->DrawImGuiStats();
+
 		// draw Imgui before the console
 		ImGuiHook::Render();
+		const uint64 drawImGuiEndUs = Sys_Microseconds();
+		g_drawImGuiUs.store( ( drawImGuiEndUs >= drawImGuiStartUs ) ? ( drawImGuiEndUs - drawImGuiStartUs ) : 0, std::memory_order_relaxed );
 
 		// draw the wipe material on top of this if it hasn't completed yet
 		DrawWipeModel();
@@ -1627,7 +1654,10 @@ void idCommonLocal::Draw()
 		Dialog().Render( loadGUI != NULL );
 
 		// draw the half console / notify console on top of everything
+		const uint64 drawConsoleStartUs = Sys_Microseconds();
 		console->Draw( false );
+		const uint64 drawConsoleEndUs = Sys_Microseconds();
+		g_drawConsoleUs.store( ( drawConsoleEndUs >= drawConsoleStartUs ) ? ( drawConsoleEndUs - drawConsoleStartUs ) : 0, std::memory_order_relaxed );
 
 		// old CRT TV simulation has to be last or it breaks the immersion
 		renderSystem->DrawCRTPostFX();
@@ -1851,6 +1881,7 @@ void idCommonLocal::Frame()
 #endif
 		// RB end
 
+		const uint64 mtEvStartUs = Sys_Microseconds();
 		// pump all the events
 		Sys_GenerateEvents();
 
@@ -1858,6 +1889,8 @@ void idCommonLocal::Frame()
 		WriteConfiguration();
 
 		eventLoop->RunEventLoop();
+		const uint64 mtEvEndUs = Sys_Microseconds();
+		const uint64 evUs = ( mtEvEndUs >= mtEvStartUs ) ? ( mtEvEndUs - mtEvStartUs ) : 0;
 
 #if defined( USE_SOUND_MIXER )
 		//puncho - DLE r3 (AXDLEBR-5, -8): the sound editor's main-thread boundary, after this frame's events and console
@@ -2046,6 +2079,7 @@ void idCommonLocal::Frame()
 		// How many game frames to run
 		int numGameFrames = 0;
 
+		const uint64 mtPaceStartUs = Sys_Microseconds();
 		{
 
 			OPTICK_CATEGORY( "Wait for Frame", Optick::Category::Wait );
@@ -2393,6 +2427,8 @@ void idCommonLocal::Frame()
 				}
 			}
 		}
+		const uint64 mtPaceEndUs = Sys_Microseconds();
+		const uint64 paceUs = ( mtPaceEndUs >= mtPaceStartUs ) ? ( mtPaceEndUs - mtPaceStartUs ) : 0;
 
 		// don't run any frames when paused
 		// RB: reset numGameFrames here so we use the sleep above
@@ -2414,6 +2450,8 @@ void idCommonLocal::Frame()
 		// because the GPU is completely idle.
 		//--------------------------------------------
 
+		uint64 pumpUs = 0;
+		const uint64 mtPump1StartUs = Sys_Microseconds();
 		// Update session and syncronize to the new session state after sleeping
 		session->UpdateSignInManager();
 		session->Pump();
@@ -2432,6 +2470,12 @@ void idCommonLocal::Frame()
 			// If the session reports we should be loading a map, load it!
 			ExecuteMapChange();
 			mapSpawnData.savegameFile = NULL;
+			mapSpawnData.stringTableFile = NULL;
+			if( !saveInProgress )
+			{
+				saveFile.Clear( true );
+				stringsFile.Clear( true );
+			}
 			mapSpawnData.persistentPlayerInfo.Clear();
 			mapSpawnData.worldTimeBase = 0;
 			if( loadTransition == 0 )
@@ -2465,6 +2509,11 @@ void idCommonLocal::Frame()
 
 		// send frame and mouse events to active guis
 		GuiFrameEvents();
+		const uint64 mtPump1EndUs = Sys_Microseconds();
+		if( mtPump1EndUs > mtPump1StartUs )
+		{
+			pumpUs += ( mtPump1EndUs - mtPump1StartUs );
+		}
 
 		//--------------------------------------------
 		// Prepare usercmds and kick off the game processing
@@ -2577,6 +2626,7 @@ void idCommonLocal::Frame()
 		//puncho end
 
 		// start the game / draw command generation thread going in the background
+		const uint64 mtSignalWorkUs = Sys_Microseconds();
 		gameReturn_t ret = gameThread.RunGameAndDraw( numGameFrames, userCmdMgr, IsClient(), gameFrame - numGameFrames );
 
 		frameTiming.startRenderTime = Sys_Microseconds();
@@ -2606,7 +2656,9 @@ void idCommonLocal::Frame()
 
 		// make sure the game / draw thread has completed
 		// This may block if the game is taking longer than the render back end
+		const uint64 mtWaitStartUs = Sys_Microseconds();
 		gameThread.WaitForThread();
+		const uint64 mtWaitThreadEndUs = Sys_Microseconds();
 		DrainPrintRelay();
 		//puncho - L-D1 (E-R4-4): an error the game thread kept (its tic's, or one of its front end's jobs') is raised here,
 		// on the main thread, into this function's catch; the frame it was drawing is never drawn
@@ -2620,16 +2672,23 @@ void idCommonLocal::Frame()
 
 		// SRS - Use finishSyncTime_EndFrame to record timing just after gameThread.WaitForThread()
 		frameTiming.finishSyncTime_EndFrame = Sys_Microseconds();
+		const uint64 waitUs = ( frameTiming.finishSyncTime_EndFrame >= mtWaitStartUs ) ? ( frameTiming.finishSyncTime_EndFrame - mtWaitStartUs ) : 0;
 
 		// Send local usermds to the server.
 		// This happens after the game frame has run so that prediction data is up to date.
 		SendUsercmds( Game()->GetLocalClientNum() );
 
 		// Now that we have an updated game frame, we can send out new snapshots to our clients
+		const uint64 mtPump2StartUs = Sys_Microseconds();
 		session->Pump(); // Pump to get updated usercmds to relay
 		if( loadTransition != 1 && loadTransition != 3 )
 		{
 			SendSnapshots();
+		}
+		const uint64 mtPump2EndUs = Sys_Microseconds();
+		if( mtPump2EndUs > mtPump2StartUs )
+		{
+			pumpUs += ( mtPump2EndUs - mtPump2StartUs );
 		}
 
 		// Render the sound system using the latest commands from the game thread
@@ -2666,7 +2725,10 @@ void idCommonLocal::Frame()
 		}
 
 		// process the game return for map changes, etc
+		const uint64 mtTailStartUs = Sys_Microseconds();
 		ProcessGameReturn( ret );
+		const uint64 mtTailEndUs = Sys_Microseconds();
+		const uint64 tailUs = ( mtTailEndUs >= mtTailStartUs ) ? ( mtTailEndUs - mtTailStartUs ) : 0;
 
 		idLobbyBase& lobby = session->GetActivePlatformLobbyBase();
 		if( lobby.HasActivePeers() )
@@ -2721,6 +2783,8 @@ void idCommonLocal::Frame()
 			const uint64 hitchNowUs = Sys_Microseconds();
 			renderHitchCounters_t curRenderCounters = {};
 			R_GetHitchCounters( curRenderCounters );
+			renderHitchPhaseCounters_t curPhaseCounters = {};
+			R_GetHitchPhaseCounters( curPhaseCounters );
 			const uint64 curFeWaitUs = ParallelJob_GetFrontendWaitMicroSec();
 			const uint64 curBakeCount = R_GetBakeCount();
 			const bool activeAppNow = com_activeApp.GetBool();
@@ -2729,7 +2793,8 @@ void idCommonLocal::Frame()
 										 || loadGUI != NULL || LoadPacifierRunning() || loadPacifierBinarizeActive || !activeAppNow
 										 || R_IsTakingEnvprobe() || R_IsBaking() || R_IsPipelineWarmUpActive() || renderSystem->IsTakingScreenshot();
 
-			if( !g_hitchSnap.valid || g_hitchSnap.mapSpawned != mapSpawned || g_hitchSnap.activeApp != activeAppNow
+			if( !g_hitchSnap.valid || g_hitchSnap.frameNumber + 1 != idLib::frameNumber
+					|| g_hitchSnap.mapSpawned != mapSpawned || g_hitchSnap.activeApp != activeAppNow
 					|| g_hitchSnap.bakeCount != curBakeCount || loadingOrPaused )
 			{
 				g_hitchSnap.graceFrames = 3;
@@ -2750,11 +2815,23 @@ void idCommonLocal::Frame()
 					const uint64 dVma = curRenderCounters.vmaAllocs - g_hitchSnap.vmaAllocs;
 					const uint64 dTex = curRenderCounters.gpuTexAllocs - g_hitchSnap.gpuTexAllocs;
 					const uint64 dFeWaitUs = curFeWaitUs - g_hitchSnap.frontendJobWaitUs;
+					const uint64 dSwapAcqUs = ( curPhaseCounters.swapAcquireUs >= g_hitchSnap.swapAcquireUs ) ? ( curPhaseCounters.swapAcquireUs - g_hitchSnap.swapAcquireUs ) : 0;
+					const uint64 dSsrRtUs = ( curPhaseCounters.ssrRtUs >= g_hitchSnap.ssrRtUs ) ? ( curPhaseCounters.ssrRtUs - g_hitchSnap.ssrRtUs ) : 0;
+					const uint64 dRbCmdsUs = ( curPhaseCounters.rbCmdsUs >= g_hitchSnap.rbCmdsUs ) ? ( curPhaseCounters.rbCmdsUs - g_hitchSnap.rbCmdsUs ) : 0;
+					const uint64 dPresentUs = ( curPhaseCounters.presentUs >= g_hitchSnap.presentUs ) ? ( curPhaseCounters.presentUs - g_hitchSnap.presentUs ) : 0;
+					const uint64 dCinUs = ( curPhaseCounters.cinematicUs >= g_hitchSnap.cinematicUs ) ? ( curPhaseCounters.cinematicUs - g_hitchSnap.cinematicUs ) : 0;
 					const uint64 syncBlockUs = ( frameTiming.finishSyncTime >= frameTiming.startSyncTime ) ? ( frameTiming.finishSyncTime - frameTiming.startSyncTime ) : 0;
 					const uint64 renderCpuUs = ( frameTiming.finishRenderTime >= frameTiming.startRenderTime ) ? ( frameTiming.finishRenderTime - frameTiming.startRenderTime ) : 0;
+					const uint64 sndUs = ( frameTiming.finishSoundTime >= frameTiming.startSoundTime ) ? ( frameTiming.finishSoundTime - frameTiming.startSoundTime ) : 0;
 					const int subViews = Max( 0, stats_frontend.c_numViews - 1 );
+					const double gtWakeMs = ( frameTiming.startGameTime >= mtSignalWorkUs ) ? ( double )( frameTiming.startGameTime - mtSignalWorkUs ) * 0.001 : 0.0;
+					const double gtDrawMs = ( frameTiming.finishDrawTime >= frameTiming.finishGameTime ) ? ( double )( frameTiming.finishDrawTime - frameTiming.finishGameTime ) * 0.001 : 0.0;
+					const double gtGameDrawMs = ( double )g_drawGameUs.load( std::memory_order_relaxed ) * 0.001;
+					const double gtImGuiMs = ( double )g_drawImGuiUs.load( std::memory_order_relaxed ) * 0.001;
+					const double gtConsoleMs = ( double )g_drawConsoleUs.load( std::memory_order_relaxed ) * 0.001;
+					const double wPostMs = ( frameTiming.finishSyncTime_EndFrame >= mtWaitThreadEndUs ) ? ( double )( frameTiming.finishSyncTime_EndFrame - mtWaitThreadEndUs ) * 0.001 : 0.0;
 
-					Printf( "HITCH frame=%d total=%.2fms (thr=%.1fms) | syncBlock=%.2fms feWait=%.2fms prevFe=%.2fms prevRb=%.2fms prevGpu=%.2fms renderCpu=%.2fms game=%dms | pso=%llu(%.2fms) imgLoad=%lluKB vma=%llu tex=%llu | views=%d(sub=%d) shViews=%d shCache(reused=%d,patched=%d,rebuilt=%d,uncached=%d)\n",
+					Printf( "HITCH frame=%d total=%.2fms (thr=%.1fms) | syncBlock=%.2fms feWait=%.2fms prevFe=%.2fms prevRb=%.2fms prevGpu=%.2fms renderCpu=%.2fms game=%dms | pso=%llu(%.2fms) imgLoad=%lluKB vma=%llu tex=%llu | views=%d(sub=%d) shViews=%d shCache(reused=%d,patched=%d,rebuilt=%d,uncached=%d) | bk(acq=%.2fms rt=%.2fms rb=%.2fms cin=%.2fms sub=%.2fms) | mt(ev=%.2fms pace=%.2fms pump=%.2fms wait=%.2fms snd=%.2fms tail=%.2fms) | gt(wake=%.2fms draw=%.2fms gD=%.2fms im=%.2fms con=%.2fms) wPost=%.2fms\n",
 							idLib::frameNumber, frameMs, thresholdMs,
 							( double )syncBlockUs * 0.001, ( double )dFeWaitUs * 0.001,
 							( double )time_frontend * 0.001, ( double )time_backend * 0.001,
@@ -2765,7 +2842,13 @@ void idCommonLocal::Frame()
 							( unsigned long long )dVma, ( unsigned long long )dTex,
 							stats_frontend.c_numViews, subViews, stats_backend.c_shadowViews,
 							stats_frontend.c_shadowCacheUnitsReused, stats_frontend.c_shadowCacheUnitsPatched,
-							stats_frontend.c_shadowCacheUnitsRebuilt, stats_frontend.c_shadowCacheUnitsUncached );
+							stats_frontend.c_shadowCacheUnitsRebuilt, stats_frontend.c_shadowCacheUnitsUncached,
+							( double )dSwapAcqUs * 0.001, ( double )dSsrRtUs * 0.001,
+							( double )dRbCmdsUs * 0.001, ( double )dCinUs * 0.001, ( double )dPresentUs * 0.001,
+							( double )evUs * 0.001, ( double )paceUs * 0.001,
+							( double )pumpUs * 0.001, ( double )waitUs * 0.001,
+							( double )sndUs * 0.001, ( double )tailUs * 0.001,
+							gtWakeMs, gtDrawMs, gtGameDrawMs, gtImGuiMs, gtConsoleMs, wPostMs );
 				}
 			}
 
@@ -2776,9 +2859,15 @@ void idCommonLocal::Frame()
 			g_hitchSnap.vmaAllocs = curRenderCounters.vmaAllocs;
 			g_hitchSnap.gpuTexAllocs = curRenderCounters.gpuTexAllocs;
 			g_hitchSnap.frontendJobWaitUs = curFeWaitUs;
+			g_hitchSnap.swapAcquireUs = curPhaseCounters.swapAcquireUs;
+			g_hitchSnap.ssrRtUs = curPhaseCounters.ssrRtUs;
+			g_hitchSnap.rbCmdsUs = curPhaseCounters.rbCmdsUs;
+			g_hitchSnap.presentUs = curPhaseCounters.presentUs;
+			g_hitchSnap.cinematicUs = curPhaseCounters.cinematicUs;
 			g_hitchSnap.bakeCount = curBakeCount;
 			g_hitchSnap.mapSpawned = mapSpawned;
 			g_hitchSnap.activeApp = activeAppNow;
+			g_hitchSnap.frameNumber = idLib::frameNumber;
 			g_hitchSnap.valid = true;
 		}
 
@@ -2828,6 +2917,11 @@ void idCommonLocal::Frame()
 		// map or New Game would read them as a save to restore
 		mapSpawnData.savegameFile = NULL;
 		mapSpawnData.stringTableFile = NULL;
+		if( !saveInProgress )
+		{
+			saveFile.Clear( true );
+			stringsFile.Clear( true );
+		}
 
 		// drop back to main menu
 		LeaveGame();

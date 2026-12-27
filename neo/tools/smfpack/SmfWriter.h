@@ -17,7 +17,7 @@ and 10-pack repack topology classification.
 #include <string>
 #include <vector>
 
-#include "SmfFormat.h"
+#include "../../idlib/containers/SmfFormat.h"
 #include "SmfIngest.h"
 
 namespace smfpack

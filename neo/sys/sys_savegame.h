@@ -104,8 +104,9 @@ enum saveGameError_t
 	SAVEGAME_E_PROFILE_TOO_BIG					= BIT( 11 ),
 	SAVEGAME_E_DISC_SWAP						= BIT( 12 ),
 	SAVEGAME_E_INCOMPATIBLE_NEWER_VERSION		= BIT( 13 ),
+	SAVEGAME_E_OVERSIZED						= BIT( 14 ),
 
-	SAVEGAME_E_BITS_USED						= 14,
+	SAVEGAME_E_BITS_USED						= 15,
 	SAVEGAME_E_NUM								= SAVEGAME_E_BITS_USED + 1	// because we're counting "none"
 };
 
@@ -277,6 +278,7 @@ public:
 	int									errorCode;					// [out] combination of saveGameError_t bits
 	int									handledErrorCodes;			// [out] combination of saveGameError_t bits
 	int64								requiredSpaceInBytes;		// [out] when fails for insufficient space, this is populated with additional space required
+	int									compressedStreamBytes;		// [out] compressed payload bytes from deferred save compression
 	int									skipErrorDialogMask;
 
 	// ----------------------

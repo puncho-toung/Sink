@@ -113,6 +113,8 @@ ImVec2	g_MousePos = ImVec2( -1.0f, -1.0f ); //{-1.0f, -1.0f};
 ImVec2	g_DisplaySize = ImVec2( 0.0f, 0.0f ); //{0.0f, 0.0f};
 bool	g_haveNewFrame = false;
 bool	g_insideRender = false;
+bool	g_SettingsLoadedOrUsed = false;
+char	BFG_IniFilename[MAX_OSPATH] = { 0 };
 
 bool HandleKeyEvent( const sysEvent_t& keyEvent )
 {
@@ -708,15 +710,8 @@ void StyleUE5EditorTheme( const char* themeName )
 	colors[ImGuiCol_ModalWindowDimBg]       = ImVec4( 0.80f, 0.80f, 0.80f, 0.35f );
 }
 
-} //anon namespace
-
-bool Init( int windowWidth, int windowHeight )
+bool InitInternal( int windowWidth, int windowHeight, const char* memIniData, size_t memIniSize )
 {
-	if( IsInitialized() )
-	{
-		Destroy();
-	}
-
 	IMGUI_CHECKVERSION();
 
 	ImGui::CreateContext();
@@ -758,8 +753,40 @@ bool Init( int windowWidth, int windowHeight )
 	io.ClipboardUserData = NULL;
 
 	// SRS - store imgui.ini file in fs_savepath (not in cwd please!)
-	static idStr BFG_IniFilename = fileSystem->BuildOSPath( cvarSystem->GetCVarString( "fs_savepath" ), io.IniFilename );
-	io.IniFilename = BFG_IniFilename;
+	// Load once at startup (or from RAM snapshot on resize) and flush only on shutdown or safe tool/menu modes;
+	// set io.IniFilename = NULL so Dear ImGui never performs mid-gameplay disk I/O during UpdateSettings().
+	if( io.IniFilename != NULL && io.IniFilename[0] != '\0' )
+	{
+		const char* iniPath = fileSystem->BuildOSPath( cvarSystem->GetCVarString( "fs_savepath" ), io.IniFilename );
+		idStr::Copynz( BFG_IniFilename, ( iniPath != NULL ) ? iniPath : "", sizeof( BFG_IniFilename ) );
+	}
+	else
+	{
+		BFG_IniFilename[0] = '\0';
+	}
+	if( memIniData != NULL && memIniSize > 0 )
+	{
+		ImGui::LoadIniSettingsFromMemory( memIniData, memIniSize );
+	}
+	else if( memIniData == NULL && BFG_IniFilename[0] != '\0' )
+	{
+		FILE* iniFile = fopen( BFG_IniFilename, "rb" );
+		if( iniFile != NULL )
+		{
+			bool hasData = false;
+			if( fseek( iniFile, 0, SEEK_END ) == 0 )
+			{
+				hasData = ( ftell( iniFile ) > 0 );
+			}
+			fclose( iniFile );
+			if( hasData )
+			{
+				ImGui::LoadIniSettingsFromDisk( BFG_IniFilename );
+				g_SettingsLoadedOrUsed = true;
+			}
+		}
+	}
+	io.IniFilename = NULL;
 
 	// make it a bit prettier with rounded edges
 	ImGuiStyle& style = ImGui::GetStyle();
@@ -786,6 +813,18 @@ bool Init( int windowWidth, int windowHeight )
 	return true;
 }
 
+} //anon namespace
+
+bool Init( int windowWidth, int windowHeight )
+{
+	if( IsInitialized() )
+	{
+		Destroy();
+	}
+	g_SettingsLoadedOrUsed = false;
+	return InitInternal( windowWidth, windowHeight, NULL, 0 );
+}
+
 void NotifyDisplaySizeChanged( int width, int height )
 {
 	if( g_DisplaySize.x != width || g_DisplaySize.y != height )
@@ -794,8 +833,20 @@ void NotifyDisplaySizeChanged( int width, int height )
 
 		if( IsInitialized() )
 		{
-			Destroy();
-			Init( width, height );
+			size_t iniLen = 0;
+			const char* iniMem = ImGui::SaveIniSettingsToMemory( &iniLen );
+			idList<char> savedIni;
+			if( iniMem != NULL && iniLen > 0 )
+			{
+				savedIni.SetNum( ( int )iniLen );
+				memcpy( savedIni.Ptr(), iniMem, iniLen );
+			}
+
+			ImGui::DestroyContext();
+			g_IsInit = false;
+			g_haveNewFrame = false;
+
+			InitInternal( width, height, ( savedIni.Num() > 0 ) ? savedIni.Ptr() : NULL, ( size_t )savedIni.Num() );
 
 			// reuse the default ImGui font
 			const idMaterial* image = declManager->FindMaterial( "_imguiFont" );
@@ -971,6 +1022,15 @@ void NewFrame()
 		ImGui::NewFrame();
 		ImGuizmo::BeginFrame();
 
+		g_SettingsLoadedOrUsed = true;
+		if( io.WantSaveIniSettings && BFG_IniFilename[0] != '\0' && idLib::IsMainThread() &&
+			( ImGuiTools::AreEditorsActive() || SystemOptions::IsOpen() || imgui_showDemoWindow.GetBool() ||
+			  ( game != NULL && game->Shell_IsActive() ) ) )
+		{
+			ImGui::SaveIniSettingsToDisk( BFG_IniFilename );
+			io.WantSaveIniSettings = false;
+		}
+
 		g_haveNewFrame = true;
 	}
 }
@@ -1036,9 +1096,14 @@ void Destroy()
 {
 	if( IsInitialized() )
 	{
+		if( g_SettingsLoadedOrUsed && BFG_IniFilename[0] != '\0' )
+		{
+			ImGui::SaveIniSettingsToDisk( BFG_IniFilename );
+		}
 		ImGui::DestroyContext();
 		g_IsInit = false;
 		g_haveNewFrame = false;
+		g_SettingsLoadedOrUsed = false;
 	}
 }
 

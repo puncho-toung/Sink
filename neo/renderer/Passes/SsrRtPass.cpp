@@ -115,7 +115,7 @@ bool SsrRtPass::ScreenBounceEnabled()
 void SsrRtPass::QueueInvalidateWorld( const idRenderWorldLocal* world )
 {
 	idScopedCriticalSection lock( s_PendingMutex );
-	if( world != NULL && ( uint64 )( uintptr_t )world != s_PendingCachedWorld )
+	if( world != NULL && s_PendingCachedWorld != 0 && ( uint64 )( uintptr_t )world != s_PendingCachedWorld )
 	{
 		return;
 	}
@@ -159,8 +159,38 @@ void SsrRtPass::QueueInvalidateModel( uint64 modelId, uint32 geomGen )
 	s_PendingModelCount++;
 }
 
+struct ssrRtScopedPhaseTimer_t
+{
+	uint64	startUs;
+	bool*	activeFlag;
+
+	explicit ssrRtScopedPhaseTimer_t( bool* flag = nullptr )
+		: startUs( Sys_Microseconds() )
+		, activeFlag( flag )
+	{
+		if( activeFlag != nullptr )
+		{
+			*activeFlag = true;
+		}
+	}
+
+	~ssrRtScopedPhaseTimer_t()
+	{
+		if( activeFlag != nullptr )
+		{
+			*activeFlag = false;
+		}
+		const uint64 endUs = Sys_Microseconds();
+		if( endUs > startUs )
+		{
+			R_NoteSsrRtUs( endUs - startUs );
+		}
+	}
+};
+
 void SsrRtPass::BeginBackendFrame( SsrRtPass* pass, int frameIndex, bool featureEnabled )
 {
+	ssrRtScopedPhaseTimer_t rtPhaseTimer;
 	memset( backEnd.pc.gpuSsrRtZoneMicroSec, 0, sizeof( backEnd.pc.gpuSsrRtZoneMicroSec ) );
 	backEnd.pc.gpuSsrRtBlasStaticMicroSec = 0;
 	backEnd.pc.gpuSsrRtBlasAnimMicroSec = 0;
@@ -225,7 +255,8 @@ void SsrRtPass::BeginBackendFrame( SsrRtPass* pass, int frameIndex, bool feature
 	if( !featureEnabled )
 	{
 		if( pass->m_CachedWorldKey != 0 || pass->m_ModelCache.Num() > 0 || pass->m_VertBuf ||
-				pass->m_AnimVertBuf || pass->m_SkinSrcBuf || pass->m_AnimEntities.Num() > 0 )
+				pass->m_AnimVertBuf || pass->m_SkinSrcBuf || pass->m_AnimEntities.Num() > 0 ||
+				pass->HasLiveRingState() )
 		{
 			pass->InvalidateWorld( true );
 		}
@@ -252,7 +283,7 @@ void SsrRtPass::BeginBackendFrame( SsrRtPass* pass, int frameIndex, bool feature
 	if( pass->m_OrphanedBytes > SSR_RT_ORPHAN_FLUSH_BYTES ||
 			( pass->m_TotalPoolBytes > SSR_RT_ORPHAN_FLUSH_BYTES * 2ull && pass->m_OrphanedBytes * 2ull > pass->m_TotalPoolBytes ) )
 	{
-		pass->InvalidateWorld( true );
+		pass->InvalidateWorldDeferred( retireSlotA );
 	}
 }
 
@@ -274,6 +305,7 @@ void SsrRtPass_SetPendingCachedWorld( uint64 worldKey )
 SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	: m_Device( device )
 	, m_Valid( false )
+	, m_InExecute( false )
 	, m_MaxBindless( SSR_RT_MAX_BINDLESS )
 	, m_CacheEpoch( 1 )
 	, m_LastExecutedSeq( 0 )
@@ -824,6 +856,7 @@ void SsrRtPass::ProfileZoneEnd( nvrhi::ICommandList* commandList, ssrRtProfileZo
 
 bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, SsrPass* ssrPass, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, int frameIndex, bool chainWhole, int planarRayLevel )
 {
+	ssrRtScopedPhaseTimer_t rtPhaseTimer( &m_InExecute );
 	if( !m_Valid || commandList == NULL || viewDef == NULL || viewDef->ssrRtView == NULL || ssrPass == NULL )
 	{
 		return false;

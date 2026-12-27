@@ -189,6 +189,7 @@ bool SJ_CanLiftRigid( std::uint64_t rigidSerial, float carrierMass, float streng
 
 // SJ2 deterministic state snapshot / restore. Pass buffer == nullptr to query outSize.
 bool SJ_SaveStateBlob( unsigned map, std::uint8_t* buffer, std::size_t capacity, std::size_t& outSize );
+bool SJ_SaveStateBlobStream( unsigned map, void ( *sink )( const void* data, std::size_t size, void* user ), void* user );
 bool SJ_RestoreStateBlob( unsigned map, const std::uint8_t* data, std::size_t size, const char*& error );
 
 #endif

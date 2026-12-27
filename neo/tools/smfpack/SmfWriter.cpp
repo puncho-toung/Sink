@@ -318,8 +318,8 @@ bool IsLoadTimeCompressiblePath( const std::string& canonPath )
 	const std::string ext = FileExtensionLower( canonPath );
 	if( ext == ".map" || ext == ".proc" || ext == ".bproc" ||
 		ext == ".cm" || ext == ".bcm" || ext == ".bcmodel" ||
-		ext == ".nlw5" || ext == ".lightgrid" || ext == ".blightgrid" ||
-		ext == ".sndmesh" || ext == ".sndbake" || ext == ".bpvs" || ext == ".bmap" ||
+		ext == ".nlw5" || ext == ".lightgrid" || ext == ".blightgrid" || ext == ".shprobes" ||
+		ext == ".sndmesh" || ext == ".sndbake" || ext == ".sndmanifest" || ext == ".bpvs" || ext == ".bmap" ||
 		ext == ".bmd5mesh" || ext == ".bmd5anim" || ext == ".md5mesh" || ext == ".md5anim" ||
 		ext == ".md5camera" || ext == ".bcanim" ||
 		ext == ".blwo" || ext == ".lwo" || ext == ".base" || ext == ".ase" ||
@@ -589,7 +589,7 @@ std::string ClassifyBasePackName( const std::string& canonPath )
 		ext == ".map" || ext == ".proc" || ext == ".bproc" ||
 		ext == ".cm" || ext == ".bcm" || ext == ".baas" ||
 		StartsWithCI( ext, ".aas" ) || ext == ".nlw5" ||
-		ext == ".sndmesh" || ext == ".sndbake" || ext == ".bpvs" || ext == ".bmap";
+		ext == ".sndmesh" || ext == ".sndbake" || ext == ".sndmanifest" || ext == ".bpvs" || ext == ".bmap";
 	if( isMapExt && ( StartsWithCI( canonPath, "maps/" ) || StartsWithCI( canonPath, "generated/maps/" ) ) )
 	{
 		const std::string base = BaseName( canonPath );
@@ -610,7 +610,7 @@ std::string ClassifyBasePackName( const std::string& canonPath )
 	// 5. GI light data -> 25_gi_lightdata.smf
 	if( StartsWithCI( canonPath, "generated/images/env/" ) ||
 		StartsWithCI( canonPath, "env/" ) ||
-		ext == ".lightgrid" || ext == ".blightgrid" )
+		ext == ".lightgrid" || ext == ".blightgrid" || ext == ".shprobes" )
 	{
 		return "25_gi_lightdata.smf";
 	}

@@ -343,6 +343,24 @@ bool SJ_SaveStateBlob( unsigned map, std::uint8_t* buffer, std::size_t capacity,
 		active->entities.SaveStateBlob( active->world.physics, buffer, capacity, outSize );
 }
 
+bool SJ_SaveStateBlobStream( unsigned map, void ( *sink )( const void* data, std::size_t size, void* user ), void* user )
+{
+	if ( sink == nullptr ) return false;
+	std::vector<std::uint8_t> blob;
+	{
+		std::lock_guard<std::mutex> guard( owner );
+		idSJFloatScope fp;
+		if ( !active || active->stats.generation != map ||
+			 !active->entities.BuildStateBlob( active->world.physics, blob ) )
+		{
+			return false;
+		}
+	}
+	// Invoke caller sink outside the non-recursive owner mutex so errors/callbacks never deadlock.
+	sink( blob.empty() ? nullptr : blob.data(), blob.size(), user );
+	return true;
+}
+
 bool SJ_RestoreStateBlob( unsigned map, const std::uint8_t* data, std::size_t size, const char*& error )
 {
 	std::lock_guard<std::mutex> guard( owner );

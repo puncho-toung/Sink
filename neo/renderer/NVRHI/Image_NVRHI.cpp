@@ -1006,6 +1006,7 @@ bool idImage::RotateScratchTexture()
 			{
 				return false;
 			}
+			R_NoteGpuTexAlloc();
 			if( scratchRingIndex == 0 )
 			{
 				// Evict any cached binding sets referencing the initial texture before releasing it /

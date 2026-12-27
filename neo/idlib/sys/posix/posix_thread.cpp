@@ -433,21 +433,14 @@ void Sys_SignalRaise( signalHandle_t& handle )
 	}
 	else
 	{
-		// automode: signaled until first thread is released
+		// automode: signaled until first thread is released.
+		// Always set signaled = true so waiters can guard against POSIX spurious wakeups
+		// with a while( !handle.signaled ) loop and atomically consume the signal under the mutex.
+		handle.signaled = true;
 		if( handle.waiting > 0 )
 		{
 			// there are waiting threads => release one
 			pthread_cond_signal( &handle.cond );
-		}
-		else
-		{
-			// no waiting threads, save signal
-			handle.signaled = true;
-			// while the MSDN documentation is a bit unspecific about what happens
-			// when SetEvent() is called n times without a wait inbetween
-			// (will only one wait be successful afterwards or n waits?)
-			// it seems like the signaled state is a flag, not a counter.
-			// http://stackoverflow.com/a/13703585 claims the same.
 		}
 	}
 
@@ -482,50 +475,65 @@ bool Sys_SignalWait( signalHandle_t& handle, int timeout )
 	//assert( result == WAIT_OBJECT_0 || ( timeout != idSysSignal::WAIT_INFINITE && result == WAIT_TIMEOUT ) );
 	//return ( result == WAIT_OBJECT_0 );
 
-	int status;
+	int status = 0;
+	const bool infinite = ( timeout == idSysSignal::WAIT_INFINITE || timeout < 0 );
 	pthread_mutex_lock( &handle.mutex );
 
-	if( handle.signaled ) // there is a signal that hasn't been used yet
+	if( !handle.signaled )
 	{
-		if( ! handle.manualReset ) // for auto-mode only one thread may be released - this one.
+		if( timeout == 0 )
 		{
-			handle.signaled = false;
-		}
-
-		status = 0; // success!
-	}
-	else // we'll have to wait for a signal
-	{
-		++handle.waiting;
-		if( timeout == idSysSignal::WAIT_INFINITE )
-		{
-			status = pthread_cond_wait( &handle.cond, &handle.mutex );
+			status = ETIMEDOUT;
 		}
 		else
 		{
-			timespec ts;
-
-			clock_gettime( CLOCK_REALTIME, &ts );
-
-			// DG: handle timeouts > 1s better
-			ts.tv_nsec += ( timeout % 1000 ) * 1000000; // millisec to nanosec
-			ts.tv_sec  += timeout / 1000;
-			if( ts.tv_nsec >= 1000000000 ) // nanoseconds are more than one second
+			timespec ts = {};
+			if( !infinite )
 			{
-				ts.tv_nsec -= 1000000000; // remove one second in nanoseconds
-				ts.tv_sec += 1; // add one second to seconds
+				clock_gettime( CLOCK_REALTIME, &ts );
+
+				// DG: handle timeouts > 1s better
+				ts.tv_nsec += ( timeout % 1000 ) * 1000000; // millisec to nanosec
+				ts.tv_sec  += timeout / 1000;
+				if( ts.tv_nsec >= 1000000000 ) // nanoseconds are more than one second
+				{
+					ts.tv_nsec -= 1000000000; // remove one second in nanoseconds
+					ts.tv_sec += 1; // add one second to seconds
+				}
+				// DG end
 			}
-			// DG end
-			status = pthread_cond_timedwait( &handle.cond, &handle.mutex, &ts );
+
+			++handle.waiting;
+			while( !handle.signaled && status == 0 )
+			{
+				if( infinite )
+				{
+					status = pthread_cond_wait( &handle.cond, &handle.mutex );
+				}
+				else
+				{
+					status = pthread_cond_timedwait( &handle.cond, &handle.mutex, &ts );
+				}
+			}
+			--handle.waiting;
 		}
-		--handle.waiting;
+	}
+
+	const bool acquired = handle.signaled;
+	if( acquired )
+	{
+		if( !handle.manualReset ) // for auto-mode only one thread may be released - this one.
+		{
+			handle.signaled = false;
+		}
+		status = 0; // success!
 	}
 
 	pthread_mutex_unlock( &handle.mutex );
 
-	assert( status == 0 || ( timeout != idSysSignal::WAIT_INFINITE && status == ETIMEDOUT ) );
+	assert( status == 0 || ( !infinite && status == ETIMEDOUT ) );
 
-	return ( status == 0 );
+	return acquired;
 
 }
 

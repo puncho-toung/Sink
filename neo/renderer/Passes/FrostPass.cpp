@@ -94,7 +94,7 @@ FrostPass::~FrostPass()
 
 void FrostPass::ReleaseChain( bool dropBackendBindings )
 {
-	const bool hadTexture = ( m_Texture != nullptr );
+	nvrhi::ITexture* oldTex = m_Texture.Get();
 	m_FirstSet.Reset();
 	m_CachedSource = NULL;
 	m_CachedDepth = NULL;
@@ -113,9 +113,10 @@ void FrostPass::ReleaseChain( bool dropBackendBindings )
 	m_SrcTexH = 0;
 	m_ChainFresh = false;
 	m_IdleFrames = 0;
-	if( hadTexture && dropBackendBindings )
+	if( oldTex != nullptr && dropBackendBindings )
 	{
-		backEnd.DropBindingSets();
+		backEnd.EraseBindingCacheReferencing( oldTex );
+		backEnd.ResetGraphicsStateCache();
 	}
 }
 

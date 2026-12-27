@@ -1005,6 +1005,31 @@ int RunSelfTest()
 			po.includeVideo = true;
 			t.Check( WriteSmfPack( polSmf, vid, po, nullptr, err ) == 0, "Accepts packing .bik with --include-video", err );
 		}
+
+		// Pack topology classification & in-place atomic update verification
+		{
+			t.Check( ClassifyBasePackName( "maps/game/mars_city1.shprobes" ) == "25_gi_lightdata.smf",
+				"ClassifyBasePackName maps/game/mars_city1.shprobes -> 25_gi_lightdata.smf" );
+			t.Check( IsLoadTimeCompressiblePath( "maps/game/mars_city1.shprobes" ),
+				"IsLoadTimeCompressiblePath includes .shprobes" );
+			t.Check( ClassifyBasePackName( "maps/game/mars_city1.lightgrid" ) == "25_gi_lightdata.smf",
+				"ClassifyBasePackName maps/game/mars_city1.lightgrid -> 25_gi_lightdata.smf" );
+
+			const std::string inplacePath = JoinPath( tmpDir, "inplace_update.smf" );
+			IngestResult initIn;
+			AddMemEntry( initIn, "maps/game/mars_city1.shprobes", MakeCompressibleText( 2048 ), kEpoch );
+			AddMemEntry( initIn, "maps/game/mars_city2.shprobes", MakeCompressibleText( 1024 ), kEpoch );
+			PackOptions ipOpts{};
+			ipOpts.timestampMode = TimestampMode::Preserve;
+			t.Check( WriteSmfPack( inplacePath, initIn, ipOpts, nullptr, err ) == 0, "In-place update initial write", err );
+
+			IngestResult updIn;
+			t.Check( IngestSmfFile( inplacePath, updIn, err ), "In-place update IngestSmfFile", err );
+			const std::vector<uint8_t> updatedSh = MakeCompressibleText( 3072 );
+			AddMemEntry( updIn, "maps/game/mars_city1.shprobes", updatedSh, kEpoch + 10 );
+			t.Check( WriteSmfPack( inplacePath, updIn, ipOpts, nullptr, err ) == 0, "In-place atomic WriteSmfPack over input pack", err );
+			t.Check( VerifySmfArchive( inplacePath, true, nullptr, err ), "In-place updated pack passes verify --strict", err );
+		}
 	}
 
 	// =========================================================================
