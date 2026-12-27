@@ -348,6 +348,7 @@ public:
 
 	void		UploadScratch( const byte* pic, int width, int height, nvrhi::ICommandList* commandList );
 	void		UploadLiveOverrideRGBA8( const byte* rgba8, int width, int height, nvrhi::ICommandList* commandList );
+	void		PurgeForReload();
 
 	// estimates size of the GL image based on dimensions and storage type
 	int			StorageSize() const;

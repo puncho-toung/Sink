@@ -715,22 +715,23 @@ int main( int argc, char** argv )
 		printf( "[7] FX volume upsert + live override + trigger + destroy OK!\n" );
 	}
 
-	// Test L: Full mipmap chain + persistent live image override cache across material decl edits
+	// Test L: Full mipmap chain + persistent live image override cache + _s/_rmao alias + alphaTest cutout + reload(force=0)
 	{
 		const uint32_t texW = 64, texH = 64;
 		std::vector<uint8_t> basecolorTex( texW * texH * 4u );
 		std::vector<uint8_t> normalTex( texW * texH * 4u );
-		std::vector<uint8_t> rmaodTex( texW * texH * 4u );
+		std::vector<uint8_t> rmaoTex( texW * texH * 4u );
 		for( uint32_t y = 0; y < texH; ++y )
 		{
 			for( uint32_t x = 0; x < texW; ++x )
 			{
 				const size_t idx4 = ( ( size_t )y * texW + x ) * 4u;
-				// Solid saturated cyan-teal basecolor (distinct from default checkerboard)
-				basecolorTex[idx4 + 0] = 24;
-				basecolorTex[idx4 + 1] = 216;
-				basecolorTex[idx4 + 2] = 232;
-				basecolorTex[idx4 + 3] = 255;
+				// High-contrast cyan-teal checker to exercise sRGB mip downsampling + 50% transparent half for real alphaTest cutout
+				const bool brightCell = ( ( ( x >> 3 ) ^ ( y >> 3 ) ) & 1u ) != 0u;
+				basecolorTex[idx4 + 0] = brightCell ? 32 : 16;
+				basecolorTex[idx4 + 1] = brightCell ? 236 : 168;
+				basecolorTex[idx4 + 2] = brightCell ? 248 : 184;
+				basecolorTex[idx4 + 3] = ( x < texW / 2 ) ? 255 : 0;
 
 				// Gentle tangent-space wave normal to exercise normal mip renormalization
 				const float nx = 0.25f * sinf( ( float )x * 0.25f );
@@ -741,11 +742,11 @@ int main( int argc, char** argv )
 				normalTex[idx4 + 2] = ( uint8_t )( ( nz * 0.5f + 0.5f ) * 255.0f + 0.5f );
 				normalTex[idx4 + 3] = 255;
 
-				// Linear RMAOD (roughness=160, metal=0, ao=255, displacement=128)
-				rmaodTex[idx4 + 0] = 160;
-				rmaodTex[idx4 + 1] = 0;
-				rmaodTex[idx4 + 2] = 255;
-				rmaodTex[idx4 + 3] = 128;
+				// Linear RMAO (roughness=160, metal=0, ao=255) uploaded under _rmao to test _s -> _rmao alias resolution
+				rmaoTex[idx4 + 0] = 160;
+				rmaoTex[idx4 + 1] = 0;
+				rmaoTex[idx4 + 2] = 255;
+				rmaoTex[idx4 + 3] = 255;
 			}
 		}
 
@@ -764,10 +765,10 @@ int main( int argc, char** argv )
 			srb_destroy( ctx );
 			return 1;
 		}
-		r = srb_override_image_rgba8( ctx, "textures/srb_live_mip_rmaod", texW, texH, rmaodTex.data() );
+		r = srb_override_image_rgba8( ctx, "textures/srb_live_mip_rmao", texW, texH, rmaoTex.data() );
 		if( r != SRB_OK )
 		{
-			fprintf( stderr, "FAIL: srb_override_image_rgba8(rmaod 64x64) failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			fprintf( stderr, "FAIL: srb_override_image_rgba8(rmao 64x64) failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
 			srb_destroy( ctx );
 			return 1;
 		}
@@ -776,7 +777,7 @@ int main( int argc, char** argv )
 			"{\n"
 			"  diffusemap textures/srb_live_mip_d\n"
 			"  bumpmap textures/srb_live_mip_local\n"
-			"  specularmap textures/srb_live_mip_rmaod\n"
+			"  specularmap textures/srb_live_mip_s\n"
 			"}\n";
 		r = srb_override_decl_text( ctx, SRB_DECL_MATERIAL, "textures/srb_live_mip_mat", mipMatOpaque, ( uint32_t )strlen( mipMatOpaque ) );
 		if( r != SRB_OK )
@@ -814,7 +815,7 @@ int main( int argc, char** argv )
 			return 1;
 		}
 
-		// Toggle alphaTest 0.5 on the virtual material: cached live overrides must persist (no checkerboard flash)
+		// Toggle alphaTest 0.5 on the virtual material: cached live overrides must persist AND cut out the alpha==0 half!
 		const char* mipMatAlphaTest =
 			"{\n"
 			"  {\n"
@@ -823,7 +824,7 @@ int main( int argc, char** argv )
 			"    alphaTest 0.5\n"
 			"  }\n"
 			"  bumpmap textures/srb_live_mip_local\n"
-			"  specularmap textures/srb_live_mip_rmaod\n"
+			"  specularmap textures/srb_live_mip_s\n"
 			"}\n";
 		r = srb_override_decl_text( ctx, SRB_DECL_MATERIAL, "textures/srb_live_mip_mat", mipMatAlphaTest, ( uint32_t )strlen( mipMatAlphaTest ) );
 		if( r != SRB_OK )
@@ -843,20 +844,46 @@ int main( int argc, char** argv )
 		}
 		double mr1, mg1, mb1; uint32_t mnb1; float mcd1;
 		ComputeFrameStats( frame, mr1, mg1, mb1, mnb1, mcd1 );
-		printf( "[7b] Live 64x64 mipmap + persistent override cache: opaque=(%.2f,%.2f,%.2f) alphaTest=(%.2f,%.2f,%.2f) nb=%u\n",
-			mr0, mg0, mb0, mr1, mg1, mb1, mnb1 );
-		if( mnb1 < 1000 || !( mg1 > mr1 * 1.4 && mb1 > mr1 * 1.4 ) )
+		if( mnb1 < 1000 || !( mg1 > mr1 * 1.4 && mb1 > mr1 * 1.4 ) || !( mnb1 < mnb0 * 3u / 4u ) )
 		{
-			fprintf( stderr, "FAIL: live overrides lost after alphaTest decl toggle! avg=(%.2f,%.2f,%.2f) nb=%u\n",
-				mr1, mg1, mb1, mnb1 );
+			fprintf( stderr, "FAIL: live alphaTest cutout/cache mismatch! opaque=(%.2f,%.2f,%.2f) nb=%u alphaTest=(%.2f,%.2f,%.2f) nb=%u\n",
+				mr0, mg0, mb0, mnb0, mr1, mg1, mb1, mnb1 );
 			srb_destroy( ctx );
 			return 1;
 		}
 
-		// Revert live image overrides cleanly with NULL
+		// Non-forced reload (force=0) of an overridden image must evict the override and restore default/disk pixels
+		r = srb_reload_image( ctx, "textures/srb_live_mip_d", 0 );
+		if( r != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: srb_reload_image(srb_live_mip_d, force=0) failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+		cam.time_ms += 100;
+		r = srb_render_frame( ctx, &cam, SRB_FRAME_WANT_DEPTH, &frame );
+		if( r != SRB_OK )
+		{
+			fprintf( stderr, "FAIL: render after non-forced reload failed: %d (%s)\n", ( int )r, srb_get_last_error( ctx ) );
+			srb_destroy( ctx );
+			return 1;
+		}
+		double mr2, mg2, mb2; uint32_t mnb2; float mcd2;
+		ComputeFrameStats( frame, mr2, mg2, mb2, mnb2, mcd2 );
+		printf( "[7b] Live 64x64 mipmap + _s/_rmao + alphaTest + reload(force=0): opaque=(%.2f,%.2f,%.2f) nb=%u alphaTest=(%.2f,%.2f,%.2f) nb=%u postReload=(%.2f,%.2f,%.2f)\n",
+			mr0, mg0, mb0, mnb0, mr1, mg1, mb1, mnb1, mr2, mg2, mb2 );
+		if( mg2 > mr2 * 1.4 && mb2 > mr2 * 1.4 )
+		{
+			fprintf( stderr, "FAIL: srb_reload_image(force=0) left stale cyan override on GPU! avg=(%.2f,%.2f,%.2f)\n",
+				mr2, mg2, mb2 );
+			srb_destroy( ctx );
+			return 1;
+		}
+
+		// Revert remaining live image overrides cleanly with NULL
 		if( srb_override_image_rgba8( ctx, "textures/srb_live_mip_d", 0, 0, NULL ) != SRB_OK
 			|| srb_override_image_rgba8( ctx, "textures/srb_live_mip_local", 0, 0, NULL ) != SRB_OK
-			|| srb_override_image_rgba8( ctx, "textures/srb_live_mip_rmaod", 0, 0, NULL ) != SRB_OK )
+			|| srb_override_image_rgba8( ctx, "textures/srb_live_mip_rmao", 0, 0, NULL ) != SRB_OK )
 		{
 			fprintf( stderr, "FAIL: reverting live 64x64 image overrides failed: %s\n", srb_get_last_error( ctx ) );
 			srb_destroy( ctx );

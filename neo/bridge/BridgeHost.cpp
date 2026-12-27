@@ -102,7 +102,24 @@ static idStr StripExtensionLower( const char* name )
 {
 	idStr s = name ? name : "";
 	s.BackSlashesToSlashes();
-	s.StripFileExtension();
+	static const char* const imageFormats[] = { ".tga", ".jpg", ".png", ".exr", ".hdr" };
+	for( const char* ext : imageFormats )
+	{
+		const int extLen = idStr::Length( ext );
+		for( int pos = 0; pos + extLen <= s.Length(); )
+		{
+			if( idStr::Icmpn( s.c_str() + pos, ext, extLen ) == 0 )
+			{
+				const idStr tail = s.c_str() + pos + extLen;
+				s.CapLength( pos );
+				s += tail;
+			}
+			else
+			{
+				++pos;
+			}
+		}
+	}
 	s.ToLower();
 	return s;
 }
@@ -138,68 +155,39 @@ static bool IsSpecularRmaoUsage( const idImage* img )
 	return u == TD_SPECULAR || u == TD_SPECULAR_PBR_RMAO;
 }
 
-static idStr GetSpecularRmaoAlias( const idStr& needle )
+static bool GetSpecularRmaoPair( const idStr& needle, idStr& outRmaoKey, idStr& outSKey )
 {
 	if( needle.Find( '(' ) >= 0 )
 	{
-		return "";
+		return false;
 	}
-	idStr alt = needle;
-	if( alt.IStripTrailingOnce( "_s" ) && !alt.IsEmpty() && alt[alt.Length() - 1] != '/' )
+	idStr stem = needle;
+	if( stem.IStripTrailingOnce( "_s" ) && !stem.IsEmpty() && stem[stem.Length() - 1] != '/' )
 	{
-		alt += "_rmao";
-		return alt;
+		outRmaoKey = stem;
+		outRmaoKey += "_rmao";
+		outSKey = needle;
+		return true;
 	}
-	alt = needle;
-	if( alt.IStripTrailingOnce( "_rmao" ) && !alt.IsEmpty() && alt[alt.Length() - 1] != '/' )
+	stem = needle;
+	if( stem.IStripTrailingOnce( "_rmao" ) && !stem.IsEmpty() && stem[stem.Length() - 1] != '/' )
 	{
-		alt += "_s";
-		return alt;
+		outRmaoKey = needle;
+		outSKey = stem;
+		outSKey += "_s";
+		return true;
 	}
-	return "";
+	return false;
 }
 
-static void ResolveMaterialTexelSize( const idMaterial* mat, nvrhi::ICommandList* uploadCmd, int& outW, int& outH )
+struct LiveImageOverrideEntry
 {
-	outW = 64;
-	outH = 64;
-	if( mat == NULL )
-	{
-		return;
-	}
-	idImage* img = mat->GetEditorImage();
-	if( img != NULL && img->GetUploadWidth() == 0 && uploadCmd != nullptr )
-	{
-		img->ActuallyLoadImage( false, uploadCmd );
-	}
-	if( img == NULL || img->IsDefaulted() || img->GetUploadWidth() <= 0 || img->GetUploadHeight() <= 0 )
-	{
-		img = NULL;
-		const int numStages = mat->GetNumStages();
-		for( int i = 0; i < numStages; i++ )
-		{
-			const shaderStage_t* st = mat->GetStage( i );
-			if( st != NULL && st->lighting == SL_DIFFUSE && st->texture.image != NULL )
-			{
-				img = st->texture.image;
-				if( img->GetUploadWidth() == 0 && uploadCmd != nullptr )
-				{
-					img->ActuallyLoadImage( false, uploadCmd );
-				}
-				if( !img->IsDefaulted() && img->GetUploadWidth() > 0 && img->GetUploadHeight() > 0 )
-				{
-					break;
-				}
-				img = NULL;
-			}
-		}
-	}
-	if( img != NULL && img->GetUploadWidth() > 0 && img->GetUploadHeight() > 0 )
-	{
-		outW = img->GetUploadWidth();
-		outH = img->GetUploadHeight();
-	}
-}
+	int width = 0;
+	int height = 0;
+	uint64_t generation = 0;
+	uint64_t lruSeq = 0;
+	std::vector<byte> rgba8;
+};
 
 struct BridgeMeshEntry
 {
@@ -384,6 +372,10 @@ public:
 				}
 				SendError( hdr.seq, SRB_ERR_INTERNAL, ex.GetError() );
 			}
+			if( payloadBuf.capacity() > ( 16ULL << 20 ) )
+			{
+				std::vector<uint8_t>().swap( payloadBuf );
+			}
 		}
 
 		Shutdown();
@@ -564,13 +556,16 @@ private:
 	{
 		if( deviceManager != nullptr && deviceManager->GetDevice() != nullptr )
 		{
-			deviceManager->GetDevice()->waitForIdle();
+			nvrhi::IDevice* dev = deviceManager->GetDevice();
+			dev->waitForIdle();
+			dev->runGarbageCollection();
 		}
 	}
 
 	void DrainRetiredModels( bool drainAll )
 	{
-		for( size_t i = 0; i < retiredModels.size(); )
+		size_t writeIdx = 0;
+		for( size_t i = 0; i < retiredModels.size(); ++i )
 		{
 			if( drainAll || frameSeq >= retiredModels[i].retireFrame + NUM_FRAME_DATA )
 			{
@@ -579,13 +574,17 @@ private:
 					retiredModels[i].model->FreeVertexCache();
 					delete retiredModels[i].model;
 				}
-				retiredModels.erase( retiredModels.begin() + ( ptrdiff_t )i );
 			}
 			else
 			{
-				++i;
+				if( writeIdx != i )
+				{
+					retiredModels[writeIdx] = retiredModels[i];
+				}
+				++writeIdx;
 			}
 		}
+		retiredModels.resize( writeIdx );
 	}
 
 	void UploadBridgeMeshStaticBuffers( idRenderModelStatic* model )
@@ -661,7 +660,9 @@ private:
 		const int64 usedI = vertexCache.StaticUsedBytes( CACHE_INDEX );
 		const int64 capV  = vertexCache.StaticCapBytes( CACHE_VERTEX );
 		const int64 capI  = vertexCache.StaticCapBytes( CACHE_INDEX );
-		const bool needCompact = ( usedV > capV / 2 ) || ( usedI > capI / 2 ) || ( usedV + usedI > ( 192LL << 20 ) );
+		const bool nearCap = ( usedV > ( capV * 3 ) / 4 ) || ( usedI > ( capI * 3 ) / 4 );
+		const bool overSoftLimit = ( usedV > capV / 2 ) || ( usedI > capI / 2 ) || ( usedV + usedI > ( 192LL << 20 ) );
+		const bool needCompact = ( nearCap && deadStaticBytes > 0 ) || ( overSoftLimit && deadStaticBytes >= ( 16ULL << 20 ) );
 		if( !needCompact )
 		{
 			return;
@@ -1265,6 +1266,10 @@ private:
 		}
 		worldBoundsDirty = true;
 		decalsDirty = true;
+		if( !liveImageOverrides.empty() )
+		{
+			ReapplyLiveImageOverrides();
+		}
 		SendOk( hdr.seq );
 	}
 
@@ -1996,6 +2001,10 @@ private:
 				return;
 		}
 		worldBoundsDirty = true;
+		if( !liveImageOverrides.empty() )
+		{
+			ReapplyLiveImageOverrides();
+		}
 		SendOk( hdr.seq );
 	}
 
@@ -2193,6 +2202,10 @@ private:
 			std::string path( ( const char* )( payloadBuf.data() + sizeof( req ) ), req.name_len );
 			declManager->ReloadFile( path.c_str(), req.force != 0 );
 		}
+		if( !liveImageOverrides.empty() )
+		{
+			ReapplyLiveImageOverrides();
+		}
 		InvalidateAfterDeclChange( DECL_MAX_TYPES, NULL );
 		SendOk( hdr.seq );
 	}
@@ -2232,6 +2245,10 @@ private:
 				decl->Invalidate();
 				decl->EnsureNotPurged();
 				declBackups.erase( it );
+				if( dtype == DECL_MATERIAL && !liveImageOverrides.empty() )
+				{
+					ReapplyLiveImageOverrides();
+				}
 				InvalidateAfterDeclChange( dtype, foundDecl );
 			}
 			SendOk( hdr.seq );
@@ -2267,9 +2284,9 @@ private:
 		decl->SetText( newText.c_str() );
 		decl->Invalidate();
 		decl->EnsureNotPurged();
-		if( dtype == DECL_MATERIAL )
+		if( dtype == DECL_MATERIAL && !liveImageOverrides.empty() )
 		{
-			ReapplyLiveImageOverrides( true );
+			ReapplyLiveImageOverrides();
 		}
 		InvalidateAfterDeclChange( dtype, foundDecl );
 		SendOk( hdr.seq );
@@ -2285,11 +2302,79 @@ private:
 #endif
 	}
 
-	bool IsCoverageImageReferencedByParsedMaterial( const idImage* target ) const
+	void FlushImageInvalidationsAndGarbage()
 	{
-		if( target == NULL || declManager == NULL )
+		// Drop all NVRHI binding sets and SSR-RT texture table references while GPU is idle
+		// before retiring command buffers and destroying VMA VkImages (VUID-vkDestroyImage-image-01000).
+		backEnd.DropBindingSets();
+		backEnd.SsrRtFlushImagesNow();
+		if( deviceManager != nullptr && deviceManager->GetDevice() != nullptr )
 		{
-			return false;
+			deviceManager->GetDevice()->runGarbageCollection();
+		}
+		DrainImageGarbageAfterIdle();
+	}
+
+	void ResolveMaterialTexelSize( const idMaterial* mat, nvrhi::ICommandList* uploadCmd, int& outW, int& outH )
+	{
+		outW = 64;
+		outH = 64;
+		if( mat == NULL )
+		{
+			return;
+		}
+		idImage* img = mat->GetEditorImage();
+		if( const LiveImageOverrideEntry* ov = FindOverrideFor( img ) )
+		{
+			outW = ov->width;
+			outH = ov->height;
+			return;
+		}
+		if( img != NULL && img->GetUploadWidth() == 0 && uploadCmd != nullptr )
+		{
+			img->ActuallyLoadImage( false, uploadCmd );
+		}
+		if( img == NULL || img->IsDefaulted() || img->GetUploadWidth() <= 0 || img->GetUploadHeight() <= 0 )
+		{
+			img = NULL;
+			const int numStages = mat->GetNumStages();
+			for( int i = 0; i < numStages; i++ )
+			{
+				const shaderStage_t* st = mat->GetStage( i );
+				if( st != NULL && st->lighting == SL_DIFFUSE && st->texture.image != NULL )
+				{
+					img = st->texture.image;
+					if( const LiveImageOverrideEntry* ov = FindOverrideFor( img ) )
+					{
+						outW = ov->width;
+						outH = ov->height;
+						return;
+					}
+					if( img->GetUploadWidth() == 0 && uploadCmd != nullptr )
+					{
+						img->ActuallyLoadImage( false, uploadCmd );
+					}
+					if( !img->IsDefaulted() && img->GetUploadWidth() > 0 && img->GetUploadHeight() > 0 )
+					{
+						break;
+					}
+					img = NULL;
+				}
+			}
+		}
+		if( img != NULL && img->GetUploadWidth() > 0 && img->GetUploadHeight() > 0 )
+		{
+			outW = img->GetUploadWidth();
+			outH = img->GetUploadHeight();
+		}
+	}
+
+	std::unordered_set<const idImage*> BuildReferencedCoverageImageSet() const
+	{
+		std::unordered_set<const idImage*> referenced;
+		if( declManager == NULL )
+		{
+			return referenced;
 		}
 		const int numMats = declManager->GetNumDecls( DECL_MATERIAL );
 		for( int i = 0; i < numMats; ++i )
@@ -2300,42 +2385,96 @@ private:
 				continue;
 			}
 			const idMaterial* mat = static_cast<const idMaterial*>( d );
-			if( mat->GetEditorImage() == target )
-			{
-				return true;
-			}
 			const int numStages = mat->GetNumStages();
 			for( int s = 0; s < numStages; ++s )
 			{
 				const shaderStage_t* stage = mat->GetStage( s );
-				if( stage != NULL && stage->texture.image == target )
+				if( stage != NULL && stage->texture.image != NULL && stage->texture.image->GetUsage() == TD_COVERAGE )
 				{
-					return true;
+					referenced.insert( stage->texture.image );
 				}
 			}
 		}
-		return false;
+		return referenced;
 	}
 
-	bool HasNonSpecularImageNamed( const idStr& target ) const
+	const LiveImageOverrideEntry* FindOverrideFor( const idImage* img ) const
 	{
-		if( target.IsEmpty() || globalImages == NULL )
+		if( img == NULL || img->IsGenerated() || img->GetCubeFiles() != CF_2D || liveImageOverrides.empty() )
 		{
-			return false;
+			return NULL;
 		}
-		for( int i = 0; i < globalImages->images.Num(); i++ )
+		const idStr cur = StripExtensionLower( img->GetName() );
+		if( IsSpecularRmaoUsage( img ) )
 		{
-			const idImage* img = globalImages->images[i];
-			if( img == NULL || img->IsGenerated() || IsSpecularRmaoUsage( img ) )
+			idStr rmaoKey, sKey;
+			if( GetSpecularRmaoPair( cur, rmaoKey, sKey ) )
 			{
-				continue;
-			}
-			if( StripExtensionLower( img->GetName() ) == target )
-			{
-				return true;
+				auto itRmao = liveImageOverrides.find( rmaoKey.c_str() );
+				if( itRmao != liveImageOverrides.end() && itRmao->second.width > 0 && itRmao->second.height > 0 && !itRmao->second.rgba8.empty() )
+				{
+					return &itRmao->second;
+				}
+				auto itS = liveImageOverrides.find( sKey.c_str() );
+				if( itS != liveImageOverrides.end() && itS->second.width > 0 && itS->second.height > 0 && !itS->second.rgba8.empty() )
+				{
+					return &itS->second;
+				}
+				return NULL;
 			}
 		}
-		return false;
+		auto it = liveImageOverrides.find( cur.c_str() );
+		if( it == liveImageOverrides.end() )
+		{
+			const idStr alias = GetImageAlias( cur );
+			if( !alias.IsEmpty() )
+			{
+				it = liveImageOverrides.find( alias.c_str() );
+			}
+		}
+		if( it != liveImageOverrides.end() && it->second.width > 0 && it->second.height > 0 && !it->second.rgba8.empty() )
+		{
+			return &it->second;
+		}
+		return NULL;
+	}
+
+	void EraseLiveOverrideKey( const std::string& key )
+	{
+		auto it = liveImageOverrides.find( key );
+		if( it != liveImageOverrides.end() )
+		{
+			const size_t sz = it->second.rgba8.size();
+			liveOverrideBytes = ( liveOverrideBytes >= sz ) ? ( liveOverrideBytes - sz ) : 0u;
+			liveImageOverrides.erase( it );
+		}
+	}
+
+	void EvictLiveOverridesToBudget( const std::string& protectedKey )
+	{
+		static const size_t kMaxLiveOverrideBytes = 512ULL << 20;
+		while( liveOverrideBytes > kMaxLiveOverrideBytes && liveImageOverrides.size() > 1u )
+		{
+			auto victim = liveImageOverrides.end();
+			for( auto it = liveImageOverrides.begin(); it != liveImageOverrides.end(); ++it )
+			{
+				if( it->first == protectedKey )
+				{
+					continue;
+				}
+				if( victim == liveImageOverrides.end() || it->second.lruSeq < victim->second.lruSeq )
+				{
+					victim = it;
+				}
+			}
+			if( victim == liveImageOverrides.end() )
+			{
+				break;
+			}
+			const size_t sz = victim->second.rgba8.size();
+			liveOverrideBytes = ( liveOverrideBytes >= sz ) ? ( liveOverrideBytes - sz ) : 0u;
+			liveImageOverrides.erase( victim );
+		}
 	}
 
 	void HandleReloadImage( const srb_msg_header_t& hdr )
@@ -2355,9 +2494,7 @@ private:
 		WaitGpuIdle();
 		if( req.all )
 		{
-			liveImageOverrides.clear();
-			// Reload ONLY disk-backed textures! Never reload generatorFunction images (_ldr, _currentDepth,
-			// _gbuffer*, _shadow*, etc.) or internal '_' scratch textures without rebuilding all Framebuffers.
+			// Evaluate active override state BEFORE clearing cache so force=0 still restores disk content.
 			for( int i = 0; i < globalImages->images.Num(); i++ )
 			{
 				idImage* img = globalImages->images[i];
@@ -2365,125 +2502,136 @@ private:
 				{
 					continue;
 				}
-				img->Reload( req.force != 0, nullptr );
+				const bool hadOverride = ( appliedOverrideGen.erase( img ) > 0 ) || ( FindOverrideFor( img ) != NULL );
+				img->Reload( ( req.force != 0 ) || hadOverride, nullptr );
 			}
+			liveImageOverrides.clear();
+			liveOverrideBytes = 0u;
+			appliedOverrideGen.clear();
 			globalImages->LoadDeferredImages();
 			WaitGpuIdle();
-			DrainImageGarbageAfterIdle();
+			FlushImageInvalidationsAndGarbage();
 		}
 		else
 		{
 			std::string rawName( ( const char* )( payloadBuf.data() + sizeof( req ) ), req.name_len );
 			const idStr needle = StripExtensionLower( rawName.c_str() );
 			const idStr aliasNeedle = GetImageAlias( needle );
-			const idStr specAliasNeedle = GetSpecularRmaoAlias( needle );
-			liveImageOverrides.erase( needle.c_str() );
-			if( !aliasNeedle.IsEmpty() )
-			{
-				liveImageOverrides.erase( aliasNeedle.c_str() );
-			}
-			if( !specAliasNeedle.IsEmpty() && !HasNonSpecularImageNamed( specAliasNeedle ) )
-			{
-				liveImageOverrides.erase( specAliasNeedle.c_str() );
-			}
-			uploadCmdList->open();
-			// Walk ALL idImage* aliases matching imgName, skipping generatorFunction FBO attachments!
+			idStr needleRmao, needleS;
+			const bool needleIsSpecPair = GetSpecularRmaoPair( needle, needleRmao, needleS );
+
+			// Snapshot which images were driven by overrides before erasing only the requested key (+ _white/_black twin).
+			std::vector<std::pair<idImage*, bool>> toReload;
 			for( int i = 0; i < globalImages->images.Num(); i++ )
 			{
 				idImage* img = globalImages->images[i];
 				if( img == NULL || img->IsGenerated() ) continue;
 				const idStr cur = StripExtensionLower( img->GetName() );
-				const bool matchedSpecAlias = !specAliasNeedle.IsEmpty() && cur == specAliasNeedle && IsSpecularRmaoUsage( img );
-				if( cur == needle || ( !aliasNeedle.IsEmpty() && cur == aliasNeedle ) || matchedSpecAlias )
+				bool matched = ( cur == needle ) || ( !aliasNeedle.IsEmpty() && cur == aliasNeedle );
+				if( !matched && needleIsSpecPair && img->GetCubeFiles() == CF_2D && IsSpecularRmaoUsage( img ) )
 				{
-					img->Reload( req.force != 0, uploadCmdList );
+					matched = ( cur == needleRmao || cur == needleS );
+				}
+				if( matched )
+				{
+					const bool hadOverride = ( appliedOverrideGen.find( img ) != appliedOverrideGen.end() ) || ( FindOverrideFor( img ) != NULL );
+					toReload.emplace_back( img, hadOverride );
+				}
+			}
+
+			EraseLiveOverrideKey( needle.c_str() );
+			if( !aliasNeedle.IsEmpty() )
+			{
+				EraseLiveOverrideKey( aliasNeedle.c_str() );
+			}
+
+			uploadCmdList->open();
+			for( const auto& item : toReload )
+			{
+				idImage* img = item.first;
+				// If a partner _s/_rmao override still applies to this specular image, reapply it instead of wiping it.
+				if( const LiveImageOverrideEntry* remainingOv = FindOverrideFor( img ) )
+				{
+					img->UploadLiveOverrideRGBA8( remainingOv->rgba8.data(), remainingOv->width, remainingOv->height, uploadCmdList );
+					appliedOverrideGen[img] = remainingOv->generation;
+				}
+				else
+				{
+					appliedOverrideGen.erase( img );
+					img->Reload( ( req.force != 0 ) || item.second, uploadCmdList );
 				}
 			}
 			uploadCmdList->close();
 			deviceManager->GetDevice()->executeCommandList( uploadCmdList );
 			globalImages->LoadDeferredImages();
 			WaitGpuIdle();
-			DrainImageGarbageAfterIdle();
+			FlushImageInvalidationsAndGarbage();
 		}
-		backEnd.DropBindingSets();
-		backEnd.SsrRtInvalidateImages();
 		SendOk( hdr.seq );
 	}
 
-	void ReapplyLiveImageOverrides( bool onlyDefaulted )
+	void ReapplyLiveImageOverrides()
 	{
 		if( liveImageOverrides.empty() )
 		{
 			return;
 		}
-		bool purgedAny = false;
+		bool builtCoverageSet = false;
+		std::unordered_set<const idImage*> referencedCoverage;
+		std::vector<idImage*> orphanCoverage;
 		std::vector<std::pair<idImage*, const LiveImageOverrideEntry*>> pending;
+
 		for( int i = 0; i < globalImages->images.Num(); i++ )
 		{
 			idImage* img = globalImages->images[i];
-			if( img == NULL || img->IsGenerated() )
+			const LiveImageOverrideEntry* entry = FindOverrideFor( img );
+			if( entry == NULL )
 			{
 				continue;
 			}
-			const idStr cur = StripExtensionLower( img->GetName() );
-			auto it = liveImageOverrides.find( cur.c_str() );
-			if( it == liveImageOverrides.end() )
+			if( img->GetUsage() == TD_COVERAGE )
 			{
-				const idStr alias = GetImageAlias( cur );
-				if( !alias.IsEmpty() )
+				if( !builtCoverageSet )
 				{
-					it = liveImageOverrides.find( alias.c_str() );
+					referencedCoverage = BuildReferencedCoverageImageSet();
+					builtCoverageSet = true;
+				}
+				if( referencedCoverage.find( img ) == referencedCoverage.end() )
+				{
+					orphanCoverage.push_back( img );
+					continue;
 				}
 			}
-			if( it == liveImageOverrides.end() && IsSpecularRmaoUsage( img ) )
-			{
-				const idStr specAlias = GetSpecularRmaoAlias( cur );
-				if( !specAlias.IsEmpty() )
-				{
-					it = liveImageOverrides.find( specAlias.c_str() );
-				}
-			}
-			if( it == liveImageOverrides.end() || it->second.width <= 0 || it->second.height <= 0 || it->second.rgba8.empty() )
+			auto genIt = appliedOverrideGen.find( img );
+			if( img->IsLoaded() && !img->IsDefaulted() && genIt != appliedOverrideGen.end() && genIt->second == entry->generation )
 			{
 				continue;
 			}
-			if( img->GetUsage() == TD_COVERAGE && !IsCoverageImageReferencedByParsedMaterial( img ) )
-			{
-				if( img->IsLoaded() )
-				{
-					img->PurgeImage();
-					img->DeferredPurgeImage();
-					purgedAny = true;
-				}
-				continue;
-			}
-			if( onlyDefaulted && !img->IsDefaulted() && img->IsLoaded() )
-			{
-				continue;
-			}
-			pending.emplace_back( img, &it->second );
+			pending.emplace_back( img, entry );
 		}
-		if( pending.empty() )
+		if( pending.empty() && orphanCoverage.empty() )
 		{
-			if( purgedAny )
-			{
-				DrainImageGarbageAfterIdle();
-				backEnd.DropBindingSets();
-				backEnd.SsrRtInvalidateImages();
-			}
 			return;
 		}
-		uploadCmdList->open();
-		for( const auto& item : pending )
-		{
-			item.first->UploadLiveOverrideRGBA8( item.second->rgba8.data(), item.second->width, item.second->height, uploadCmdList );
-		}
-		uploadCmdList->close();
-		deviceManager->GetDevice()->executeCommandList( uploadCmdList );
 		WaitGpuIdle();
-		DrainImageGarbageAfterIdle();
-		backEnd.DropBindingSets();
-		backEnd.SsrRtInvalidateImages();
+		for( idImage* img : orphanCoverage )
+		{
+			img->PurgeForReload();
+			appliedOverrideGen.erase( img );
+		}
+		if( !pending.empty() )
+		{
+			uploadCmdList->open();
+			for( const auto& item : pending )
+			{
+				item.first->UploadLiveOverrideRGBA8( item.second->rgba8.data(), item.second->width, item.second->height, uploadCmdList );
+				appliedOverrideGen[item.first] = item.second->generation;
+			}
+			uploadCmdList->close();
+			deviceManager->GetDevice()->executeCommandList( uploadCmdList );
+			WaitGpuIdle();
+		}
+		FlushImageInvalidationsAndGarbage();
 	}
 
 	void HandleOverrideImage( const srb_msg_header_t& hdr )
@@ -2495,6 +2643,15 @@ private:
 		}
 		srb_wire_override_image_hdr_t req;
 		memcpy( &req, payloadBuf.data(), sizeof( req ) );
+		if( req.revert == 0 )
+		{
+			const uint32_t maxDim = ( glConfig.maxTextureSize2D > 0 ) ? ( uint32_t )glConfig.maxTextureSize2D : 16384u;
+			if( req.width == 0 || req.height == 0 || req.width > maxDim || req.height > maxDim )
+			{
+				SendError( hdr.seq, SRB_ERR_INVALID_ARG, "Invalid OVERRIDE_IMAGE dimensions" );
+				return;
+			}
+		}
 		const size_t pixBytes = req.revert ? 0u : ( size_t )req.width * ( size_t )req.height * 4u;
 		if( sizeof( req ) + req.name_len + pixBytes > hdr.payload_bytes )
 		{
@@ -2504,97 +2661,128 @@ private:
 		std::string rawName( ( const char* )( payloadBuf.data() + sizeof( req ) ), req.name_len );
 		const idStr needle = StripExtensionLower( rawName.c_str() );
 		const idStr aliasNeedle = GetImageAlias( needle );
-		const idStr specAliasNeedle = GetSpecularRmaoAlias( needle );
-		const bool clearSpecAliasCache = !specAliasNeedle.IsEmpty() && !HasNonSpecularImageNamed( specAliasNeedle );
+		idStr needleRmao, needleS;
+		const bool needleIsSpecPair = GetSpecularRmaoPair( needle, needleRmao, needleS );
 		const byte* pixels = req.revert ? NULL : ( payloadBuf.data() + sizeof( req ) + req.name_len );
 
 		if( req.revert != 0 )
 		{
-			liveImageOverrides.erase( needle.c_str() );
+			EraseLiveOverrideKey( needle.c_str() );
 			if( !aliasNeedle.IsEmpty() )
 			{
-				liveImageOverrides.erase( aliasNeedle.c_str() );
-			}
-			if( clearSpecAliasCache )
-			{
-				liveImageOverrides.erase( specAliasNeedle.c_str() );
+				EraseLiveOverrideKey( aliasNeedle.c_str() );
 			}
 		}
-		else if( req.width > 0 && req.height > 0 )
+		else
 		{
-			LiveImageOverrideEntry entry;
+			// Reuse existing map entry buffer to avoid peak 3x memory spike during overwrite.
+			const std::string keyStr( needle.c_str() );
+			LiveImageOverrideEntry& entry = liveImageOverrides[keyStr];
+			const size_t oldSz = entry.rgba8.size();
+			liveOverrideBytes = ( liveOverrideBytes >= oldSz ) ? ( liveOverrideBytes - oldSz ) : 0u;
+			entry.rgba8.clear();
+			entry.rgba8.resize( pixBytes );
+			if( pixBytes > 0 )
+			{
+				memcpy( entry.rgba8.data(), pixels, pixBytes );
+			}
 			entry.width = ( int )req.width;
 			entry.height = ( int )req.height;
-			entry.rgba8.assign( pixels, pixels + pixBytes );
-			liveImageOverrides[needle.c_str()] = std::move( entry );
+			entry.generation = nextOverrideGen++;
+			entry.lruSeq = nextOverrideLru++;
+			liveOverrideBytes += pixBytes;
 			if( !aliasNeedle.IsEmpty() )
 			{
-				liveImageOverrides.erase( aliasNeedle.c_str() );
+				EraseLiveOverrideKey( aliasNeedle.c_str() );
 			}
-			if( clearSpecAliasCache )
-			{
-				liveImageOverrides.erase( specAliasNeedle.c_str() );
-			}
+			EvictLiveOverridesToBudget( keyStr );
 		}
 
 		WaitGpuIdle();
+		bool builtCoverageSet = false;
+		std::unordered_set<const idImage*> referencedCoverage;
 		bool purgedOrphanCoverage = false;
-		std::vector<idImage*> matched;
+		bool reloadedAny = false;
+		std::vector<std::pair<idImage*, const LiveImageOverrideEntry*>> matched;
+
 		for( int i = 0; i < globalImages->images.Num(); i++ )
 		{
 			idImage* img = globalImages->images[i];
-			if( img == NULL || img->IsGenerated() ) continue;
+			if( img == NULL || img->IsGenerated() || img->GetCubeFiles() != CF_2D ) continue;
 			const idStr cur = StripExtensionLower( img->GetName() );
-			const bool matchedSpecAlias = !specAliasNeedle.IsEmpty() && cur == specAliasNeedle && IsSpecularRmaoUsage( img );
-			if( cur == needle || ( !aliasNeedle.IsEmpty() && cur == aliasNeedle ) || matchedSpecAlias )
+			bool isCandidate = ( cur == needle ) || ( !aliasNeedle.IsEmpty() && cur == aliasNeedle );
+			if( !isCandidate && needleIsSpecPair && IsSpecularRmaoUsage( img ) )
 			{
-				if( req.revert != 0 && img->IsDefaulted() )
+				isCandidate = ( cur == needleRmao || cur == needleS );
+			}
+			if( !isCandidate )
+			{
+				continue;
+			}
+			if( img->GetUsage() == TD_COVERAGE )
+			{
+				if( !builtCoverageSet )
+				{
+					referencedCoverage = BuildReferencedCoverageImageSet();
+					builtCoverageSet = true;
+				}
+				if( referencedCoverage.find( img ) == referencedCoverage.end() )
+				{
+					img->PurgeForReload();
+					appliedOverrideGen.erase( img );
+					purgedOrphanCoverage = true;
+					continue;
+				}
+			}
+			const LiveImageOverrideEntry* effectiveOv = FindOverrideFor( img );
+			if( effectiveOv != NULL )
+			{
+				auto genIt = appliedOverrideGen.find( img );
+				if( img->IsLoaded() && !img->IsDefaulted() && genIt != appliedOverrideGen.end() && genIt->second == effectiveOv->generation )
 				{
 					continue;
 				}
-				if( req.revert == 0 && img->GetUsage() == TD_COVERAGE && !IsCoverageImageReferencedByParsedMaterial( img ) )
+				matched.emplace_back( img, effectiveOv );
+			}
+			else if( req.revert != 0 )
+			{
+				appliedOverrideGen.erase( img );
+				if( !img->IsDefaulted() )
 				{
-					if( img->IsLoaded() )
-					{
-						img->PurgeImage();
-						img->DeferredPurgeImage();
-						purgedOrphanCoverage = true;
-					}
-					continue;
+					matched.emplace_back( img, ( const LiveImageOverrideEntry* )NULL );
 				}
-				matched.push_back( img );
 			}
 		}
-		if( !matched.empty() && ( req.revert != 0 || ( req.width > 0 && req.height > 0 ) ) )
+
+		if( !matched.empty() )
 		{
 			uploadCmdList->open();
-			for( idImage* img : matched )
+			for( const auto& item : matched )
 			{
-				if( req.revert )
+				idImage* img = item.first;
+				if( item.second != NULL )
 				{
-					img->Reload( true, uploadCmdList );
+					img->UploadLiveOverrideRGBA8( item.second->rgba8.data(), item.second->width, item.second->height, uploadCmdList );
+					appliedOverrideGen[img] = item.second->generation;
 				}
 				else
 				{
-					img->UploadLiveOverrideRGBA8( pixels, ( int )req.width, ( int )req.height, uploadCmdList );
+					img->Reload( true, uploadCmdList );
+					reloadedAny = true;
 				}
 			}
 			uploadCmdList->close();
 			deviceManager->GetDevice()->executeCommandList( uploadCmdList );
-			if( req.revert )
+			if( reloadedAny )
 			{
 				globalImages->LoadDeferredImages();
 			}
 			WaitGpuIdle();
-			DrainImageGarbageAfterIdle();
-			backEnd.DropBindingSets();
-			backEnd.SsrRtInvalidateImages();
+			FlushImageInvalidationsAndGarbage();
 		}
 		else if( purgedOrphanCoverage )
 		{
-			DrainImageGarbageAfterIdle();
-			backEnd.DropBindingSets();
-			backEnd.SsrRtInvalidateImages();
+			FlushImageInvalidationsAndGarbage();
 		}
 		SendOk( hdr.seq );
 	}
@@ -2868,6 +3056,8 @@ private:
 	{
 		ClearSceneObjects();
 		liveImageOverrides.clear();
+		appliedOverrideGen.clear();
+		liveOverrideBytes = 0u;
 		colorStaging = nullptr;
 		depthStaging = nullptr;
 		uploadCmdList = nullptr;
@@ -2907,15 +3097,12 @@ private:
 	std::unordered_map<uint64_t, BridgeObjectEntry>  objects;
 	std::unordered_set<idRenderModel*>               uploadedSharedModels;
 	std::vector<RetiredModel>                        retiredModels;
-	struct LiveImageOverrideEntry
-	{
-		int width = 0;
-		int height = 0;
-		std::vector<byte> rgba8;
-	};
-
 	std::unordered_map<std::string, DeclBackup>              declBackups;
 	std::unordered_map<std::string, LiveImageOverrideEntry>  liveImageOverrides;
+	std::unordered_map<idImage*, uint64_t>                   appliedOverrideGen;
+	uint64_t                                                 nextOverrideGen = 1;
+	uint64_t                                                 nextOverrideLru = 1;
+	size_t                                                   liveOverrideBytes = 0;
 	bool                                             worldBoundsDirty;
 	bool                                             decalsDirty = false;
 	float                                            maxVisDistScale;

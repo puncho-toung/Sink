@@ -1780,6 +1780,18 @@ void idRenderBackend::SsrRtInvalidateImages()
 	SsrRtPass::QueueInvalidateImages();
 }
 
+extern void R_SsrRtPublish();
+
+void idRenderBackend::SsrRtFlushImagesNow()
+{
+	SsrRtPass::QueueInvalidateImages();
+	if( ssrRtPass != nullptr )
+	{
+		ssrRtPass->InvalidateImages( false );
+	}
+	R_SsrRtPublish();
+}
+
 void idRenderBackend::SsrRtInvalidateModel( uint64 modelId, uint32 geomGen )
 {
 	SsrRtPass::QueueInvalidateModel( modelId, geomGen );

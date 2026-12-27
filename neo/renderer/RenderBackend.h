@@ -1043,6 +1043,7 @@ public:
 	void				InvalidateWorldSplatBindings( nvrhi::IResource* res );	// WP-RR11
 	void				SsrRtInvalidateWorld( const idRenderWorldLocal* world = NULL );
 	void				SsrRtInvalidateImages();
+	void				SsrRtFlushImagesNow();
 	void				SsrRtInvalidateModel( uint64 modelId, uint32 geomGen );
 	void				SsrRtClearSsrCache();
 	friend void			R_SsrRtPublish();
