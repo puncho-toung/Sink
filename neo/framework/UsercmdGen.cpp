@@ -28,6 +28,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "precompiled.h"
 #pragma hdrstop
+#include "../imgui/SystemOptionsPanel.h"
 
 idCVar joy_mergedThreshold( "joy_mergedThreshold", "1", CVAR_BOOL | CVAR_ARCHIVE, "If the thresholds aren't merged, you drift more off center" );
 idCVar joy_newCode( "joy_newCode", "1", CVAR_BOOL | CVAR_ARCHIVE, "Use the new codepath" );
@@ -1470,7 +1471,10 @@ void idUsercmdGenLocal::Mouse()
 			case M_DELTAZ:	// mouse wheel, may have multiple clicks
 			{
 				// DG: this seems like a good place to inject mousewheel deltas into ImGui
-				ImGuiHook::InjectMouseWheel( value );
+				if( !console->Active() && !SystemOptions::IsOpen() )
+				{
+					ImGuiHook::InjectMouseWheel( value );
+				}
 
 				int key = value < 0 ? K_MWHEELDOWN : K_MWHEELUP;
 				value = abs( value );

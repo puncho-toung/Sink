@@ -1365,7 +1365,7 @@ void Draw()
 		panel.firstFrame = true;
 		panel.focusRequest = ( panel.focusedSection >= 0 ) ? panel.focusedSection : 0;
 	}
-	if( console->Active() || common->Dialog().IsDialogActive() )
+	if( common->Dialog().IsDialogActive() || ( console->Active() && !console->WantsImGuiInput() ) )
 	{
 		// the console or a dialog takes the keys, their releases too: let ImGui forget them, or one would stay down
 		ImGuiHook::ResetInputLatches();
@@ -1396,7 +1396,7 @@ void Draw()
 	ImGui::PushFont( PanelFont( panelFontTier, PANEL_FONT_BODY, panelFontScale ) );
 
 	// no pointer until the mouse moves: ImGui would draw it in the corner where it never was
-	if( !panel.mouseSeen )
+	if( !panel.mouseSeen && !console->WantsImGuiInput() )
 	{
 		ImGui::SetMouseCursor( ImGuiMouseCursor_None );
 	}
@@ -1424,7 +1424,7 @@ void Draw()
 	const ImVec2 size( idMath::Rint( io.DisplaySize.x * 0.75f ), idMath::Rint( io.DisplaySize.y * 0.75f ) );
 	ImGui::SetNextWindowPos( ImVec2( io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f ), ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
 	ImGui::SetNextWindowSize( size, ImGuiCond_Always );
-	if( panel.firstFrame || ( !panel.windowFocused && !ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) )
+	if( ( panel.firstFrame || ( !panel.windowFocused && !ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) ) && !console->WantsImGuiInput() )
 	{
 		// a click beside the panel would leave no window focused, and the keys and the pad with nothing to move
 		ImGui::SetNextWindowFocus();

@@ -247,6 +247,7 @@ struct hitchFrameSnapshot_t
 	uint64	bakeCount;
 	bool	mapSpawned;
 	bool	activeApp;
+	bool	frameSynchronous;
 	int		frameNumber;
 	int		graceFrames;
 	bool	valid;
@@ -1646,7 +1647,9 @@ void idCommonLocal::Draw()
 		// draw Imgui before the console
 		ImGuiHook::Render();
 		const uint64 drawImGuiEndUs = Sys_Microseconds();
-		g_drawImGuiUs.store( ( drawImGuiEndUs >= drawImGuiStartUs ) ? ( drawImGuiEndUs - drawImGuiStartUs ) : 0, std::memory_order_relaxed );
+		const uint64 drawImGuiUs = ( drawImGuiEndUs >= drawImGuiStartUs ) ? ( drawImGuiEndUs - drawImGuiStartUs ) : 0;
+		const uint64 conImGuiUs = console->GetLastImGuiDrawMicroSec();
+		g_drawImGuiUs.store( drawImGuiUs - Min( drawImGuiUs, conImGuiUs ), std::memory_order_relaxed );
 
 		// draw the wipe material on top of this if it hasn't completed yet
 		DrawWipeModel();
@@ -1657,7 +1660,8 @@ void idCommonLocal::Draw()
 		const uint64 drawConsoleStartUs = Sys_Microseconds();
 		console->Draw( false );
 		const uint64 drawConsoleEndUs = Sys_Microseconds();
-		g_drawConsoleUs.store( ( drawConsoleEndUs >= drawConsoleStartUs ) ? ( drawConsoleEndUs - drawConsoleStartUs ) : 0, std::memory_order_relaxed );
+		const uint64 drawConsoleUs = ( drawConsoleEndUs >= drawConsoleStartUs ) ? ( drawConsoleEndUs - drawConsoleStartUs ) : 0;
+		g_drawConsoleUs.store( drawConsoleUs + conImGuiUs, std::memory_order_relaxed );
 
 		// old CRT TV simulation has to be last or it breaks the immersion
 		renderSystem->DrawCRTPostFX();
@@ -1915,6 +1919,11 @@ void idCommonLocal::Frame()
 		}
 		renderSystem->OnFrame();
 
+		if( console != NULL )
+		{
+			console->ServiceMainThreadActions();
+		}
+
 		// DG: prepare new ImGui frame - I guess this is a good place, as all new events should be available?
 		ImGuiHook::NewFrame();
 
@@ -2009,7 +2018,7 @@ void idCommonLocal::Frame()
 		const emptyCommand_t* renderCommands = NULL;
 
 		// foresthale 2014-05-12: also check com_editors as many of them are not particularly thread-safe (editLights for example)
-		frameSynchronous = !com_smp.GetBool() || com_editors != 0 || SystemOptions::IsOpen();
+		frameSynchronous = !com_smp.GetBool() || com_editors != 0 || SystemOptions::IsOpen() || console->IsModalOpen();
 		if( !frameSynchronous )
 		{
 			scopedRenderWatchdogPhase_t wdScope( 1 );
@@ -2791,10 +2800,12 @@ void idCommonLocal::Frame()
 			const float thresholdMs = com_hitchThresholdMs.GetFloat();
 			const bool loadingOrPaused = pauseGame || !mapSpawned || loadTransition != 0 || insideExecuteMapChange
 										 || loadGUI != NULL || LoadPacifierRunning() || loadPacifierBinarizeActive || !activeAppNow
-										 || R_IsTakingEnvprobe() || R_IsBaking() || R_IsPipelineWarmUpActive() || renderSystem->IsTakingScreenshot();
+										 || R_IsTakingEnvprobe() || R_IsBaking() || R_IsPipelineWarmUpActive() || renderSystem->IsTakingScreenshot()
+										 || ( console != NULL && console->IsModalOpen() );
 
 			if( !g_hitchSnap.valid || g_hitchSnap.frameNumber + 1 != idLib::frameNumber
 					|| g_hitchSnap.mapSpawned != mapSpawned || g_hitchSnap.activeApp != activeAppNow
+					|| g_hitchSnap.frameSynchronous != frameSynchronous
 					|| g_hitchSnap.bakeCount != curBakeCount || loadingOrPaused )
 			{
 				g_hitchSnap.graceFrames = 3;
@@ -2867,6 +2878,7 @@ void idCommonLocal::Frame()
 			g_hitchSnap.bakeCount = curBakeCount;
 			g_hitchSnap.mapSpawned = mapSpawned;
 			g_hitchSnap.activeApp = activeAppNow;
+			g_hitchSnap.frameSynchronous = frameSynchronous;
 			g_hitchSnap.frameNumber = idLib::frameNumber;
 			g_hitchSnap.valid = true;
 		}

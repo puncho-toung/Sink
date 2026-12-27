@@ -38,6 +38,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 idCVar imgui_showDemoWindow( "imgui_showDemoWindow", "0", CVAR_GUI | CVAR_BOOL, "show big ImGui demo window" );
+extern idCVar com_activeApp;
 #if defined( USE_SOUND_MIXER )
 extern idCVar s_showMixer;
 void SndMixer_DrawHudOverlay();
@@ -107,9 +108,10 @@ double	g_Time = 0.0f;
 bool	g_MousePressed[5] = { false, false, false, false, false };
 bool	g_MouseMasked[5] = { false, false, false, false, false };	// held at ForgetMouse: up for ImGui until released
 int		g_ContextGeneration = 0;
+int		g_consoleFont26Idx = -1;
 bool	g_RmbViewportLook = false;
 float	g_MouseWheel = 0.0f;
-ImVec2	g_MousePos = ImVec2( -1.0f, -1.0f ); //{-1.0f, -1.0f};
+ImVec2	g_MousePos = ImVec2( -FLT_MAX, -FLT_MAX );
 ImVec2	g_DisplaySize = ImVec2( 0.0f, 0.0f ); //{0.0f, 0.0f};
 bool	g_haveNewFrame = false;
 bool	g_insideRender = false;
@@ -131,7 +133,7 @@ bool HandleKeyEvent( const sysEvent_t& keyEvent )
 		if( pressed )
 		{
 			g_MousePressed[1] = true;
-			if( !io.WantCaptureMouse && !io.WantTextInput && ImGuiTools::ReleaseMouseForTools() )
+			if( !io.WantCaptureMouse && !io.WantTextInput && ImGuiTools::ReleaseMouseForTools() && !( console != NULL && console->WantsImGuiInput() ) )
 			{
 				g_MousePressed[0] = false; // prevent any active gizmo drag from sticking while looking
 				g_RmbViewportLook = true;
@@ -175,9 +177,9 @@ bool HandleKeyEvent( const sysEvent_t& keyEvent )
 		// keyboard input as direct input scancodes
 		io.KeysDown[keyNum] = pressed;
 
-		io.KeyAlt = usercmdGen->KeyState( K_LALT ) == 1 || usercmdGen->KeyState( K_RALT ) == 1;
-		io.KeyCtrl = usercmdGen->KeyState( K_LCTRL ) == 1 || usercmdGen->KeyState( K_RCTRL ) == 1;
-		io.KeyShift = usercmdGen->KeyState( K_LSHIFT ) == 1 || usercmdGen->KeyState( K_RSHIFT ) == 1;
+		io.KeyAlt = idKeyInput::IsDown( K_LALT ) || idKeyInput::IsDown( K_RALT );
+		io.KeyCtrl = idKeyInput::IsDown( K_LCTRL ) || idKeyInput::IsDown( K_RCTRL );
+		io.KeyShift = idKeyInput::IsDown( K_LSHIFT ) || idKeyInput::IsDown( K_RSHIFT );
 
 		return true;
 	}
@@ -279,6 +281,7 @@ void SetClipboardText( void*, const char* text )
 bool ShowWindows()
 {
 	return ( ImGuiTools::AreEditorsActive() || imgui_showDemoWindow.GetBool() || com_showFPS.GetInteger() > 1 || SystemOptions::IsOpen()
+			 || ( console != NULL && console->IsVisible() )
 #if defined( USE_SOUND_MIXER )
 			 || s_showMixer.GetInteger() > 0
 #endif
@@ -287,7 +290,8 @@ bool ShowWindows()
 
 bool UseInput()
 {
-	return ( ImGuiTools::ReleaseMouseForTools() || imgui_showDemoWindow.GetBool() || SystemOptions::IsOpen() );
+	return ( ImGuiTools::ReleaseMouseForTools() || imgui_showDemoWindow.GetBool() || SystemOptions::IsOpen()
+			 || ( console != NULL && console->WantsImGuiInput() ) );
 }
 
 void StyleGruvboxDark()
@@ -743,6 +747,17 @@ bool InitInternal( int windowWidth, int windowHeight, const char* memIniData, si
 	// the System Options panel's faces, after the default font, which stays the tools' font ( index 0 )
 	SystemOptions::AddFonts( io.Fonts );
 
+	// crisp 26px ProggyClean tier for HiDPI dev console rendering (strictly after SystemOptions fonts)
+	{
+		ImFontConfig cfg;
+		cfg.OversampleH = 1;
+		cfg.OversampleV = 1;
+		cfg.PixelSnapH = true;
+		cfg.SizePixels = 26.0f;
+		io.Fonts->AddFontDefault( &cfg );
+		g_consoleFont26Idx = io.Fonts->Fonts.Size - 1;
+	}
+
 	g_DisplaySize.x = windowWidth;
 	g_DisplaySize.y = windowHeight;
 	io.DisplaySize = g_DisplaySize;
@@ -866,7 +881,8 @@ bool InjectSysEvent( const sysEvent_t* event )
 {
 	// D2 / D39: the light editor counts its presses from every SE_KEY, before the gate below, in
 	// both of its modes; a key it takes reaches neither ImGui nor the bindings
-	if( event != NULL && event->evType == SE_KEY && ImGuiTools::ToolKeyEvent( event->evValue, event->evValue2 != 0 ) )
+	if( event != NULL && event->evType == SE_KEY && !( console != NULL && console->WantsImGuiInput() ) &&
+		ImGuiTools::ToolKeyEvent( event->evValue, event->evValue2 != 0 ) )
 	{
 		return true;
 	}
@@ -904,7 +920,7 @@ bool InjectSysEvent( const sysEvent_t* event )
 				break;
 
 			case SE_MOUSE_LEAVE:
-				g_MousePos = ImVec2( -1.0f, -1.0f );
+				g_MousePos = ImVec2( -FLT_MAX, -FLT_MAX );
 				return true;
 
 			default:
@@ -942,6 +958,29 @@ int ContextGeneration()
 	return g_ContextGeneration;
 }
 
+bool DrawsMouseCursor()
+{
+	return IsInitialized() && UseInput();
+}
+
+ImFont* GetConsoleFont( bool largeTier )
+{
+	if( !IsInitialized() )
+	{
+		return NULL;
+	}
+	ImGuiIO& io = ImGui::GetIO();
+	if( io.Fonts == NULL || io.Fonts->Fonts.Size == 0 )
+	{
+		return NULL;
+	}
+	if( largeTier && g_consoleFont26Idx >= 0 && g_consoleFont26Idx < io.Fonts->Fonts.Size )
+	{
+		return io.Fonts->Fonts[ g_consoleFont26Idx ];
+	}
+	return io.Fonts->Fonts[ 0 ];
+}
+
 void ForgetMouse()
 {
 	g_MousePos = ImVec2( -FLT_MAX, -FLT_MAX );
@@ -957,7 +996,7 @@ bool InjectMouseWheel( int delta )
 {
 	if( IsInitialized() && UseInput() && delta != 0 )
 	{
-		g_MouseWheel = ( delta > 0 ) ? 1 : -1;
+		g_MouseWheel = idMath::ClampFloat( -32.0f, 32.0f, g_MouseWheel + ( float )idMath::ClampInt( -16, 16, delta ) );
 		return true;
 	}
 	return false;
@@ -1016,7 +1055,7 @@ void NewFrame()
 		// Hide OS mouse cursor if ImGui is drawing it TODO: hide mousecursor?
 		// ShowCursor(io.MouseDrawCursor ? 0 : 1);
 
-		ImGui::GetIO().MouseDrawCursor = UseInput();
+		ImGui::GetIO().MouseDrawCursor = UseInput() && com_activeApp.GetBool();
 
 		// Start the frame
 		ImGui::NewFrame();
@@ -1085,6 +1124,11 @@ void Render()
 			ImGui::ShowDemoWindow();
 		}
 
+		if( console != NULL )
+		{
+			console->DrawImGuiConsole();
+		}
+
 		ImGui::Render();
 		idRenderBackend::ImGui_RenderDrawLists( ImGui::GetDrawData() );
 		g_haveNewFrame = false;
@@ -1104,6 +1148,7 @@ void Destroy()
 		g_IsInit = false;
 		g_haveNewFrame = false;
 		g_SettingsLoadedOrUsed = false;
+		g_consoleFont26Idx = -1;
 	}
 }
 

@@ -178,6 +178,16 @@ int idEditField::GetCursor() const
 
 /*
 ===============
+idEditField::GetScroll
+===============
+*/
+int idEditField::GetScroll() const
+{
+	return scroll;
+}
+
+/*
+===============
 idEditField::ClearAutoComplete
 ===============
 */

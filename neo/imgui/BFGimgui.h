@@ -48,4 +48,11 @@ bool DragVec3fitLabel( const char* label, idVec3& v, float v_speed = 1.0f,
 
 }
 
+namespace ImGuiHook
+{
+
+ImFont*	GetConsoleFont( bool largeTier );
+
+}
+
 #endif /* NEO_IMGUI_BFGIMGUI_H_ */

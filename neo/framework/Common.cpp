@@ -1723,6 +1723,10 @@ void idCommonLocal::Shutdown()
 		{
 			fileSystem->Shutdown( false );
 		}
+		if( console != NULL )
+		{
+			console->Shutdown();
+		}
 		if( cvarSystem != NULL )
 		{
 			cvarSystem->Shutdown();
@@ -2094,6 +2098,11 @@ bool idCommonLocal::ProcessEvent( const sysEvent_t* event )
 	{
 		if( console->Active() && event->evType == SE_KEY && event->evValue == K_ESCAPE && event->evValue2 == 1 )
 		{
+			if( console->IsModalOpen() )
+			{
+				console->ProcessEvent( event, false );
+				return true;
+			}
 			console->Close();
 			return true;
 		}
@@ -2117,6 +2126,7 @@ bool idCommonLocal::ProcessEvent( const sysEvent_t* event )
 	// the text field it is typed in ( LightEditor::KeyEvent decides ), instead of opening the pause menu over the panel.
 	// Every other Escape goes on as before
 	if( game && game->IsInGame() && !game->Shell_IsActive() && !game->CheckInCinematic()
+			&& !console->Active()
 			&& event->evType == SE_KEY && event->evValue == K_ESCAPE
 			&& ImGuiTools::LightEditorIsOpen() && !ImGuiTools::EasyModeActive() && ImGuiTools::ReleaseMouseForTools() )
 	{
@@ -2129,6 +2139,11 @@ bool idCommonLocal::ProcessEvent( const sysEvent_t* event )
 	{
 		if( event->evType == SE_KEY && event->evValue2 == 1 && ( event->evValue == K_ESCAPE || event->evValue == K_JOY9 ) )
 		{
+			if( event->evValue == K_ESCAPE && console->Active() && console->IsModalOpen() )
+			{
+				console->ProcessEvent( event, false );
+				return true;
+			}
 			if( game->CheckInCinematic() )
 			{
 				game->SkipCinematicScene();

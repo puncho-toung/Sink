@@ -74,6 +74,9 @@ void	ForgetMouse();
 // counts the contexts Init made: a renderer restart destroys ImGui and makes a new one, maybe at the same address
 int		ContextGeneration();
 
+// true while ImGui is initialized and drawing its own software mouse cursor
+bool	DrawsMouseCursor();
+
 } //namespace ImGuiHook
 
 

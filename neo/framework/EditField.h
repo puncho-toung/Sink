@@ -60,6 +60,7 @@ public:
 	void			SetWidthInChars( int w );
 	void			SetCursor( int c );
 	int				GetCursor() const;
+	int				GetScroll() const;
 	void			ClearAutoComplete();
 	int				GetAutoCompleteLength() const;
 	void			AutoComplete();

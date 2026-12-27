@@ -83,8 +83,9 @@ private:
 	static const float STEREO_DEPTH_FAR;
 
 	// if we exceed these limits we stop rendering GUI surfaces
+	// triIndex_t is uint16, so MAX_VERTS must stay <= 65536 to prevent index wraparound
 	static const int MAX_INDEXES = ( 20000 * 6 );
-	static const int MAX_VERTS	 = ( 20000 * 4 );
+	static const int MAX_VERTS	 = 65536;
 
 	vertCacheHandle_t			vertexBlock;
 	vertCacheHandle_t			indexBlock;

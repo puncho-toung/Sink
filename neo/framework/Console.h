@@ -91,6 +91,13 @@ public:
 	virtual void			DestroyGraph( idDebugGraph* graph ) = 0;
 
 	virtual void	DrawImGuiStats() = 0;
+
+	virtual bool	IsVisible() = 0;
+	virtual bool	WantsImGuiInput() = 0;
+	virtual bool	IsModalOpen() = 0;
+	virtual void	DrawImGuiConsole() = 0;
+	virtual void	ServiceMainThreadActions() = 0;
+	virtual uint64	GetLastImGuiDrawMicroSec() const = 0;
 };
 
 extern idConsole* 	console;	// statically initialized to an idConsoleLocal

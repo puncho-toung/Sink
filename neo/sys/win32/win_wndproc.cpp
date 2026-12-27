@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "win_local.h"
 #include "../../renderer/RenderCommon.h"
+#include "imgui/ImGui_Hooks.h"
 
 #include <windowsx.h>
 #include <sys/DeviceManager.h>
@@ -462,14 +463,14 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 
 			if( win32.activeApp )
 			{
-				if( isShellActive )
+				if( isShellActive || ImGuiHook::DrawsMouseCursor() )
 				{
-					// If the shell is active, it will display its own cursor.
+					// If the shell or ImGui is active, it will display its own cursor.
 					SetCursor( NULL );
 				}
 				else if( isConsoleActive )
 				{
-					// The console is active but the shell is not.
+					// The console is active (legacy draw) but the shell is not.
 					// Show the Windows cursor.
 					SetCursor( LoadCursor( 0, IDC_ARROW ) );
 				}

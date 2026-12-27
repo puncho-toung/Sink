@@ -617,7 +617,7 @@ sysEvent_t Sys_GetEvent()
 			case SDL_MOUSEMOTION:
 				// DG: return event with absolute mouse-coordinates when in menu
 				// to fix cursor problems in windowed mode
-				if( game && ( game->Shell_IsActive() || ImGuiTools::ReleaseMouseForTools() ) )
+				if( ( game && ( game->Shell_IsActive() || ImGuiTools::ReleaseMouseForTools() ) ) || ( console && console->WantsImGuiInput() ) )
 				{
 					res.evType = SE_MOUSE_ABSOLUTE;
 					res.evValue = ev.motion.x;
