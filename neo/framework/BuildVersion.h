@@ -68,7 +68,8 @@ const int BUILD_NUMBER_SAVE_VERSION_NET_INTEREST = 1434; // R6.4 step A: no save
 const int BUILD_NUMBER_SAVE_VERSION_EMIT_TEXTURE = 1435; // TRACK J ( WP-J26 ): WriteRenderLight writes the emitter block's textureMode ( emit_texture ) last in the block, as one byte; older saves read 0
 const int BUILD_NUMBER_SAVE_VERSION_MEDIA_FX_VOLUMES = 1436; // MD13: idMediaVolume snapshot keys widened (shape 2b, edgeType 3b, +3 bools) and idFxVolume class added (snapshot + save); saves from 1433..1435 still load
 const int BUILD_NUMBER_SAVE_VERSION_SUNKJOLT = 1437; // SJ2: sunkJolt rigid-body save state (saves from 1433..1436 still load)
-const int BUILD_NUMBER = BUILD_NUMBER_SAVE_VERSION_SUNKJOLT;
+const int BUILD_NUMBER_SAVE_VERSION_RAGDOLL = 1438; // R0/R1: idPhysics_AF calmTime + Jolt MotionProperties mSleepProfile/mActiveTime (saves from 1433..1437 still load)
+const int BUILD_NUMBER = BUILD_NUMBER_SAVE_VERSION_RAGDOLL;
 const int BUILD_NUMBER_MINOR = 0;
 
 //puncho start - DL3g (R-DL-5): the mixer build's save wire, MD13 as WP-DL applies it. The distance law's tagged sound

@@ -644,9 +644,24 @@ void idAFEntity_Base::Restore( idRestoreGame* savefile )
 	savefile->ReadVec3( spawnOrigin );
 	savefile->ReadMat3( spawnAxis );
 	savefile->ReadInt( nextSoundTime );
-	LinkCombat();
 
 	af.Restore( savefile );
+
+	if( af.IsActive() && animator.ModelHandle() )
+	{
+		animator.GetBounds( gameLocal.time, renderEntity.bounds );
+		if( modelDefHandle != -1 )
+		{
+			gameRenderWorld->UpdateEntityDef( modelDefHandle, &renderEntity );
+		}
+		if( xrayEntityHandle != -1 )
+		{
+			xrayEntity.bounds = renderEntity.bounds;
+			gameRenderWorld->UpdateEntityDef( xrayEntityHandle, &xrayEntity );
+		}
+	}
+
+	LinkCombat();
 }
 
 /*
@@ -686,18 +701,78 @@ bool idAFEntity_Base::LoadAF()
 		af.GetPhysics()->SetMass( mass );
 	}
 
-	af.Start();
-
 	af.GetPhysics()->Rotate( spawnAxis.ToRotation() );
 	af.GetPhysics()->Translate( spawnOrigin );
 
 	LoadState( spawnArgs );
+
+	af.Start();
 
 	af.UpdateAnimation();
 	animator.CreateFrame( gameLocal.time, true );
 	UpdateVisuals();
 
 	return true;
+}
+
+/*
+================
+idAFEntity_Base::GetAFNumBodies
+================
+*/
+int idAFEntity_Base::GetAFNumBodies() const
+{
+	return af.GetNumBodies();
+}
+
+/*
+================
+idAFEntity_Base::GetAFBodyOrigin
+================
+*/
+const idVec3& idAFEntity_Base::GetAFBodyOrigin( int id ) const
+{
+	return af.GetBodyOrigin( id );
+}
+
+/*
+================
+idAFEntity_Base::GetAFBodyAxis
+================
+*/
+const idMat3& idAFEntity_Base::GetAFBodyAxis( int id ) const
+{
+	return af.GetBodyAxis( id );
+}
+
+/*
+================
+idAFEntity_Base::UpdateAFAnimationFromSJ
+================
+*/
+void idAFEntity_Base::UpdateAFAnimationFromSJ()
+{
+	af.UpdateAnimation();
+}
+
+/*
+================
+idAFEntity_Base::WithdrawAFClipsForSJRestore
+================
+*/
+bool idAFEntity_Base::WithdrawAFClipsForSJRestore()
+{
+	return af.WithdrawAFClipsForSJRestore();
+}
+
+/*
+================
+idAFEntity_Base::RestoreSJRagdoll
+================
+*/
+bool idAFEntity_Base::RestoreSJRagdoll()
+{
+	return af.RestoreSJRagdoll();
 }
 
 /*
@@ -1175,6 +1250,11 @@ void idAFEntity_Gibbable::Restore( idRestoreGame* savefile )
 
 	if( gibbed )
 	{
+		if( af.IsLoaded() && af.GetPhysics()->GetClipMask() == 0 )
+		{
+			af.GetPhysics()->SetContents( 0 );
+			af.GetPhysics()->UnlinkClip();
+		}
 		// B-NOTE-1: a saved gibbed body had renderEntity.callback cleared before Present; restore callback & visuals
 		UpdateVisuals();
 	}
@@ -1324,6 +1404,10 @@ void idAFEntity_Gibbable::SetThrown( bool isThrown )
 			body = af.GetPhysics()->GetBody( i );
 			body->SetClipMask( MASK_MONSTERSOLID );
 		}
+		if( af.UsesSJRagdoll() && GetPhysics() != NULL )
+		{
+			GetPhysics()->SetClipMask( MASK_MONSTERSOLID );
+		}
 	}
 
 	wasThrown = isThrown;
@@ -1439,17 +1523,18 @@ void idAFEntity_Gibbable::Gib( const idVec3& dir, const char* damageDefName )
 		return;
 	}
 
+	idPhysics* activeAFPhys = af.IsActive() ? GetPhysics() : GetAFPhysics();
 	if( damageDef->GetBool( "gibNonSolid" ) )
 	{
-		GetAFPhysics()->SetContents( 0 );
-		GetAFPhysics()->SetClipMask( 0 );
-		GetAFPhysics()->UnlinkClip();
-		GetAFPhysics()->PutToRest();
+		activeAFPhys->SetContents( 0 );
+		activeAFPhys->SetClipMask( 0 );
+		activeAFPhys->UnlinkClip();
+		activeAFPhys->PutToRest();
 	}
 	else
 	{
-		GetAFPhysics()->SetContents( CONTENTS_CORPSE );
-		GetAFPhysics()->SetClipMask( CONTENTS_SOLID );
+		activeAFPhys->SetContents( CONTENTS_CORPSE );
+		activeAFPhys->SetClipMask( CONTENTS_SOLID );
 	}
 
 	UnlinkCombat();
@@ -1567,12 +1652,15 @@ void idAFEntity_Generic::Spawn()
 
 	SetCombatModel();
 
-	SetPhysics( af.GetPhysics() );
+	if( !af.UsesSJRagdoll() )
+	{
+		SetPhysics( af.GetPhysics() );
+	}
 
-	af.GetPhysics()->PutToRest();
+	GetPhysics()->PutToRest();
 	if( !spawnArgs.GetBool( "nodrop", "0" ) )
 	{
-		af.GetPhysics()->Activate();
+		GetPhysics()->Activate();
 	}
 
 	fl.takedamage = true;
@@ -1590,8 +1678,8 @@ void idAFEntity_Generic::Event_Activate( idEntity* activator )
 
 	Show();
 
-	af.GetPhysics()->EnableImpact();
-	af.GetPhysics()->Activate();
+	af.EnableImpact();
+	GetPhysics()->Activate();
 
 	spawnArgs.GetVector( "init_velocity", "0 0 0", init_velocity );
 	spawnArgs.GetVector( "init_avelocity", "0 0 0", init_avelocity );
@@ -1599,7 +1687,7 @@ void idAFEntity_Generic::Event_Activate( idEntity* activator )
 	delay = spawnArgs.GetFloat( "init_velocityDelay", "0" );
 	if( delay == 0.0f )
 	{
-		af.GetPhysics()->SetLinearVelocity( init_velocity );
+		GetPhysics()->SetLinearVelocity( init_velocity );
 	}
 	else
 	{
@@ -1609,7 +1697,7 @@ void idAFEntity_Generic::Event_Activate( idEntity* activator )
 	delay = spawnArgs.GetFloat( "init_avelocityDelay", "0" );
 	if( delay == 0.0f )
 	{
-		af.GetPhysics()->SetAngularVelocity( init_avelocity );
+		GetPhysics()->SetAngularVelocity( init_avelocity );
 	}
 	else
 	{
@@ -1668,12 +1756,15 @@ void idAFEntity_WithAttachedHead::Spawn()
 
 	SetCombatModel();
 
-	SetPhysics( af.GetPhysics() );
+	if( !af.UsesSJRagdoll() )
+	{
+		SetPhysics( af.GetPhysics() );
+	}
 
-	af.GetPhysics()->PutToRest();
+	GetPhysics()->PutToRest();
 	if( !spawnArgs.GetBool( "nodrop", "0" ) )
 	{
-		af.GetPhysics()->Activate();
+		GetPhysics()->Activate();
 	}
 
 	fl.takedamage = true;
@@ -1909,8 +2000,8 @@ void idAFEntity_WithAttachedHead::Event_Activate( idEntity* activator )
 
 	Show();
 
-	af.GetPhysics()->EnableImpact();
-	af.GetPhysics()->Activate();
+	af.EnableImpact();
+	GetPhysics()->Activate();
 
 	spawnArgs.GetVector( "init_velocity", "0 0 0", init_velocity );
 	spawnArgs.GetVector( "init_avelocity", "0 0 0", init_avelocity );
@@ -1918,7 +2009,7 @@ void idAFEntity_WithAttachedHead::Event_Activate( idEntity* activator )
 	delay = spawnArgs.GetFloat( "init_velocityDelay", "0" );
 	if( delay == 0.0f )
 	{
-		af.GetPhysics()->SetLinearVelocity( init_velocity );
+		GetPhysics()->SetLinearVelocity( init_velocity );
 	}
 	else
 	{
@@ -1928,7 +2019,7 @@ void idAFEntity_WithAttachedHead::Event_Activate( idEntity* activator )
 	delay = spawnArgs.GetFloat( "init_avelocityDelay", "0" );
 	if( delay == 0.0f )
 	{
-		af.GetPhysics()->SetAngularVelocity( init_avelocity );
+		GetPhysics()->SetAngularVelocity( init_avelocity );
 	}
 	else
 	{

@@ -1863,6 +1863,8 @@ void idActor::UnlinkCombat()
 	}
 }
 
+extern idCVar af_ragdollRevamp;
+
 /*
 ================
 idActor::StartRagdoll
@@ -1870,10 +1872,6 @@ idActor::StartRagdoll
 */
 bool idActor::StartRagdoll()
 {
-	float slomoStart, slomoEnd;
-	float jointFrictionDent, jointFrictionDentStart, jointFrictionDentEnd;
-	float contactFrictionDent, contactFrictionDentStart, contactFrictionDentEnd;
-
 	// if no AF loaded
 	if( !af.IsLoaded() )
 	{
@@ -1886,31 +1884,64 @@ bool idActor::StartRagdoll()
 		return true;
 	}
 
+	// capture actor velocity before disabling clip and handing off to AF
+	const idVec3 actorVel = GetPhysics()->GetLinearVelocity();
+
 	// disable the monster bounding box
 	GetPhysics()->DisableClip();
 
 	// start using the AF
-	af.StartFromCurrentPose( spawnArgs.GetInt( "velocityTime", "0" ) );
+	const int inheritMs = spawnArgs.GetInt( "velocityTime", "50" );
+	af.StartFromCurrentPose( inheritMs, actorVel );
 
-	slomoStart = MS2SEC( gameLocal.time ) + spawnArgs.GetFloat( "ragdoll_slomoStart", "-1.6" );
-	slomoEnd = MS2SEC( gameLocal.time ) + spawnArgs.GetFloat( "ragdoll_slomoEnd", "0.8" );
+	// keep active dead ragdolls from going dormant mid-fall
+	if( health <= 0 && IsActiveAF() && GetPhysics() != NULL && !GetPhysics()->IsAtRest() )
+	{
+		fl.neverDormant = true;
+	}
 
-	// do the first part of the death in slow motion
-	af.GetPhysics()->SetTimeScaleRamp( slomoStart, slomoEnd );
+	const bool revamp = af_ragdollRevamp.GetBool();
 
-	jointFrictionDent = spawnArgs.GetFloat( "ragdoll_jointFrictionDent", "0.1" );
-	jointFrictionDentStart = MS2SEC( gameLocal.time ) + spawnArgs.GetFloat( "ragdoll_jointFrictionStart", "0.2" );
-	jointFrictionDentEnd = MS2SEC( gameLocal.time ) + spawnArgs.GetFloat( "ragdoll_jointFrictionEnd", "1.2" );
+	if( !revamp || spawnArgs.FindKey( "ragdoll_slomoStart" ) != NULL )
+	{
+		const float slomoStart = MS2SEC( gameLocal.time ) + spawnArgs.GetFloat( "ragdoll_slomoStart", "-1.6" );
+		const float slomoEnd = MS2SEC( gameLocal.time ) + spawnArgs.GetFloat( "ragdoll_slomoEnd", "0.8" );
 
-	// set joint friction dent
-	af.GetPhysics()->SetJointFrictionDent( jointFrictionDent, jointFrictionDentStart, jointFrictionDentEnd );
+		// do the first part of the death in slow motion
+		af.GetPhysics()->SetTimeScaleRamp( slomoStart, slomoEnd );
+	}
+	else
+	{
+		af.GetPhysics()->SetTimeScaleRamp( 0.0f, 0.0f );
+	}
 
-	contactFrictionDent = spawnArgs.GetFloat( "ragdoll_contactFrictionDent", "0.1" );
-	contactFrictionDentStart = MS2SEC( gameLocal.time ) + spawnArgs.GetFloat( "ragdoll_contactFrictionStart", "1.0" );
-	contactFrictionDentEnd = MS2SEC( gameLocal.time ) + spawnArgs.GetFloat( "ragdoll_contactFrictionEnd", "2.0" );
+	if( !revamp || spawnArgs.FindKey( "ragdoll_jointFrictionDent" ) != NULL )
+	{
+		const float jointFrictionDent = spawnArgs.GetFloat( "ragdoll_jointFrictionDent", "0.1" );
+		const float jointFrictionDentStart = MS2SEC( gameLocal.time ) + spawnArgs.GetFloat( "ragdoll_jointFrictionStart", "0.2" );
+		const float jointFrictionDentEnd = MS2SEC( gameLocal.time ) + spawnArgs.GetFloat( "ragdoll_jointFrictionEnd", "1.2" );
 
-	// set contact friction dent
-	af.GetPhysics()->SetContactFrictionDent( contactFrictionDent, contactFrictionDentStart, contactFrictionDentEnd );
+		// set joint friction dent
+		af.GetPhysics()->SetJointFrictionDent( jointFrictionDent, jointFrictionDentStart, jointFrictionDentEnd );
+	}
+	else
+	{
+		af.GetPhysics()->SetJointFrictionDent( 0.0f, 0.0f, 0.0f );
+	}
+
+	if( !revamp || spawnArgs.FindKey( "ragdoll_contactFrictionDent" ) != NULL )
+	{
+		const float contactFrictionDent = spawnArgs.GetFloat( "ragdoll_contactFrictionDent", "0.1" );
+		const float contactFrictionDentStart = MS2SEC( gameLocal.time ) + spawnArgs.GetFloat( "ragdoll_contactFrictionStart", "1.0" );
+		const float contactFrictionDentEnd = MS2SEC( gameLocal.time ) + spawnArgs.GetFloat( "ragdoll_contactFrictionEnd", "2.0" );
+
+		// set contact friction dent
+		af.GetPhysics()->SetContactFrictionDent( contactFrictionDent, contactFrictionDentStart, contactFrictionDentEnd );
+	}
+	else
+	{
+		af.GetPhysics()->SetContactFrictionDent( 0.0f, 0.0f, 0.0f );
+	}
 
 	// drop any items the actor is holding
 	idMoveableItem::DropItems( this, "death", NULL, true );	//puncho - entity budgets (P2 review): death drops are essential

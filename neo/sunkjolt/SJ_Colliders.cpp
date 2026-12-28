@@ -274,7 +274,7 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 			LoadVec3( e.axis[2] ) != LoadVec3( s.edit.axis[2] ) ) )
 		{
 			WakeNeighbors( physics, s );
-			if ( e.motion == SJ_MOVER && e.continuous && ( frame || !rigidBatch ) )
+			if ( e.motion == SJ_MOVER && e.continuous && ( frame || ( !rigidBatch && !ragdolls.HasAny() ) ) )
 			{
 				bodies.MoveKinematic( s.body, p.position, p.rotation, 1.0f / hz );
 				advance = p.moved = true;
@@ -300,7 +300,7 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 	{
 		// The assigned bodies have bounds, but are not yet in the tree.
 		// Wake existing neighbors without waking other sleeping spawns.
-		if ( stats.rigids )
+		if ( stats.rigids || ragdolls.HasAny() )
 			for ( unsigned i = 0; i < count; ++i )
 				if ( pending[i].create ) WakeNeighbors( physics, slots[edits[i].slot] );
 		const int n = int( insertions.size() );
@@ -327,13 +327,16 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 			}
 		}
 	} cleanup{ physics, transientConstraints, queuedPushes, queuedWeights, frame != nullptr };
-	if ( stats.rigids )
+	if ( stats.rigids || ragdolls.HasAny() )
 	{
 		// Evaluate new filter relationships before applying explicit
 		// sleep commands. The result must not depend on slot ordering.
 		for ( unsigned i = 0; i < count; ++i )
 			if ( pending[i].invalidate && !pending[i].create )
 				WakeNeighbors( physics, slots[edits[i].slot] );
+	}
+	if ( stats.rigids )
+	{
 		for ( unsigned i = 0; i < count; ++i )
 			if ( edits[i].shape.index && edits[i].motion == SJ_RIGID )
 				UpdateRigid( physics, edits[i], pending[i], frame != nullptr );
@@ -360,6 +363,10 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 			}
 			advance |= physics.GetNumActiveBodies( EBodyType::RigidBody ) != 0;
 		}
+	}
+	if ( frame && !advance && ragdolls.HasAny() )
+	{
+		advance = physics.GetNumActiveBodies( EBodyType::RigidBody ) != 0;
 	}
 	if ( advance )
 	{
@@ -391,7 +398,7 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 		error = "Jolt broadphase maintenance";
 		if ( physics.Update( 0.0f, 1, runtime.Temp(), runtime.Jobs() ) != EPhysicsUpdateError::None ) return { sjUpdateResult_t::StepFailed };
 	}
-	stats.awake = stats.rigids ? physics.GetNumActiveBodies( EBodyType::RigidBody ) : 0;
+	stats.awake = ( stats.rigids || ragdolls.HasAny() ) ? physics.GetNumActiveBodies( EBodyType::RigidBody ) : 0;
 	// The player proxy can relink every tick, even on an idle map.
 	// Only an explicit rigid edit needs a pose when the solver did no work.
 	if ( !advance && frame && rigidEdits ) Publish( physics, *frame, 0 );

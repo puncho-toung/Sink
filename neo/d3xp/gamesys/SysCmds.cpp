@@ -3843,6 +3843,7 @@ void idGameLocal::InitConsoleCommands()
 #endif
 	cmdSystem->AddCommand( "sj_scaleTest",			Cmd_SJScaleTest_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"sj_scaleTest [count]: SinkX M5 scale/settle/blast/idle/cleanup benchmark for 16..500 sunkJolt moveables" );
 	cmdSystem->AddCommand( "sj_weaponImpulseTest",	Cmd_SJWeaponImpulseTest_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"self-test for unified weapon impulse resolution, rigid caps, ragdoll wake/distribution, live-AI guard, and RadiusPush dedup" );
+	cmdSystem->AddCommand( "sj_ragdollTest",		Cmd_SJRagdollTest_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"self-test for Phase R1 Jolt/AF ragdoll backend selection, velocity handoff, corpse pose capture, and weapon wake" );
 	cmdSystem->AddCommand( "ad9MemReport",			Cmd_AD9MemReport_f,			CMD_FL_GAME,				"Gate AD9-3 / OD-8 memory, AAS, entity/AI, and sunkJolt step timing report" );
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );
 	cmdSystem->AddCommand( "weaponSplat",			Cmd_WeaponSplat_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"projects a blood splat on the player weapon" );

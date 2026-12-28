@@ -29,6 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __GAME_AF_H__
 #define __GAME_AF_H__
 
+#include "physics/Physics_SJRagdoll.h"
+
 
 /*
 ===============================================================================
@@ -80,8 +82,8 @@ public:
 	void					ChangePose( idEntity* ent, int time );
 	//puncho - P1-m9 (plans/phase1/02-FIXES.md): the touch list goes in the caller's scope, sized by the clip query's count
 	int						EntitiesTouchingAF( idScratchScope& scratch, afTouch_t*& touchList ) const;
-	void					Start();
-	void					StartFromCurrentPose( int inheritVelocityTime );
+	void					Start( const idDeclAF* precheckedFile = NULL, int precheckedEligible = -1, bool testSolidOnNative = false );
+	void					StartFromCurrentPose( int inheritVelocityTime, const idVec3& actorVel = vec3_zero );
 	void					StartFromSavedPose();
 	void					Stop();
 	void					Rest();
@@ -89,10 +91,28 @@ public:
 	{
 		return isActive;
 	}
-	bool					IsImpactEnabled() const
+	bool					IsAtRest() const;
+	bool					IsImpactEnabled() const;
+	void					EnableImpact();
+	void					DisableImpact();
+	float					GetActiveSeconds() const;
+	int						GetNumBodies() const;
+	const idVec3&			GetBodyOrigin( int id ) const;
+	const idMat3&			GetBodyAxis( int id ) const;
+	bool					UsesSJRagdoll() const
 	{
-		return physicsObj.IsImpactEnabled();
+		return sjPhysics != NULL;
 	}
+	idPhysics_SJRagdoll*	GetSJPhysics()
+	{
+		return sjPhysics;
+	}
+	const idPhysics_SJRagdoll* GetSJPhysics() const
+	{
+		return sjPhysics;
+	}
+	bool					WithdrawAFClipsForSJRestore();
+	bool					RestoreSJRagdoll();
 	void					SetConstraintPosition( const char* name, const idVec3& pos );
 
 	idPhysics_AF* 			GetPhysics()
@@ -122,6 +142,7 @@ public:
 protected:
 	idStr					name;				// name of the loaded .af file
 	idPhysics_AF			physicsObj;			// articulated figure physics
+	idPhysics_SJRagdoll*	sjPhysics;			// optional sunkJolt Jolt ragdoll backend (owned)
 	idEntity* 				self;				// entity using the animated model
 	idAnimator* 			animator;			// animator on entity
 	int						modifiedAnim;		// anim to modify
@@ -134,6 +155,8 @@ protected:
 	bool					isLoaded;			// true when the articulated figure is properly loaded
 	bool					isActive;			// true if the articulated figure physics is active
 	bool					hasBindConstraints;	// true if the bind constraints have been added
+	uint32_t				lastSJPoseSerial;	// transient pose serial last applied from sjPhysics (not serialized)
+	bool					clipsWithdrawnForSJRestore; // transient guard across SJ_FinishRestore (not serialized)
 
 protected:
 	void					SetBase( idAFBody* body, const idJointMat* joints );

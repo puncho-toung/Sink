@@ -83,6 +83,7 @@ bool Excluded( const sjColliderEdit_t& a, const sjColliderEdit_t& b )
 void idSJColliders::Attach( idSJWorld& world, const idSJWorldMesh& mesh )
 {
 	ground = &mesh;
+	defaultGravitySI = Vec3( 0.0f, 0.0f, -27.0764f );
 	stepListenerActive = false;
 	lastHz = 60.0f;
 	auto settings = world.physics.GetPhysicsSettings();
@@ -100,6 +101,147 @@ bool idSJColliders::CanSimulate( unsigned index, const sjRigidInput_t* mass ) co
 	if ( !index || index > assets.size() ) return false;
 	const auto& trace = assets[index - 1].trace;
 	return trace && trace->IsSolid() && trace->Shape()->GetInnerRadius() > 0.0f && ( !mass || ValidMass( *mass ) );
+}
+
+const Shape* idSJColliders::FindTraceShape( unsigned map, sjShapeRef_t ref ) const
+{
+	if ( !map || ref.map != map || !ref.index || ref.index > assets.size() ) return nullptr;
+	const auto& trace = assets[ref.index - 1].trace;
+	return ( trace && trace->IsSolid() && trace->Shape()->GetInnerRadius() > 0.0f ) ? trace->Shape() : nullptr;
+}
+
+bool idSJColliders::PreflightEdits( const PhysicsSystem& physics, unsigned map,
+	const sjColliderEdit_t* edits, unsigned count, const char*& error, unsigned& failSlot ) const
+{
+	failSlot = ~0u;
+	error = "invalid collider batch";
+	if ( !map || ( count && !edits ) || count > SJ_CLIP_SLOTS ) return false;
+	unsigned creates = 0, removals = 0;
+	for ( unsigned i = 0; i < count; ++i )
+	{
+		const auto& e = edits[i];
+		if ( e.serial < SJ_CLIP_SLOTS || e.serial % SJ_CLIP_SLOTS != e.slot ||
+			 e.shape.map != map || ( i && edits[i - 1].slot >= e.slot ) )
+		{
+			failSlot = e.slot;
+			return false;
+		}
+		const slot_t* old = e.slot < slots.size() ? &slots[e.slot] : nullptr;
+		if ( old && e.serial < old->edit.serial )
+		{
+			failSlot = e.slot;
+			return false;
+		}
+		const bool live = old && !old->body.IsInvalid();
+		if ( !e.shape.index )
+		{
+			if ( live ) ++removals;
+			continue;
+		}
+		constexpr float limit = 65504.0f / SJ_METERS;
+		const Vec3 x = Load( e.axis[0] ), y = Load( e.axis[1] ), z = Load( e.axis[2] );
+		const bool validPose = Bounded( e.origin, limit ) &&
+			x.IsNormalized( .001f ) && y.IsNormalized( .001f ) && z.IsNormalized( .001f ) &&
+			x.Cross( y ).IsClose( z, 1.0e-6f ) && ( std::abs( x.Dot( y ) ) < .001f ) &&
+			Mat44( Vec4( x, 0 ), Vec4( y, 0 ), Vec4( z, 0 ), Vec4( 0, 0, 0, 1 ) ).GetQuaternion().Normalized().IsNormalized();
+		if ( e.shape.index > assets.size() || ( !e.contents && e.motion != SJ_RIGID ) || !e.spawn ||
+			 ( e.motion != SJ_FIXED && e.motion != SJ_MOVER && e.motion != SJ_PROXY && e.motion != SJ_RIGID ) ||
+			 !validPose )
+		{
+			failSlot = e.slot;
+			return false;
+		}
+		if ( old && old->edit.serial == e.serial && old->edit.shape.index &&
+			 ( e.spawn != old->edit.spawn || e.shape.index != old->edit.shape.index ) )
+		{
+			failSlot = e.slot;
+			return false;
+		}
+		pending_t p{};
+		p.create = !live || old->edit.serial != e.serial || old->edit.motion != e.motion;
+		if ( e.motion == SJ_RIGID && !PrepareRigid( e, old, p ) )
+		{
+			failSlot = e.slot;
+			return false;
+		}
+		if ( p.create )
+		{
+			++creates;
+			if ( live ) ++removals;
+		}
+	}
+	if ( creates > physics.GetMaxBodies() - physics.GetNumBodies() + removals )
+	{
+		error = "collider body capacity";
+		return false;
+	}
+	error = nullptr;
+	return true;
+}
+
+sjUpdateResult_t idSJColliders::StepWithRagdolls( idSJWorld& world, idSJRuntime& runtime, unsigned map,
+	const sjColliderEdit_t* edits, unsigned count, float hz, const char*& error, sjRigidFrame_t* frame )
+{
+	if ( !ragdolls.HasAny() )
+	{
+		return Apply( world, runtime, map, edits, count, hz, error, frame );
+	}
+	if ( !map || !SJ_ValidRate( hz ) || ( count && !edits ) || count > SJ_CLIP_SLOTS )
+	{
+		error = "invalid collider batch";
+		return { sjUpdateResult_t::Rejected };
+	}
+	if ( count == 0 && stats.rigids == 0 )
+	{
+		if ( frame )
+		{
+			ragdolls.PreStep( world.physics, 1.0f / hz );
+			bool stepped = false;
+			if ( world.physics.GetNumActiveBodies( EBodyType::RigidBody ) != 0 )
+			{
+				lastHz = hz;
+				++stats.steps;
+				if ( !world.Step( runtime, hz ) )
+				{
+					error = "Jolt collider update";
+					return { sjUpdateResult_t::StepFailed };
+				}
+				stepped = true;
+			}
+			stats.awake = world.physics.GetNumActiveBodies( EBodyType::RigidBody );
+			ragdolls.Publish( world.physics, *this, ground, stepped );
+			CollectSleepEvents( world.physics, *frame );
+		}
+		error = nullptr;
+		return { sjUpdateResult_t::Applied };
+	}
+
+	if ( count > 0 )
+	{
+		unsigned failSlot = ~0u;
+		if ( !PreflightEdits( world.physics, map, edits, count, error, failSlot ) )
+		{
+			return { sjUpdateResult_t::Rejected, failSlot };
+		}
+	}
+
+	if ( frame )
+	{
+		ragdolls.PreStep( world.physics, 1.0f / hz );
+	}
+	const unsigned stepsBefore = stats.steps;
+	const sjUpdateResult_t res = Apply( world, runtime, map, edits, count, hz, error, frame );
+	if ( !res )
+	{
+		return res;
+	}
+
+	const bool stepped = ( stats.steps != stepsBefore );
+	if ( frame || stepped )
+	{
+		ragdolls.Publish( world.physics, *this, ground, stepped );
+	}
+	return res;
 }
 
 bool idSJColliders::PrepareRigid( const sjColliderEdit_t& e, const slot_t* old, pending_t& p ) const
@@ -247,7 +389,7 @@ void idSJColliders::UpdateRigid( PhysicsSystem& physics, const sjColliderEdit_t&
 const idSJColliders::slot_t* idSJColliders::Find( const Body& body ) const
 {
 	const uint64 tag = body.GetUserData();
-	if ( !tag || tag > slots.size() ) return nullptr;
+	if ( !tag || ( tag & SJ_USERDATA_RAGDOLL_BIT ) != 0 || tag > slots.size() ) return nullptr;
 	const auto& s = slots[size_t( tag - 1 )];
 	return s.body == body.GetID() ? &s : nullptr;
 }
@@ -256,6 +398,10 @@ const idSJColliders::slot_t* idSJColliders::Find( const Body& body ) const
 // have different masks even within a single pair, including during CCD.
 ValidateResult idSJColliders::OnContactValidate( const Body& a, const Body& b, RVec3Arg, const CollideShapeResult& hit )
 {
+	if ( ( ( a.GetUserData() | b.GetUserData() ) & SJ_USERDATA_RAGDOLL_BIT ) != 0 )
+	{
+		return ragdolls.ValidateContact( a, b, hit, *this, ground );
+	}
 	const auto* x = Find( a );
 	const auto* y = Find( b );
 	if ( x && y && Excluded( x->edit, y->edit ) ) return ValidateResult::RejectAllContactsForThisBodyPair;
@@ -301,7 +447,7 @@ void idSJColliders::OnContactPersisted( const Body& a, const Body& b, const Cont
 
 void idSJColliders::WakeNeighbors( PhysicsSystem& physics, const slot_t& s )
 {
-	if ( !stats.rigids ) return;
+	if ( !stats.rigids && !ragdolls.HasAny() ) return;
 	const auto& locks = physics.GetBodyLockInterfaceNoLock();
 	AABox bounds = locks.TryGetBody( s.body )->GetWorldSpaceBounds();
 	bounds.ExpandBy( Vec3::sReplicate( physics.GetPhysicsSettings().mSpeculativeContactDistance ) );
@@ -319,6 +465,11 @@ void idSJColliders::WakeNeighbors( PhysicsSystem& physics, const slot_t& s )
 	{
 		const auto* body = locks.TryGetBody( id );
 		if ( !body || id == s.body || body->IsActive() ) continue;
+		if ( ( body->GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) != 0 )
+		{
+			ragdolls.WakeByBody( physics, *body, s.edit.contents, s.edit.spawn, s.edit.owner );
+			continue;
+		}
 		const auto* n = Find( *body );
 		if ( !n || n->edit.motion != SJ_RIGID || Excluded( s.edit, n->edit ) || !( n->rigid.mask & s.edit.contents ) ||
 			( s.edit.motion == SJ_RIGID && !( s.rigid.mask & n->edit.contents ) ) ) continue;
@@ -328,6 +479,20 @@ void idSJColliders::WakeNeighbors( PhysicsSystem& physics, const slot_t& s )
 			MarkSleepCandidate( n->edit.slot );
 		}
 		else if ( n->rigid.sleeping ) slots[n->edit.slot].wakeOnRelease = true;
+	}
+}
+
+void idSJColliders::SetDefaultGravity( PhysicsSystem& physics, const float gravity[3] )
+{
+	if ( !gravity || !std::isfinite( gravity[0] ) || !std::isfinite( gravity[1] ) || !std::isfinite( gravity[2] ) ||
+		 !Bounded( gravity, 1.0e8f ) )
+	{
+		return;
+	}
+	defaultGravitySI = Load( gravity ) * SJ_METERS;
+	if ( rigids.empty() || physics.GetGravity().IsNearZero() )
+	{
+		physics.SetGravity( defaultGravitySI );
 	}
 }
 
@@ -341,6 +506,10 @@ void idSJColliders::SetGravity( PhysicsSystem& physics )
 	{
 		gravity = Load( slots[index].rigid.gravity ) * SJ_METERS;
 		if ( !gravity.IsNearZero() ) break;
+	}
+	if ( gravity.IsNearZero() )
+	{
+		gravity = defaultGravitySI;
 	}
 	physics.SetGravity( gravity );
 	customGravity.clear();
@@ -814,35 +983,24 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 	if ( substeps )
 	{
 		const auto& events = physics.GetSJEvents();
-		struct crushWitness_t
-		{
-			unsigned rigidSlot;
-			unsigned substep;
-			Vec3 normal;
-			float impulse;
-			bool isMover;
-			std::uint64_t moverSerial;
-			unsigned moverSpawn;
-			BodyID otherID;
-		};
-		std::vector<crushWitness_t> witnesses;
-		witnesses.reserve( events.size() );
+		witnesses.clear();
 		for ( const auto& event : events )
 		{
 			const Body& a = *locks.TryGetBody( event.mPair.GetBody1ID() );
 			const Body& b = *locks.TryGetBody( event.mPair.GetBody2ID() );
+			const auto* sa = a.IsDynamic() ? Find( a ) : nullptr;
+			const auto* sb = b.IsDynamic() ? Find( b ) : nullptr;
+			if ( !sa && !sb ) continue;
 			const Vec3 relative = a.GetPointVelocity( event.mPoint ) - b.GetPointVelocity( event.mPoint );
 			// The ring records pre-solve approach. Only the tangential component
 			// comes from the final point velocity, before stopping any movers.
 			const Vec3 velocity = relative + event.mNormal * ( event.mApproach - relative.Dot( event.mNormal ) );
 			const bool touching = event.mStep + 1 == substeps && physics.WereBodiesInContact( a.GetID(), b.GetID() );
 			const float impulseLbUS = event.mImpulse / ( SJ_KG * SJ_METERS );
-			auto emit = [&]( const Body& self, const Body& other, SubShapeID sub, Vec3Arg normal, Vec3Arg v )
+			auto emit = [&]( const slot_t* s, const Body& other, SubShapeID sub, Vec3Arg normal, Vec3Arg v )
 			{
-				if ( !self.IsDynamic() ) return;
-				const auto* s = Find( self );
-				const auto* target = Find( other );
 				if ( !s ) return;
+				const auto* target = Find( other );
 				if ( impulseLbUS > 0.0f && s->edit.motion == SJ_RIGID && !s->rigid.held )
 				{
 					const bool isMover = target && target->edit.motion == SJ_MOVER;
@@ -891,6 +1049,19 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 						c.hit.polygonID = unsigned( asset.trace->Face( sub, other.GetRotation().Conjugated() * normal ) );
 					}
 				}
+				else if ( ( other.GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) != 0 )
+				{
+					mesh = nullptr;
+					unsigned ragdollSpawn = 0;
+					int ragdollClipId = 0;
+					unsigned ragdollContents = 0;
+					if ( ragdolls.BodyContactInfo( other, ragdollSpawn, ragdollClipId, ragdollContents ) )
+					{
+						c.otherSpawn = ragdollSpawn;
+						c.otherClipId = ragdollClipId;
+						c.hit.contents = ragdollContents;
+					}
+				}
 				if ( mesh )
 				{
 					const auto* p = mesh->Source( sub, s->rigid.mask );
@@ -902,8 +1073,8 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 					}
 				}
 			};
-			emit( a, b, event.mPair.GetSubShapeID2(), -event.mNormal, velocity );
-			emit( b, a, event.mPair.GetSubShapeID1(), event.mNormal, -velocity );
+			emit( sa, b, event.mPair.GetSubShapeID2(), -event.mNormal, velocity );
+			emit( sb, a, event.mPair.GetSubShapeID1(), event.mNormal, -velocity );
 		}
 
 		// Mover 5x crush detection: opposing contact impulses in the same substep
@@ -1035,7 +1206,7 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 namespace
 {
 constexpr std::uint32_t kStateBlobMagic = 0x534A5354u; // "SJST"
-constexpr std::uint32_t kStateBlobVersion = 2u;
+constexpr std::uint32_t kStateBlobVersion = 3u;
 constexpr std::size_t kStateHeaderBytes = 20;
 constexpr std::size_t kStateSlotBytes = 16;
 
@@ -1098,6 +1269,44 @@ bool ReadU64( const std::uint8_t* data, std::size_t size, std::size_t& offset, s
 	out = std::uint64_t( lo ) | ( std::uint64_t( hi ) << 32 );
 	return true;
 }
+
+class sjRigidOnlyStateFilter_t final : public StateRecorderFilter
+{
+public:
+	sjRigidOnlyStateFilter_t( const PhysicsSystem& inPhysics, const idSJRagdollManager& inRagdolls ) :
+		locks( inPhysics.GetBodyLockInterfaceNoLock() ),
+		ragdolls( inRagdolls ) {}
+
+	bool IsRagdollBody( const BodyID& id ) const
+	{
+		const Body* b = locks.TryGetBody( id );
+		return b != nullptr && ( b->GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) != 0;
+	}
+
+	bool ShouldSaveBody( const Body& inBody ) const override
+	{
+		return ( inBody.GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) == 0;
+	}
+
+	bool ShouldSaveConstraint( const Constraint& inConstraint ) const override
+	{
+		return !ragdolls.OwnsConstraint( &inConstraint );
+	}
+
+	bool ShouldSaveContact( const BodyID& inBody1, const BodyID& inBody2 ) const override
+	{
+		return !IsRagdollBody( inBody1 ) && !IsRagdollBody( inBody2 );
+	}
+
+	bool ShouldRestoreContact( const BodyID& inBody1, const BodyID& inBody2 ) const override
+	{
+		return !IsRagdollBody( inBody1 ) && !IsRagdollBody( inBody2 );
+	}
+
+private:
+	const BodyLockInterfaceNoLock& locks;
+	const idSJRagdollManager& ragdolls;
+};
 }
 
 bool idSJColliders::BuildStateBlob( const PhysicsSystem& physics, std::vector<std::uint8_t>& outBlob ) const
@@ -1140,7 +1349,8 @@ bool idSJColliders::BuildStateBlob( const PhysicsSystem& physics, std::vector<st
 	std::string joltData;
 	{
 		StateRecorderImpl recorder;
-		physics.SaveState( recorder, EStateRecorderState::All );
+		sjRigidOnlyStateFilter_t filter( physics, ragdolls );
+		physics.SaveState( recorder, EStateRecorderState::All, &filter );
 		if ( recorder.IsFailed() ) return false;
 		joltData = recorder.GetData();
 	}
@@ -1551,7 +1761,8 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 	StateRecorderImpl recorder;
 	recorder.WriteBytes( data + offset, joltBytes );
 	recorder.Rewind();
-	if ( !physics.RestoreState( recorder ) || recorder.IsFailed() )
+	sjRigidOnlyStateFilter_t filter( physics, ragdolls );
+	if ( !physics.RestoreState( recorder, &filter ) || recorder.IsFailed() )
 	{
 		return abortRestore( "Jolt RestoreState failed", true );
 	}
@@ -1623,7 +1834,7 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 
 	sleepEventsDropped = savedDropped;
 	stats.sleepEventsDropped = sleepEventsDropped;
-	stats.awake = stats.rigids ? physics.GetNumActiveBodies( EBodyType::RigidBody ) : 0;
+	stats.awake = ( stats.rigids || ragdolls.HasAny() ) ? physics.GetNumActiveBodies( EBodyType::RigidBody ) : 0;
 	error = nullptr;
 	return true;
 }

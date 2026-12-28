@@ -207,7 +207,13 @@ void ContactConstraintManager::ReduceSJ(uint32 inStep)
 				load += cm.mContactPoints[i].mNonPenetrationLambda;
 			float max_slip_sq = 0;
 			float supported_load = 0;
-			const bool report = mPhysicsSettings.mSJMapRigids || load > 0.1f || c.mSJNew || mover;
+			const bool anyProp = (c.mBody1->IsDynamic() && c.mBody1->GetMotionProperties()->mSJ.mSleepProfile == 0)
+				|| (c.mBody2->IsDynamic() && c.mBody2->GetMotionProperties()->mSJ.mSleepProfile == 0);
+			const bool report = mPhysicsSettings.mSJMapRigids
+				? anyProp
+				: (load > 0.1f || c.mSJNew || mover);
+			const bool ragdollFresh = mPhysicsSettings.mSJMapRigids && !anyProp && c.mSJNew;
+			uint32 ragdollPointIdx = 0;
 			for (uint32 i = 0; i < c.mNumContactPoints; ++i)
 			{
 				const auto &point = cm.mContactPoints[i];
@@ -223,14 +229,15 @@ void ContactConstraintManager::ReduceSJ(uint32 inStep)
 				float slip_sq = (relative - normal * after).LengthSq();
 				if (impulse > 0)
 					max_slip_sq = max(max_slip_sq, slip_sq);
-				if (!report)
+				if (!report && !(ragdollFresh && impulse > 0.0f && c.mSJApproach[i] > 0.0f))
 					continue;
 				// Normal work is impulse times mean closing speed. A perfectly
 				// elastic reversal dissipates zero, a dead stop dissipates 1/2 mv^2.
 				float work = 0.5f * impulse * (c.mSJApproach[i] + after);
+				const uint32 pointIdx = report? i : ragdollPointIdx++;
 				mSJEvents.push_back({kv.GetKey(), c.mBody1->GetCenterOfMassPosition() + r1, normal,
 					impulse, work, max(c.mSJSlip, Sqrt(slip_sq)), c.mSJApproach[i],
-					inStep, i, c.mSJNew, mover});
+					inStep, pointIdx, c.mSJNew, mover});
 			}
 
 			// Pre-solve slip includes the gravity kick on a steep wall. A settled

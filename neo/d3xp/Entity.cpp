@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Entity_local.h"
+#include "physics/Physics_SJRagdoll.h"
 #include "gamesys/Schema.h"	//puncho - schema (P1-A1a): expands ENTITY_BIND_SCHEMA
 #include <cmath>
 
@@ -2274,8 +2275,8 @@ void idEntity::UpdateModelTransform()
 	{
 		renderEntity.axis = axis * GetPhysics()->GetAxis();
 		// Active idAF ragdolls write 1x world body poses directly into joints in idAF::UpdateAnimation;
-		// keep renderEntity.axis unscaled while idPhysics_AF drives the entity so root & limbs stay aligned.
-		if( HasModelScale() && !GetPhysics()->IsType( idPhysics_AF::Type ) )
+		// keep renderEntity.axis unscaled while idPhysics_AF or idPhysics_SJRagdoll drives the entity so root & limbs stay aligned.
+		if( HasModelScale() && !GetPhysics()->IsType( idPhysics_AF::Type ) && !GetPhysics()->IsType( idPhysics_SJRagdoll::Type ) )
 		{
 			renderEntity.axis[0] *= modelScale.x;
 			renderEntity.axis[1] *= modelScale.y;

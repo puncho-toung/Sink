@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "physics/Physics_SJWorld.h"
+#include <cmath>
 
 
 /*
@@ -49,6 +51,7 @@ idAF::idAF
 */
 idAF::idAF()
 {
+	sjPhysics = NULL;
 	self = NULL;
 	animator = NULL;
 	modifiedAnim = 0;
@@ -59,6 +62,8 @@ idAF::idAF()
 	isLoaded = false;
 	isActive = false;
 	hasBindConstraints = false;
+	lastSJPoseSerial = 0;
+	clipsWithdrawnForSJRestore = false;
 }
 
 /*
@@ -68,6 +73,11 @@ idAF::~idAF
 */
 idAF::~idAF()
 {
+	if( sjPhysics != NULL )
+	{
+		delete sjPhysics;
+		sjPhysics = NULL;
+	}
 }
 
 /*
@@ -77,6 +87,10 @@ idAF::Save
 */
 void idAF::Save( idSaveGame* savefile ) const
 {
+	if( sjPhysics != NULL && isActive )
+	{
+		sjPhysics->SyncToAFPhysics( const_cast<idPhysics_AF&>( physicsObj ) );
+	}
 	savefile->WriteObject( self );
 	savefile->WriteString( GetName() );
 	savefile->WriteBool( hasBindConstraints );
@@ -96,6 +110,14 @@ idAF::Restore
 */
 void idAF::Restore( idRestoreGame* savefile )
 {
+	if( sjPhysics != NULL )
+	{
+		delete sjPhysics;
+		sjPhysics = NULL;
+	}
+	lastSJPoseSerial = 0;
+	clipsWithdrawnForSJRestore = false;
+
 	savefile->ReadObject( reinterpret_cast<idClass*&>( self ) );
 	savefile->ReadString( name );
 	savefile->ReadBool( hasBindConstraints );
@@ -129,12 +151,108 @@ void idAF::Restore( idRestoreGame* savefile )
 			animator->ClearAllAnims( gameLocal.time, 0 );
 			animator->ClearAllJoints();
 
-			// switch to articulated figure physics
+			// ClearAllAnims() calls ClearAFPose(), wiping AFPoseJoints/AFPoseBounds.
+			// Reset restStartTime so UpdateAnimation() below always rebuilds the AF pose
+			// deterministically and restores restStartTime from physicsObj.GetRestStartTime().
+			restStartTime = -1;
+
+			// Restore native articulated figure physics here; SJ_FinishRestore() promotes eligible
+			// active AFs to Jolt ragdolls once RestoreObjects() + UpdateVisuals() + Present() finish.
 			self->RestorePhysics( &physicsObj );
 			physicsObj.EnableClip();
+			physicsObj.UpdateClipModels();
 		}
 		UpdateAnimation();
 	}
+}
+
+/*
+================
+idAF::WithdrawAFClipsForSJRestore
+================
+*/
+bool idAF::WithdrawAFClipsForSJRestore()
+{
+	if( !isLoaded || !isActive || sjPhysics != NULL || self == NULL )
+	{
+		return false;
+	}
+
+	const idDeclAF* file = static_cast<const idDeclAF*>( declManager->FindType( DECL_AF, name, false ) );
+	if( !idPhysics_SJRagdoll::IsEligible( self, file, physicsObj, hasBindConstraints ) )
+	{
+		return false;
+	}
+
+	physicsObj.DisableClip();
+	physicsObj.UnlinkClip();
+	SJ_EntityClipsChanged( self, true );
+	clipsWithdrawnForSJRestore = true;
+	return true;
+}
+
+/*
+================
+idAF::RestoreSJRagdoll
+================
+*/
+bool idAF::RestoreSJRagdoll()
+{
+	const bool wasWithdrawn = clipsWithdrawnForSJRestore;
+	clipsWithdrawnForSJRestore = false;
+
+	if( !isLoaded || !isActive || self == NULL )
+	{
+		return false;
+	}
+	if( sjPhysics != NULL )
+	{
+		return true;
+	}
+
+	auto restoreNativeClipsIfWithdrawn = [&]()
+	{
+		if( wasWithdrawn )
+		{
+			physicsObj.EnableClip();
+			physicsObj.UpdateClipModels();
+		}
+	};
+
+	const idDeclAF* file = static_cast<const idDeclAF*>( declManager->FindType( DECL_AF, name, false ) );
+	if( !idPhysics_SJRagdoll::IsEligible( self, file, physicsObj, hasBindConstraints ) )
+	{
+		restoreNativeClipsIfWithdrawn();
+		return false;
+	}
+
+	const bool wasAtRest = physicsObj.IsAtRest();
+	const int savedRestStartTime = physicsObj.GetRestStartTime();
+	const float savedActiveTime = physicsObj.GetActiveTime();
+	const bool savedNoImpact = physicsObj.IsNoImpact();
+
+	idPhysics_SJRagdoll* candidate = new idPhysics_SJRagdoll();
+	if( !candidate->InitFromAF( self, file, physicsObj, animator, modifiedAnim, wasAtRest, savedRestStartTime, savedActiveTime, savedNoImpact ) )
+	{
+		delete candidate;
+		restoreNativeClipsIfWithdrawn();
+		return false;
+	}
+
+	sjPhysics = candidate;
+	lastSJPoseSerial = 0;
+	if( !wasWithdrawn )
+	{
+		physicsObj.DisableClip();
+		physicsObj.UnlinkClip();
+		SJ_EntityClipsChanged( self, true );
+	}
+	self->RestorePhysics( sjPhysics );
+	if( sjPhysics->GetContents( -1 ) != 0 || sjPhysics->GetClipMask( -1 ) != 0 )
+	{
+		sjPhysics->EnableClip();
+	}
+	return true;
 }
 
 /*
@@ -163,6 +281,46 @@ bool idAF::UpdateAnimation()
 	if( !renderEntity )
 	{
 		return false;
+	}
+
+	if( sjPhysics != NULL )
+	{
+		if( sjPhysics->IsAtRest() )
+		{
+			if( restStartTime == sjPhysics->GetRestStartTime() )
+			{
+				return false;
+			}
+			restStartTime = sjPhysics->GetRestStartTime();
+		}
+		else if( lastSJPoseSerial == sjPhysics->GetPoseSerial() )
+		{
+			return false;
+		}
+
+		origin = sjPhysics->GetOrigin( 0 );
+		axis = sjPhysics->GetAxis( 0 );
+		renderAxis = baseAxis.Transpose() * axis;
+		renderOrigin = origin - baseOrigin * renderAxis;
+
+		animator->InitAFPose();
+		for( i = 0; i < jointMods.Num(); i++ )
+		{
+			if( jointMods[i].jointHandle == 0 )
+			{
+				continue;
+			}
+			bodyOrigin = sjPhysics->GetOrigin( jointMods[i].bodyId );
+			bodyAxis = sjPhysics->GetAxis( jointMods[i].bodyId );
+			axis = jointMods[i].jointBodyAxis.Transpose() * ( bodyAxis * renderAxis.Transpose() );
+			origin = ( bodyOrigin - jointMods[i].jointBodyOrigin * axis - renderOrigin ) * renderAxis.Transpose();
+			animator->SetAFPoseJointMod( jointMods[i].jointHandle, jointMods[i].jointMod, axis, origin );
+		}
+		animator->FinishAFPose( modifiedAnim, GetBounds().Expand( POSE_BOUNDS_EXPANSION ), gameLocal.time );
+		animator->SetAFPoseBlendWeight( 1.0f );
+		lastSJPoseSerial = sjPhysics->GetPoseSerial();
+
+		return true;
 	}
 
 	if( physicsObj.IsAtRest() )
@@ -217,6 +375,32 @@ idBounds idAF::GetBounds() const
 	idBounds bounds, b;
 
 	bounds.Clear();
+
+	if( sjPhysics != NULL )
+	{
+		origin = sjPhysics->GetOrigin( 0 );
+		axis = sjPhysics->GetAxis( 0 );
+
+		entityAxis = baseAxis.Transpose() * axis;
+		entityOrigin = origin - baseOrigin * entityAxis;
+
+		for( i = 0; i < jointMods.Num(); i++ )
+		{
+			const int bodyId = jointMods[i].bodyId;
+			idClipModel* cm = sjPhysics->GetClipModel( bodyId );
+			if( cm == NULL )
+			{
+				continue;
+			}
+			origin = ( sjPhysics->GetOrigin( bodyId ) - entityOrigin ) * entityAxis.Transpose();
+			axis = sjPhysics->GetAxis( bodyId ) * entityAxis.Transpose();
+			b.FromTransformedBounds( cm->GetBounds(), origin, axis );
+
+			bounds += b;
+		}
+
+		return bounds;
+	}
 
 	// get model base transform
 	origin = physicsObj.GetOrigin( 0 );
@@ -471,6 +655,11 @@ idAF::GetImpactInfo
 */
 void idAF::GetImpactInfo( idEntity* ent, int id, const idVec3& point, impactInfo_t* info )
 {
+	if( sjPhysics != NULL && isActive )
+	{
+		sjPhysics->GetImpactInfo( BodyForClipModelId( id ), point, info );
+		return;
+	}
 	SetupPose( self, gameLocal.time );
 	physicsObj.GetImpactInfo( BodyForClipModelId( id ), point, info );
 }
@@ -482,6 +671,11 @@ idAF::ApplyImpulse
 */
 void idAF::ApplyImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& impulse )
 {
+	if( sjPhysics != NULL && isActive )
+	{
+		sjPhysics->ApplyImpulse( BodyForClipModelId( id ), point, impulse );
+		return;
+	}
 	SetupPose( self, gameLocal.time );
 	physicsObj.ApplyImpulse( BodyForClipModelId( id ), point, impulse );
 }
@@ -493,8 +687,13 @@ idAF::ApplyWeaponImpulse
 */
 void idAF::ApplyWeaponImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& dir, float mag, float spread, float maxDeltaV, float maxDeltaW )
 {
-	if( !IsActive() || !physicsObj.IsImpactEnabled() || physicsObj.GetNumBodies() <= 0 || mag <= 0.0f )
+	if( !IsActive() || !IsImpactEnabled() || GetNumBodies() <= 0 || mag <= 0.0f )
 	{
+		return;
+	}
+	if( sjPhysics != NULL )
+	{
+		sjPhysics->ApplyDistributedWeaponImpulse( BodyForClipModelId( id ), point, dir, mag, spread, maxDeltaV, maxDeltaW );
 		return;
 	}
 	SetupPose( self, gameLocal.time );
@@ -508,6 +707,11 @@ idAF::AddForce
 */
 void idAF::AddForce( idEntity* ent, int id, const idVec3& point, const idVec3& force )
 {
+	if( sjPhysics != NULL && isActive )
+	{
+		sjPhysics->AddForce( BodyForClipModelId( id ), point, force );
+		return;
+	}
 	SetupPose( self, gameLocal.time );
 	physicsObj.AddForce( BodyForClipModelId( id ), point, force );
 }
@@ -1100,19 +1304,53 @@ bool idAF::Load( idEntity* ent, const char* fileName )
 idAF::Start
 ================
 */
-void idAF::Start()
+void idAF::Start( const idDeclAF* precheckedFile, int precheckedEligible, bool testSolidOnNative )
 {
 	if( !IsLoaded() )
 	{
 		return;
 	}
+	if( sjPhysics != NULL )
+	{
+		delete sjPhysics;
+		sjPhysics = NULL;
+	}
+	lastSJPoseSerial = 0;
+	clipsWithdrawnForSJRestore = false;
 	// clear all animations
 	animator->ClearAllAnims( gameLocal.time, 0 );
 	animator->ClearAllJoints();
+
+	const idDeclAF* file = ( precheckedFile != NULL ) ? precheckedFile : static_cast<const idDeclAF*>( declManager->FindType( DECL_AF, name, false ) );
+	const bool eligible = ( precheckedEligible >= 0 ) ? ( precheckedEligible != 0 ) : idPhysics_SJRagdoll::IsEligible( self, file, physicsObj, hasBindConstraints );
+	if( eligible )
+	{
+		idPhysics_SJRagdoll* candidate = new idPhysics_SJRagdoll();
+		if( candidate->InitFromAF( self, file, physicsObj, animator, modifiedAnim, false, -1, 0.0f, physicsObj.IsNoImpact() ) )
+		{
+			sjPhysics = candidate;
+			physicsObj.DisableClip();
+			physicsObj.UnlinkClip();
+			SJ_EntityClipsChanged( self, true );
+			self->SetPhysics( sjPhysics );
+			sjPhysics->EnableClip();
+			sjPhysics->Activate();
+			isActive = true;
+			return;
+		}
+		delete candidate;
+		if( testSolidOnNative )
+		{
+			TestSolid();
+			physicsObj.UpdateClipModels();
+		}
+	}
+
 	// switch to articulated figure physics
 	self->SetPhysics( &physicsObj );
 	// start the articulated figure physics simulation
 	physicsObj.EnableClip();
+	physicsObj.ResetTimers();
 	physicsObj.Activate();
 	isActive = true;
 }
@@ -1148,8 +1386,9 @@ bool idAF::TestSolid() const
 		if( gameLocal.clip.Translation( trace, body->GetWorldOrigin(), body->GetWorldOrigin(), body->GetClipModel(), body->GetWorldAxis(), body->GetClipMask(), self ) )
 		{
 			float depth = idMath::Fabs( trace.c.point * trace.c.normal - trace.c.dist );
+			const float pushDist = Min( depth + 2.0f, 12.0f );
 
-			body->SetWorldOrigin( body->GetWorldOrigin() + trace.c.normal * ( depth + 8.0f ) );
+			body->SetWorldOrigin( body->GetWorldOrigin() + trace.c.normal * pushDist );
 
 			gameLocal.DWarning( "%s: body '%s' stuck in %d (normal = %.2f %.2f %.2f, depth = %.2f)", self->name.c_str(),
 								body->GetName().c_str(), trace.c.contents, trace.c.normal.x, trace.c.normal.y, trace.c.normal.z, depth );
@@ -1165,7 +1404,7 @@ bool idAF::TestSolid() const
 idAF::StartFromCurrentPose
 ================
 */
-void idAF::StartFromCurrentPose( int inheritVelocityTime )
+void idAF::StartFromCurrentPose( int inheritVelocityTime, const idVec3& actorVel )
 {
 
 	if( !IsLoaded() )
@@ -1173,30 +1412,135 @@ void idAF::StartFromCurrentPose( int inheritVelocityTime )
 		return;
 	}
 
-	// if the ragdoll should inherit velocity from the animation
+	idVec3 clampedActorVel = vec3_zero;
+	if( std::isfinite( actorVel.x ) && std::isfinite( actorVel.y ) && std::isfinite( actorVel.z ) )
+	{
+		clampedActorVel = actorVel;
+		const float actorSpeed = clampedActorVel.Length();
+		if( actorSpeed > 600.0f )
+		{
+			clampedActorVel *= ( 600.0f / actorSpeed );
+		}
+	}
+
+	for( int i = 0; i < physicsObj.GetNumBodies(); i++ )
+	{
+		idAFBody* body = physicsObj.GetBody( i );
+		body->SetLinearVelocity( vec3_zero );
+		body->SetAngularVelocity( vec3_zero );
+	}
+
+	// if the ragdoll should inherit velocity from the animation (never call physicsObj.PutToRest())
 	if( inheritVelocityTime > 0 )
 	{
+		idAnimator* animatorPtr = self->GetAnimator();
+		renderEntity_t* renderEntity = self->GetRenderEntity();
+		if( animatorPtr != NULL && renderEntity != NULL )
+		{
+			const int prevTime = gameLocal.time - inheritVelocityTime;
+			const float dtSec = MS2SEC( inheritVelocityTime );
+			const float invDelta = ( dtSec > 1.0e-5f ) ? ( 1.0f / dtSec ) : 0.0f;
 
-		// make sure the ragdoll is at rest
-		physicsObj.PutToRest();
+			const unsigned int numJointMods = unsigned( Max( 1, jointMods.Num() ) );
+			idTempArray<idVec3> prevOrigins( numJointMods );
+			idTempArray<idMat3> prevAxes( numJointMods );
 
-		// set the pose for some time back
-		SetupPose( self, gameLocal.time - inheritVelocityTime );
+			for( int i = 0; i < jointMods.Num(); i++ )
+			{
+				idVec3 jOrigin;
+				idMat3 jAxis;
+				animatorPtr->GetJointTransform( jointMods[i].jointHandle, prevTime, jOrigin, jAxis );
+				prevOrigins[unsigned( i )] = renderEntity->origin + ( jOrigin + jointMods[i].jointBodyOrigin * jAxis ) * renderEntity->axis;
+				prevAxes[unsigned( i )] = jointMods[i].jointBodyAxis * jAxis * renderEntity->axis;
+			}
 
-		// change the pose for the current time and set velocities
-		ChangePose( self, gameLocal.time );
+			for( int i = 0; i < jointMods.Num(); i++ )
+			{
+				idAFBody* body = physicsObj.GetBody( jointMods[i].bodyId );
+				idVec3 jOrigin;
+				idMat3 jAxis;
+				animatorPtr->GetJointTransform( jointMods[i].jointHandle, gameLocal.time, jOrigin, jAxis );
+				const idVec3 worldOriginNow = renderEntity->origin + ( jOrigin + jointMods[i].jointBodyOrigin * jAxis ) * renderEntity->axis;
+				const idMat3 worldAxisNow = jointMods[i].jointBodyAxis * jAxis * renderEntity->axis;
+
+				body->SetWorldOrigin( worldOriginNow );
+				body->SetWorldAxis( worldAxisNow );
+
+				idVec3 linVel = ( worldOriginNow - prevOrigins[unsigned( i )] ) * invDelta;
+				if( !std::isfinite( linVel.x ) || !std::isfinite( linVel.y ) || !std::isfinite( linVel.z ) )
+				{
+					linVel.Zero();
+				}
+				else
+				{
+					const float linSpeed = linVel.Length();
+					if( linSpeed > 400.0f )
+					{
+						linVel *= ( 400.0f / linSpeed );
+					}
+				}
+
+				idVec3 angVel = vec3_zero;
+				if( invDelta > 0.0f )
+				{
+					idRotation deltaRot = ( prevAxes[unsigned( i )].Transpose() * worldAxisNow ).ToRotation();
+					deltaRot.Normalize180();
+					angVel = deltaRot.GetVec() * ( -DEG2RAD( deltaRot.GetAngle() ) * invDelta );
+					if( !std::isfinite( angVel.x ) || !std::isfinite( angVel.y ) || !std::isfinite( angVel.z ) )
+					{
+						angVel.Zero();
+					}
+					else
+					{
+						const float angSpeed = angVel.Length();
+						if( angSpeed > 12.0f )
+						{
+							angVel *= ( 12.0f / angSpeed );
+						}
+					}
+				}
+
+				body->SetLinearVelocity( linVel );
+				body->SetAngularVelocity( angVel );
+			}
+			poseTime = gameLocal.time;
+		}
+		else
+		{
+			poseTime = -1;
+			SetupPose( self, gameLocal.time );
+		}
+
+		for( int i = 0; i < physicsObj.GetNumBodies(); i++ )
+		{
+			idAFBody* body = physicsObj.GetBody( i );
+			body->SetLinearVelocity( body->GetLinearVelocity() + clampedActorVel );
+		}
 	}
 	else
 	{
 		// transform the articulated figure to reflect the current animation pose
+		poseTime = -1;
 		SetupPose( self, gameLocal.time );
+
+		for( int i = 0; i < physicsObj.GetNumBodies(); i++ )
+		{
+			idAFBody* body = physicsObj.GetBody( i );
+			body->SetLinearVelocity( clampedActorVel );
+			body->SetAngularVelocity( vec3_zero );
+		}
 	}
 
 	physicsObj.UpdateClipModels();
 
-	TestSolid();
+	const idDeclAF* file = static_cast<const idDeclAF*>( declManager->FindType( DECL_AF, name, false ) );
+	const bool isEligible = idPhysics_SJRagdoll::IsEligible( self, file, physicsObj, hasBindConstraints );
+	if( !isEligible )
+	{
+		TestSolid();
+	}
 
-	Start();
+	Start( file, isEligible ? 1 : 0, isEligible );
 
 	UpdateAnimation();
 
@@ -1242,6 +1586,17 @@ idAF::Stop
 */
 void idAF::Stop()
 {
+	if( sjPhysics != NULL )
+	{
+		if( self != NULL && self->GetPhysics() == sjPhysics )
+		{
+			self->SetPhysics( NULL );
+		}
+		delete sjPhysics;
+		sjPhysics = NULL;
+	}
+	lastSJPoseSerial = 0;
+	clipsWithdrawnForSJRestore = false;
 	// disable the articulated figure for collision detection
 	physicsObj.UnlinkClip();
 	isActive = false;
@@ -1254,7 +1609,134 @@ idAF::Rest
 */
 void idAF::Rest()
 {
+	if( sjPhysics != NULL )
+	{
+		sjPhysics->PutToRest();
+		return;
+	}
 	physicsObj.PutToRest();
+}
+
+/*
+================
+idAF::IsAtRest
+================
+*/
+bool idAF::IsAtRest() const
+{
+	if( sjPhysics != NULL )
+	{
+		return sjPhysics->IsAtRest();
+	}
+	return physicsObj.IsAtRest();
+}
+
+/*
+================
+idAF::IsImpactEnabled
+================
+*/
+bool idAF::IsImpactEnabled() const
+{
+	if( sjPhysics != NULL )
+	{
+		return sjPhysics->IsImpactEnabled();
+	}
+	return physicsObj.IsImpactEnabled();
+}
+
+/*
+================
+idAF::EnableImpact
+================
+*/
+void idAF::EnableImpact()
+{
+	if( sjPhysics != NULL )
+	{
+		sjPhysics->EnableImpact();
+	}
+	else
+	{
+		physicsObj.EnableImpact();
+	}
+}
+
+/*
+================
+idAF::DisableImpact
+================
+*/
+void idAF::DisableImpact()
+{
+	if( sjPhysics != NULL )
+	{
+		sjPhysics->DisableImpact();
+	}
+	else
+	{
+		physicsObj.DisableImpact();
+	}
+}
+
+/*
+================
+idAF::GetActiveSeconds
+================
+*/
+float idAF::GetActiveSeconds() const
+{
+	if( !isActive )
+	{
+		return 0.0f;
+	}
+	if( sjPhysics != NULL )
+	{
+		return sjPhysics->GetActiveTime();
+	}
+	return physicsObj.GetActiveTime();
+}
+
+/*
+================
+idAF::GetNumBodies
+================
+*/
+int idAF::GetNumBodies() const
+{
+	if( sjPhysics != NULL )
+	{
+		return sjPhysics->GetNumBodies();
+	}
+	return physicsObj.GetNumBodies();
+}
+
+/*
+================
+idAF::GetBodyOrigin
+================
+*/
+const idVec3& idAF::GetBodyOrigin( int id ) const
+{
+	if( sjPhysics != NULL )
+	{
+		return sjPhysics->GetOrigin( id );
+	}
+	return physicsObj.GetOrigin( id );
+}
+
+/*
+================
+idAF::GetBodyAxis
+================
+*/
+const idMat3& idAF::GetBodyAxis( int id ) const
+{
+	if( sjPhysics != NULL )
+	{
+		return sjPhysics->GetAxis( id );
+	}
+	return physicsObj.GetAxis( id );
 }
 
 /*
@@ -1323,12 +1805,15 @@ void idAF::SaveState( idDict& args ) const
 
 	for( i = 0; i < jointMods.Num(); i++ )
 	{
-		body = physicsObj.GetBody( jointMods[i].bodyId );
+		const int bodyId = jointMods[i].bodyId;
+		body = physicsObj.GetBody( bodyId );
+		const idVec3 bodyOrg = ( sjPhysics != NULL && isActive ) ? sjPhysics->GetOrigin( bodyId ) : body->GetWorldOrigin();
+		const idMat3 bodyAx = ( sjPhysics != NULL && isActive ) ? sjPhysics->GetAxis( bodyId ) : body->GetWorldAxis();
 
 		key = "body " + body->GetName();
-		value = body->GetWorldOrigin().ToString( 8 );
+		value = bodyOrg.ToString( 8 );
 		value += " ";
-		value += body->GetWorldAxis().ToAngles().ToString( 8 );
+		value += bodyAx.ToAngles().ToString( 8 );
 		args.Set( key, value );
 	}
 }
@@ -1388,6 +1873,21 @@ void idAF::AddBindConstraints()
 	if( !IsLoaded() )
 	{
 		return;
+	}
+
+	// Bind constraints require native idPhysics_AF; migrate cleanly off Jolt ragdoll if active.
+	if( sjPhysics != NULL )
+	{
+		sjPhysics->SyncToAFPhysics( physicsObj );
+		delete sjPhysics;
+		sjPhysics = NULL;
+		lastSJPoseSerial = 0;
+		if( isActive && self != NULL )
+		{
+			self->SetPhysics( &physicsObj );
+			physicsObj.EnableClip();
+			physicsObj.UpdateClipModels();
+		}
 	}
 
 	const idDict& args = self->spawnArgs;

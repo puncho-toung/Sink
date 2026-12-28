@@ -66,12 +66,21 @@ void MotionProperties::ApplySJSupport(float inDeltaTime, bool inDamp, bool inFir
 	if (inDamp && mSJ.mShare > 0.0f)
 	{
 		const float t = inDeltaTime * mSJ.mShare;
-		mLinearVelocity *= expf(-t);
-		mAngularVelocity *= expf(-4.0f * t);
-		// Constant rolling deceleration, clamped so it cannot reverse spin.
-		float speed = mAngularVelocity.Length();
-		if (speed > 0.0f)
-			mAngularVelocity *= max(0.0f, 1.0f - 0.1f * t / speed);
+		if (mSJ.mSleepProfile == 0)
+		{
+			mLinearVelocity *= expf(-t);
+			mAngularVelocity *= expf(-4.0f * t);
+			// Constant rolling deceleration, clamped so it cannot reverse spin.
+			float speed = mAngularVelocity.Length();
+			if (speed > 0.0f)
+				mAngularVelocity *= max(0.0f, 1.0f - 0.1f * t / speed);
+		}
+		else
+		{
+			// Ragdoll profile: gentler supported damping, skip dry rolling deceleration clamp so limbs drape naturally.
+			mLinearVelocity *= expf(-t / 1.6f);
+			mAngularVelocity *= expf(-t / 0.55f);
+		}
 	}
 	mSJ.mShare = 0.0f;
 	mSJ.mSupported = false;
@@ -100,6 +109,8 @@ void MotionProperties::SaveState(StateRecorder &inStream) const
 	inStream.Write(mSJ.mLongTime);
 	inStream.Write(mSJ.mVolatile);
 	inStream.Write(mSJ.mSlipped);
+	inStream.Write(mSJ.mSleepProfile);
+	inStream.Write(mSJ.mActiveTime);
 }
 
 void MotionProperties::RestoreState(StateRecorder &inStream)
@@ -122,6 +133,8 @@ void MotionProperties::RestoreState(StateRecorder &inStream)
 	inStream.Read(mSJ.mLongTime);
 	inStream.Read(mSJ.mVolatile);
 	inStream.Read(mSJ.mSlipped);
+	inStream.Read(mSJ.mSleepProfile);
+	inStream.Read(mSJ.mActiveTime);
 }
 
 JPH_NAMESPACE_END

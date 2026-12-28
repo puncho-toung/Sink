@@ -2577,16 +2577,23 @@ void PhysicsSystem::JobResolveCCDContacts(PhysicsUpdateContext *ioContext, Physi
 						float impulse = table[(int)body2.GetMotionType()](body1, inv_m1, inv_i1, r1_plus_u, body2, r2, ccd_body->mContactNormal, normal_velocity_bias, friction_direction, contact_settings);
 						if (mPhysicsSettings.mSJEnabled && impulse > 0)
 						{
-							const Vec3 normal = ccd_body->mContactNormal;
-							const Vec3 after = body1.GetPointVelocityCOM(r1_plus_u) - body2.GetPointVelocityCOM(r2);
-							const bool swap = body2.GetID() < body1.GetID();
-							const SubShapeIDPair key = swap
-								? SubShapeIDPair(body2.GetID(), ccd_body->mSubShapeID2, body1.GetID(), ccd_body->mSubShapeID1)
-								: SubShapeIDPair(body1.GetID(), ccd_body->mSubShapeID1, body2.GetID(), ccd_body->mSubShapeID2);
-							float closing = after.Dot(normal);
-							mContactManager.RecordSJCCD({ key, ccd_body->mContactPointOn2, swap? -normal : normal,
-								impulse, 0.5f * impulse * (closing - normal_velocity), max(friction_direction.Length(), (after - closing * normal).Length()),
-								-normal_velocity, uint32(ioStep - ioContext->mSteps.data()), ContactConstraintManager::MaxContactPoints, true, body2.IsKinematic() });
+							const bool anyProp = (body1.IsDynamic() && body1.GetMotionProperties()->mSJ.mSleepProfile == 0)
+								|| (body2.IsDynamic() && body2.GetMotionProperties()->mSJ.mSleepProfile == 0);
+							const bool anyRagdoll = (body1.IsDynamic() && body1.GetMotionProperties()->mSJ.mSleepProfile == 1)
+								|| (body2.IsDynamic() && body2.GetMotionProperties()->mSJ.mSleepProfile == 1);
+							if (!mPhysicsSettings.mSJMapRigids || anyProp || (anyRagdoll && -normal_velocity > 0.0f))
+							{
+								const Vec3 normal = ccd_body->mContactNormal;
+								const Vec3 after = body1.GetPointVelocityCOM(r1_plus_u) - body2.GetPointVelocityCOM(r2);
+								const bool swap = body2.GetID() < body1.GetID();
+								const SubShapeIDPair key = swap
+									? SubShapeIDPair(body2.GetID(), ccd_body->mSubShapeID2, body1.GetID(), ccd_body->mSubShapeID1)
+									: SubShapeIDPair(body1.GetID(), ccd_body->mSubShapeID1, body2.GetID(), ccd_body->mSubShapeID2);
+								float closing = after.Dot(normal);
+								mContactManager.RecordSJCCD({ key, ccd_body->mContactPointOn2, swap? -normal : normal,
+									impulse, 0.5f * impulse * (closing - normal_velocity), max(friction_direction.Length(), (after - closing * normal).Length()),
+									-normal_velocity, uint32(ioStep - ioContext->mSteps.data()), ContactConstraintManager::MaxContactPoints, true, body2.IsKinematic() });
+							}
 						}
 					}
 					else
@@ -2797,65 +2804,193 @@ void PhysicsSystem::CheckSleepAndUpdateBounds(uint32 inIslandIndex, const Physic
 		float max_movement = mPhysicsSettings.mPointVelocitySleepThreshold * time_before_sleep;
 		const bool sj = mPhysicsSettings.mSJEnabled;
 		const float dt = ioContext->mStepDeltaTime * (sj? float(ioContext->mSteps.size()) : 1.0f);
-		bool allow = sj && mPhysicsSettings.mAllowSleeping, quiet = allow, calm = allow;
-		float dwell = FLT_MAX;
 
-		for (const BodyID *body_id = bodies_begin; body_id < bodies_end; ++body_id)
-		{
-			Body &body = mBodyManager.GetBody(*body_id);
-
-			// Update bounding box
-			body.CalculateWorldSpaceBoundsInternal();
-
-			// Update sleeping
-			all_can_sleep &= int(body.UpdateSleepStateInternal(dt, max_movement, time_before_sleep));
-
-			// Reset force and torque
-			MotionProperties *mp = body.GetMotionProperties();
-			if (sj)
-			{
-				auto &history = mp->mSJ;
-				const Vec3 v = mp->GetLinearVelocity();
-				const bool stable = !history.mVolatile && !history.mSlipped && body.GetAllowSleeping() && !body.IsSensor();
-				allow &= stable;
-				const bool slow = v.LengthSq() < Square(0.4064f) && mp->GetAngularVelocity().LengthSq() < 0.25f;
-				quiet &= stable && body.IsDynamic() && history.mSupported && slow
-					&& (v - history.mPreviousVelocity).LengthSq() < Square(0.05f);
-				history.mPreviousVelocity = v;
-				dwell = min(dwell, history.mBrakeTime);
-				if (history.mVolatile || !slow || history.mLongTime == 0.0f
-					|| (body.GetCenterOfMassPosition() - history.mLongPosition).LengthSq() > Square(0.0254f))
-				{
-					history.mLongPosition = body.GetCenterOfMassPosition();
-					history.mLongTime = 0;
-				}
-				if (!history.mVolatile && slow)
-					history.mLongTime += dt;
-				calm &= history.mLongTime >= 4.0f && history.mSupported;
-			}
-			mp->ResetForce();
-			mp->ResetTorque();
-		}
-
+		bool isRagdollIsland = false;
 		if (sj)
 		{
-			// One decision and one clock for the entire island, including split batches.
+			for (const BodyID *body_id = bodies_begin; body_id < bodies_end; ++body_id)
+			{
+				const Body &body = mBodyManager.GetBody(*body_id);
+				if (body.IsDynamic() && body.GetMotionProperties()->mSJ.mSleepProfile == 1)
+				{
+					isRagdollIsland = true;
+					break;
+				}
+			}
+		}
+
+		if (!isRagdollIsland)
+		{
+			bool allow = sj && mPhysicsSettings.mAllowSleeping, quiet = allow, calm = allow;
+			float dwell = FLT_MAX;
+
+			for (const BodyID *body_id = bodies_begin; body_id < bodies_end; ++body_id)
+			{
+				Body &body = mBodyManager.GetBody(*body_id);
+
+				// Update bounding box
+				body.CalculateWorldSpaceBoundsInternal();
+
+				// Update sleeping
+				all_can_sleep &= int(body.UpdateSleepStateInternal(dt, max_movement, time_before_sleep));
+
+				// Reset force and torque
+				MotionProperties *mp = body.GetMotionProperties();
+				if (sj)
+				{
+					auto &history = mp->mSJ;
+					const Vec3 v = mp->GetLinearVelocity();
+					const bool stable = !history.mVolatile && !history.mSlipped && body.GetAllowSleeping() && !body.IsSensor();
+					allow &= stable;
+					const bool slow = v.LengthSq() < Square(0.4064f) && mp->GetAngularVelocity().LengthSq() < 0.25f;
+					quiet &= stable && body.IsDynamic() && history.mSupported && slow
+						&& (v - history.mPreviousVelocity).LengthSq() < Square(0.05f);
+					history.mPreviousVelocity = v;
+					dwell = min(dwell, history.mBrakeTime);
+					if (history.mVolatile || !slow || history.mLongTime == 0.0f
+						|| (body.GetCenterOfMassPosition() - history.mLongPosition).LengthSq() > Square(0.0254f))
+					{
+						history.mLongPosition = body.GetCenterOfMassPosition();
+						history.mLongTime = 0;
+					}
+					if (!history.mVolatile && slow)
+						history.mLongTime += dt;
+					calm &= history.mLongTime >= 4.0f && history.mSupported;
+				}
+				mp->ResetForce();
+				mp->ResetTorque();
+			}
+
+			if (sj)
+			{
+				// One decision and one clock for the entire island, including split batches.
+				const float next = quiet? dwell + dt : 0.0f;
+				const float braking = max(0.0f, next - max(0.1f, dwell));
+				const float factor = braking > 0? expf(-braking / 0.185f) : 1.0f;
+				for (const BodyID *id = bodies_begin; id < bodies_end; ++id)
+				{
+					MotionProperties *mp = mBodyManager.GetBody(*id).GetMotionProperties();
+					mp->mSJ.mBrakeTime = next;
+					if (braking > 0)
+					{
+						mp->SetLinearVelocity(factor * mp->GetLinearVelocity());
+						mp->SetAngularVelocity(factor * mp->GetAngularVelocity());
+					}
+				}
+				if (allow && calm && !all_can_sleep && next < 0.5f)
+					mContactManager.RecordSJLongSleep();
+				all_can_sleep = allow && (all_can_sleep || next >= 0.5f || calm);
+			}
+		}
+		else
+		{
+			// Ragdoll constrained-island settle path driven by mSJRagdollSettleTime.
+			const float settleTime = max(0.5f, mPhysicsSettings.mSJRagdollSettleTime);
+			const float sleepTimeThreshold = max(0.5f, settleTime - 1.5f);
+			const float calmMinTime = settleTime;
+			const float timeoutTime = settleTime + 0.2f;
+			const float hardCeilingTime = settleTime + 2.0f;
+			const float effective_time_before_sleep = sleepTimeThreshold;
+			const float effective_max_movement = 0.015f * sleepTimeThreshold;
+			bool allow = mPhysicsSettings.mAllowSleeping;
+			bool allAllowSleeping = mPhysicsSettings.mAllowSleeping;
+			bool anyVolatile = false;
+			bool anySupported = false;
+			bool allBodyQuiet = true;
+			bool allSlow = true;
+			bool hasDynamic = false;
+			bool hasProfile1 = false;
+			float minLongTime = FLT_MAX;
+			float minProfile1ActiveTime = FLT_MAX;
+			float dwell = FLT_MAX;
+
+			for (const BodyID *body_id = bodies_begin; body_id < bodies_end; ++body_id)
+			{
+				Body &body = mBodyManager.GetBody(*body_id);
+
+				// Update bounding box
+				body.CalculateWorldSpaceBoundsInternal();
+
+				// Update sleeping with extended thresholds so stock Jolt 0.5 s sleep cannot fire early
+				all_can_sleep &= int(body.UpdateSleepStateInternal(dt, effective_max_movement, effective_time_before_sleep));
+
+				// Reset force and torque
+				MotionProperties *mp = body.GetMotionProperties();
+				auto &history = mp->mSJ;
+				const Vec3 v = mp->GetLinearVelocity();
+				const Vec3 w = mp->GetAngularVelocity();
+				const bool bodyCanSleep = body.GetAllowSleeping() && !body.IsSensor();
+				allAllowSleeping &= bodyCanSleep;
+				anyVolatile |= history.mVolatile;
+				const bool stable = !history.mVolatile && !history.mSlipped && bodyCanSleep;
+				allow &= stable;
+
+				if (body.IsDynamic())
+				{
+					hasDynamic = true;
+					anySupported |= history.mSupported;
+					if (history.mSleepProfile == 1)
+					{
+						hasProfile1 = true;
+						history.mActiveTime += dt;
+						minProfile1ActiveTime = min(minProfile1ActiveTime, history.mActiveTime);
+					}
+
+					const bool slow = v.LengthSq() < Square(0.35f) && w.LengthSq() < Square(0.6f);
+					allSlow &= slow;
+					const bool bodyQuiet = stable && slow && (v - history.mPreviousVelocity).LengthSq() < Square(0.10f);
+					allBodyQuiet &= bodyQuiet;
+
+					dwell = min(dwell, history.mBrakeTime);
+					if (history.mVolatile || !slow || history.mLongTime == 0.0f
+						|| (body.GetCenterOfMassPosition() - history.mLongPosition).LengthSq() > Square(0.0381f))
+					{
+						history.mLongPosition = body.GetCenterOfMassPosition();
+						history.mLongTime = 0.0f;
+					}
+					if (!history.mVolatile && slow)
+						history.mLongTime += dt;
+					minLongTime = min(minLongTime, history.mLongTime);
+				}
+				else
+				{
+					allBodyQuiet = false;
+					allSlow = false;
+				}
+				history.mPreviousVelocity = v;
+				mp->ResetForce();
+				mp->ResetTorque();
+			}
+
+			if (dwell == FLT_MAX)
+				dwell = 0.0f;
+			if (minLongTime == FLT_MAX)
+				minLongTime = 0.0f;
+			if (!hasProfile1)
+				minProfile1ActiveTime = 0.0f;
+
+			const bool quiet = allow && hasDynamic && anySupported && allBodyQuiet;
+			const bool calm = allow && hasDynamic && ((minLongTime >= calmMinTime && anySupported) || (anySupported && minProfile1ActiveTime >= timeoutTime && allSlow));
 			const float next = quiet? dwell + dt : 0.0f;
-			const float braking = max(0.0f, next - max(0.1f, dwell));
-			const float factor = braking > 0? expf(-braking / 0.185f) : 1.0f;
+			const float brakeDelay = min(1.0f, 0.3f * sleepTimeThreshold);
+			const float braking = max(0.0f, next - max(brakeDelay, dwell));
+			const float factor = braking > 0.0f? expf(-braking / 0.85f) : 1.0f;
 			for (const BodyID *id = bodies_begin; id < bodies_end; ++id)
 			{
-				MotionProperties *mp = mBodyManager.GetBody(*id).GetMotionProperties();
+				Body &body = mBodyManager.GetBody(*id);
+				MotionProperties *mp = body.GetMotionProperties();
 				mp->mSJ.mBrakeTime = next;
-				if (braking > 0)
+				if (braking > 0.0f && body.IsDynamic())
 				{
 					mp->SetLinearVelocity(factor * mp->GetLinearVelocity());
 					mp->SetAngularVelocity(factor * mp->GetAngularVelocity());
 				}
 			}
-			if (allow && calm && !all_can_sleep && next < 0.5f)
+			if (allow && calm && !all_can_sleep && next < sleepTimeThreshold)
 				mContactManager.RecordSJLongSleep();
-			all_can_sleep = allow && (all_can_sleep || next >= 0.5f || calm);
+			const bool hardCeiling = hasDynamic && hasProfile1 && minProfile1ActiveTime >= hardCeilingTime && all_can_sleep && allAllowSleeping && !anyVolatile;
+			all_can_sleep = ((allow && (all_can_sleep || next >= sleepTimeThreshold || calm)) || hardCeiling)
+				? int(ECanSleep::CanSleep) : int(ECanSleep::CannotSleep);
 		}
 
 		// If all bodies indicate they can sleep we can deactivate them

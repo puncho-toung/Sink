@@ -985,6 +985,7 @@ typedef struct AFPState_s
 	int						atRest;						// >= 0 if articulated figure is at rest
 	float					noMoveTime;					// time the articulated figure is hardly moving
 	float					activateTime;				// time since last activation
+	float					calmTime;					// time all bodies have been low-energy and supported
 	float					lastTimeStep;				// last time step
 	idVec6					pushVelocity;				// velocity with which the af is pushed
 } AFPState_t;
@@ -1131,12 +1132,32 @@ public:	// common physics interface
 	void					AddForce( const int id, const idVec3& point, const idVec3& force );
 	bool					IsAtRest() const;
 	int						GetRestStartTime() const;
+	float					GetActiveTime() const
+	{
+		return current.activateTime;
+	}
 	void					Activate();
 	void					PutToRest();
 	bool					IsPushable() const;
 	bool					IsImpactEnabled() const
 	{
 		return !noImpact && ( GetClipMask() != 0 || GetContents() != 0 );
+	}
+	bool					IsNoImpact() const
+	{
+		return noImpact;
+	}
+	void					SyncStateFromSJ( bool atRest, int restStartTime, float activeTime, bool noImpactFlag )
+	{
+		current.atRest = atRest ? restStartTime : -1;
+		current.activateTime = activeTime;
+		noImpact = noImpactFlag;
+	}
+	void					ResetTimers()
+	{
+		current.activateTime = 0.0f;
+		current.noMoveTime = 0.0f;
+		current.calmTime = 0.0f;
 	}
 
 	void					SaveState();

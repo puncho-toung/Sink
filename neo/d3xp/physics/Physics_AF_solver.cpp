@@ -32,6 +32,12 @@ If you have questions concerning this license or the applicable additional terms
 #include "../Game_local.h"
 #include "Physics_AF_local.h"
 #include "Physics_SJWorld.h"
+#include <cmath>
+
+extern idCVar af_ragdollRevamp;
+extern idCVar af_ragdollJointDamping;
+extern idCVar af_ragdollSettleTime;
+extern idCVar af_ragdollMinActiveTime;
 
 #ifdef AF_TIMINGS
 int af_lastTimerReset = 0;
@@ -1462,10 +1468,65 @@ void idPhysics_AF::Evolve( float timeStep )
 	}
 
 	// make absolutely sure all contact constraints are satisfied
-	VerifyContactConstraints();
+	const bool revamp = af_ragdollRevamp.GetBool();
+	if( !revamp )
+	{
+		VerifyContactConstraints();
+	}
+
+	const bool validRevampStep = ( revamp && timeStep > 0.0f && std::isfinite( timeStep ) );
+	const int numBodies = bodies.Num();
+	bool stackHasContact[64] = {};
+	idTempArray<bool> heapHasContact( ( validRevampStep && numBodies > 64 ) ? static_cast<unsigned int>( numBodies ) : 0u );
+	bool* hasContactFlags = ( numBodies > 64 ) ? heapHasContact.Ptr() : stackHasContact;
+	if( validRevampStep && numBodies > 0 )
+	{
+		memset( hasContactFlags, 0, sizeof( bool ) * static_cast<size_t>( numBodies ) );
+		auto markBodyContact = [&]( const idAFBody* b )
+		{
+			if( b == NULL )
+			{
+				return;
+			}
+			const idClipModel* cm = b->GetClipModel();
+			if( cm != NULL )
+			{
+				const int cid = cm->GetId();
+				if( cid >= 0 && cid < numBodies && bodies[cid] == b )
+				{
+					hasContactFlags[cid] = true;
+					return;
+				}
+			}
+			for( int j = 0; j < numBodies; j++ )
+			{
+				if( bodies[j] == b )
+				{
+					hasContactFlags[j] = true;
+					return;
+				}
+			}
+		};
+		for( int c = 0; c < contactConstraints.Num(); c++ )
+		{
+			const idAFConstraint_Contact* cc = contactConstraints[c];
+			if( cc == NULL )
+			{
+				continue;
+			}
+			markBodyContact( cc->body1 );
+			markBodyContact( cc->body2 );
+		}
+	}
+
+	bool hasCachedDecay[2] = { false, false };
+	float prevLinFric[2] = { 0.0f, 0.0f };
+	float prevAngFric[2] = { 0.0f, 0.0f };
+	float cachedLinDecay[2] = { 1.0f, 1.0f };
+	float cachedAngDecay[2] = { 1.0f, 1.0f };
 
 	// calculate the position of the bodies for the next physics state
-	for( i = 0; i < bodies.Num(); i++ )
+	for( i = 0; i < numBodies; i++ )
 	{
 		body = bodies[i];
 
@@ -1483,8 +1544,168 @@ void idPhysics_AF::Evolve( float timeStep )
 		body->next->worldAxis.OrthoNormalizeSelf();
 
 		// linear and angular friction
-		body->next->spatialVelocity.SubVec3( 0 ) -= body->linearFriction * body->next->spatialVelocity.SubVec3( 0 );
-		body->next->spatialVelocity.SubVec3( 1 ) -= body->angularFriction * body->next->spatialVelocity.SubVec3( 1 );
+		if( revamp )
+		{
+			if( validRevampStep )
+			{
+				const float clampedLin = idMath::ClampFloat( 0.0f, 0.99f, body->linearFriction );
+				const float clampedAng = idMath::ClampFloat( 0.0f, 0.99f, body->angularFriction );
+				const bool hasContact = hasContactFlags[i];
+				const int slot = hasContact ? 1 : 0;
+
+				if( !hasCachedDecay[slot] || clampedLin != prevLinFric[slot] || clampedAng != prevAngFric[slot] )
+				{
+					float linRate = -60.0f * logf( 1.0f - clampedLin );
+					float angRate = -60.0f * logf( 1.0f - clampedAng );
+					if( hasContact )
+					{
+						linRate += 0.6f;
+						angRate += 1.8f;
+					}
+					cachedLinDecay[slot] = expf( -linRate * timeStep );
+					cachedAngDecay[slot] = expf( -angRate * timeStep );
+					prevLinFric[slot] = clampedLin;
+					prevAngFric[slot] = clampedAng;
+					hasCachedDecay[slot] = true;
+				}
+
+				if( std::isfinite( cachedLinDecay[slot] ) )
+				{
+					body->next->spatialVelocity.SubVec3( 0 ) *= cachedLinDecay[slot];
+				}
+				if( std::isfinite( cachedAngDecay[slot] ) )
+				{
+					body->next->spatialVelocity.SubVec3( 1 ) *= cachedAngDecay[slot];
+				}
+			}
+		}
+		else
+		{
+			body->next->spatialVelocity.SubVec3( 0 ) -= body->linearFriction * body->next->spatialVelocity.SubVec3( 0 );
+			body->next->spatialVelocity.SubVec3( 1 ) -= body->angularFriction * body->next->spatialVelocity.SubVec3( 1 );
+		}
+	}
+
+	// stable dt-normalized viscous relative-angular joint damping
+	if( revamp && timeStep > 0.0f && std::isfinite( timeStep ) )
+	{
+		const float jointDampRate = af_ragdollJointDamping.GetFloat();
+		if( std::isfinite( jointDampRate ) && jointDampRate > 0.0f )
+		{
+			const float alpha = 1.0f - expf( -jointDampRate * timeStep );
+			if( std::isfinite( alpha ) && alpha > 0.0f )
+			{
+				auto isFiniteVec3 = []( const idVec3& v ) -> bool
+				{
+					return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+				};
+
+				for( i = 0; i < constraints.Num(); i++ )
+				{
+					const idAFConstraint* c = constraints[i];
+					if( c == NULL )
+					{
+						continue;
+					}
+					const constraintType_t cType = c->GetType();
+					if( cType != CONSTRAINT_BALLANDSOCKETJOINT &&
+							cType != CONSTRAINT_UNIVERSALJOINT &&
+							cType != CONSTRAINT_HINGE )
+					{
+						continue;
+					}
+
+					idAFBody* b1 = c->body1;
+					idAFBody* b2 = c->body2;
+					const bool move1 = ( b1 != NULL && b1 != masterBody && b1->invMass > 0.0f );
+					const bool move2 = ( b2 != NULL && b2 != masterBody && b2->invMass > 0.0f );
+					if( !move1 && !move2 )
+					{
+						continue;
+					}
+
+					const idVec3 w1 = move1 ? b1->next->spatialVelocity.SubVec3( 1 ) : vec3_zero;
+					const idVec3 w2 = move2 ? b2->next->spatialVelocity.SubVec3( 1 ) : vec3_zero;
+					const idVec3 wRel = w1 - w2;
+					if( !isFiniteVec3( wRel ) || wRel.LengthSqr() <= 1e-12f )
+					{
+						continue;
+					}
+
+					if( move1 && !move2 )
+					{
+						const idVec3 dW1 = -alpha * wRel;
+						if( isFiniteVec3( dW1 ) )
+						{
+							b1->next->spatialVelocity.SubVec3( 1 ) += dW1;
+						}
+					}
+					else if( !move1 && move2 )
+					{
+						const idVec3 dW2 = alpha * wRel;
+						if( isFiniteVec3( dW2 ) )
+						{
+							b2->next->spatialVelocity.SubVec3( 1 ) += dW2;
+						}
+					}
+					else
+					{
+						// Equal-and-opposite angular impulse conserving angular momentum.
+						const idMat3 invI1 = b1->next->worldAxis.Transpose() * b1->inverseInertiaTensor * b1->next->worldAxis;
+						const idMat3 invI2 = b2->next->worldAxis.Transpose() * b2->inverseInertiaTensor * b2->next->worldAxis;
+						const idMat3 invK = invI1 + invI2;
+						const float traceScale = invK.Trace() * ( 1.0f / 3.0f );
+
+						idVec3 dW1 = vec3_zero;
+						idVec3 dW2 = vec3_zero;
+						bool solvedTensor = false;
+
+						if( std::isfinite( traceScale ) && traceScale > 1e-12f )
+						{
+							const float invScale = 1.0f / traceScale;
+							const idMat3 normI1 = invI1 * invScale;
+							const idMat3 normI2 = invI2 * invScale;
+							idMat3 normK = normI1 + normI2;
+							if( normK.InverseSelf() )
+							{
+								const idVec3 jScaled = -( alpha * ( normK * wRel ) );
+								const idVec3 candW1 = normI1 * jScaled;
+								const idVec3 candW2 = -( normI2 * jScaled );
+								if( isFiniteVec3( candW1 ) && isFiniteVec3( candW2 ) )
+								{
+									dW1 = candW1;
+									dW2 = candW2;
+									solvedTensor = true;
+								}
+							}
+						}
+
+						if( !solvedTensor )
+						{
+							float w1Weight = invI1.Trace();
+							float w2Weight = invI2.Trace();
+							if( !std::isfinite( w1Weight ) || w1Weight <= 1e-12f || !std::isfinite( w2Weight ) || w2Weight <= 1e-12f )
+							{
+								w1Weight = b1->invMass;
+								w2Weight = b2->invMass;
+							}
+							const float sumWeight = w1Weight + w2Weight;
+							if( std::isfinite( sumWeight ) && sumWeight > 1e-12f )
+							{
+								dW1 = -( alpha * ( w1Weight / sumWeight ) ) * wRel;
+								dW2 = ( alpha * ( w2Weight / sumWeight ) ) * wRel;
+							}
+						}
+
+						if( isFiniteVec3( dW1 ) && isFiniteVec3( dW2 ) )
+						{
+							b1->next->spatialVelocity.SubVec3( 1 ) += dW1;
+							b2->next->spatialVelocity.SubVec3( 1 ) += dW2;
+						}
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -2098,6 +2319,196 @@ bool idPhysics_AF::TestIfAtRest( float timeStep )
 
 	current.activateTime += timeStep;
 
+	if( af_ragdollRevamp.GetBool() )
+	{
+		// respect maxMoveTime ceiling first if configured
+		if( maxMoveTime > 0.0f && current.activateTime > maxMoveTime )
+		{
+			return true;
+		}
+
+		// check external contact support across all non-master bodies
+		bool anyContact = false;
+		for( i = 0; i < contactConstraints.Num(); i++ )
+		{
+			const idAFConstraint_Contact* cc = contactConstraints[i];
+			if( cc != NULL && cc->body2 == NULL && cc->body1 != NULL && cc->body1 != masterBody )
+			{
+				anyContact = true;
+				break;
+			}
+		}
+
+		// check world/master-anchored support for hanging or bound articulated figures
+		bool anyAnchor = ( masterBody != NULL );
+		if( !anyAnchor )
+		{
+			for( i = 0; i < constraints.Num(); i++ )
+			{
+				const idAFConstraint* c = constraints[i];
+				if( c != NULL && ( c->GetBody2() == NULL || ( masterBody != NULL && ( c->GetBody1() == masterBody || c->GetBody2() == masterBody ) ) ) )
+				{
+					anyAnchor = true;
+					break;
+				}
+			}
+		}
+		const bool anySupport = anyContact || anyAnchor;
+
+		// check low kinetic energy across all non-master bodies
+		bool allLowEnergy = true;
+		const float lowLinVelSqr = Square( 14.0f );
+		const float lowAngVelSqr = Square( 1.2f );
+		for( i = 0; i < bodies.Num(); i++ )
+		{
+			body = bodies[i];
+			if( body == masterBody )
+			{
+				continue;
+			}
+			const float linSqr = body->current->spatialVelocity.SubVec3( 0 ).LengthSqr();
+			const float angSqr = body->current->spatialVelocity.SubVec3( 1 ).LengthSqr();
+			if( !( linSqr < lowLinVelSqr ) || !( angSqr < lowAngVelSqr ) )
+			{
+				allLowEnergy = false;
+				break;
+			}
+		}
+
+		// require low acceleration when resting without ground contact (e.g. hanging pendulums)
+		bool allLowAccel = true;
+		if( !anyContact )
+		{
+			const float maxLinAccSqr = Square( suspendAcceleration[0] );
+			const float maxAngAccSqr = Square( suspendAcceleration[1] );
+			for( i = 0; i < bodies.Num(); i++ )
+			{
+				body = bodies[i];
+				if( body == masterBody )
+				{
+					continue;
+				}
+				const float linAccSqr = body->acceleration.SubVec3( 0 ).LengthSqr();
+				const float angAccSqr = body->acceleration.SubVec3( 1 ).LengthSqr();
+				if( !( linAccSqr <= maxLinAccSqr ) || !( angAccSqr <= maxAngAccSqr ) )
+				{
+					allLowAccel = false;
+					break;
+				}
+			}
+		}
+
+		// track displacement continuously over 1.0 s windows reusing atRestOrigin/atRestAxis + current.noMoveTime
+		// (checking every tick prevents 1.0 s periodic swings from aliasing across the window)
+		bool lowDisplacement = false;
+		const float windowSec = 1.0f;
+		if( current.noMoveTime <= 0.0f )
+		{
+			for( i = 0; i < bodies.Num(); i++ )
+			{
+				body = bodies[i];
+				if( body == masterBody )
+				{
+					continue;
+				}
+				body->atRestOrigin = body->current->worldOrigin;
+				body->atRestAxis = body->current->worldAxis;
+			}
+			current.noMoveTime = timeStep;
+		}
+		else
+		{
+			bool exceeded = false;
+			for( i = 0; i < bodies.Num(); i++ )
+			{
+				body = bodies[i];
+				if( body == masterBody )
+				{
+					continue;
+				}
+				translationSqr = ( body->current->worldOrigin - body->atRestOrigin ).LengthSqr();
+				rotation = idMath::Fabs( ( body->atRestAxis.Transpose() * body->current->worldAxis ).ToRotation().GetAngle() );
+				if( !( translationSqr < Square( 2.5f ) ) || !( rotation < 4.0f ) )
+				{
+					exceeded = true;
+					break;
+				}
+			}
+
+			if( exceeded )
+			{
+				for( i = 0; i < bodies.Num(); i++ )
+				{
+					body = bodies[i];
+					if( body == masterBody )
+					{
+						continue;
+					}
+					body->atRestOrigin = body->current->worldOrigin;
+					body->atRestAxis = body->current->worldAxis;
+				}
+				current.noMoveTime = 0.0f;
+			}
+			else
+			{
+				current.noMoveTime += timeStep;
+				if( current.noMoveTime >= windowSec )
+				{
+					lowDisplacement = true;
+					current.noMoveTime = windowSec;
+				}
+			}
+		}
+
+		if( anySupport && allLowEnergy && ( anyContact || allLowAccel ) )
+		{
+			current.calmTime += timeStep;
+		}
+		else
+		{
+			current.calmTime = Max( 0.0f, current.calmTime - 2.0f * timeStep );
+		}
+
+		// smooth progressive exponential settle brake once calm >= 1.5 s
+		if( current.calmTime >= 1.5f && timeStep > 0.0f && std::isfinite( timeStep ) )
+		{
+			const float factor = expf( -timeStep / 0.85f );
+			if( std::isfinite( factor ) )
+			{
+				for( i = 0; i < bodies.Num(); i++ )
+				{
+					body = bodies[i];
+					if( body == masterBody )
+					{
+						continue;
+					}
+					body->current->spatialVelocity.SubVec3( 0 ) *= factor;
+					body->current->spatialVelocity.SubVec3( 1 ) *= factor;
+				}
+			}
+		}
+
+		// never suspend before minActive has elapsed
+		const float minActive = Max( minMoveTime, af_ragdollMinActiveTime.GetFloat() );
+		if( current.activateTime < minActive )
+		{
+			return false;
+		}
+
+		const float settleTime = Max( 2.0f, af_ragdollSettleTime.GetFloat() );
+		if( current.calmTime >= Max( 1.5f, settleTime - 1.5f ) )
+		{
+			return true;
+		}
+
+		if( anySupport && ( anyContact || ( allLowEnergy && allLowAccel ) ) && current.activateTime >= settleTime + 0.2f && lowDisplacement )
+		{
+			return true;
+		}
+
+		return false;
+	}
+
 	// if the simulation should never be suspended before a certaint amount of time passed
 	if( minMoveTime > 0.0f && current.activateTime < minMoveTime )
 	{
@@ -2190,6 +2601,7 @@ void idPhysics_AF::Rest()
 	int i;
 
 	current.atRest = gameLocal.time;
+	current.calmTime = 0.0f;
 
 	for( i = 0; i < bodies.Num(); i++ )
 	{
@@ -2215,9 +2627,10 @@ void idPhysics_AF::Activate()
 		AddGravity();
 		// reset the active time for the max move time
 		current.activateTime = 0.0f;
+		current.noMoveTime = 0.0f;
+		current.calmTime = 0.0f;
 	}
 	current.atRest = -1;
-	current.noMoveTime = 0.0f;
 	self->BecomeActive( TH_PHYSICS );
 }
 

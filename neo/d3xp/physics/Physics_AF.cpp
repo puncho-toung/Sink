@@ -47,6 +47,11 @@ const float SUSPEND_ANGULAR_VELOCITY		= 15.0f;
 const float SUSPEND_LINEAR_ACCELERATION		= 20.0f;
 const float SUSPEND_ANGULAR_ACCELERATION	= 30.0f;
 
+idCVar af_ragdollRevamp( "af_ragdollRevamp", "1", CVAR_GAME | CVAR_BOOL, "enable revamped viscous joint damping, dt-normalized drag, and 5s ragdoll settle on idPhysics_AF" );
+idCVar af_ragdollJointDamping( "af_ragdollJointDamping", "4.5", CVAR_GAME | CVAR_FLOAT, "viscous relative angular joint damping rate (1/s) for idPhysics_AF" );
+idCVar af_ragdollSettleTime( "af_ragdollSettleTime", "5.0", CVAR_GAME | CVAR_FLOAT, "target settle duration in seconds for revamped idPhysics_AF ragdolls" );
+idCVar af_ragdollMinActiveTime( "af_ragdollMinActiveTime", "1.5", CVAR_GAME | CVAR_FLOAT, "minimum active time in seconds before velocity-based rest on revamped idPhysics_AF" );
+
 /*
 ================
 DrawTraceModelSilhouette
@@ -257,6 +262,7 @@ idPhysics_AF::idPhysics_AF()
 
 	memset( &current, 0, sizeof( current ) );
 	current.atRest = -1;
+	current.calmTime = 0.0f;
 	current.lastTimeStep = 0.0f;
 	saved = current;
 
@@ -268,7 +274,7 @@ idPhysics_AF::idPhysics_AF()
 	forceTotalMass = -1.0f;
 
 	suspendVelocity.Set( SUSPEND_LINEAR_VELOCITY, SUSPEND_ANGULAR_VELOCITY );
-	suspendAcceleration.Set( SUSPEND_LINEAR_ACCELERATION, SUSPEND_LINEAR_ACCELERATION );
+	suspendAcceleration.Set( SUSPEND_LINEAR_ACCELERATION, SUSPEND_ANGULAR_ACCELERATION );
 	noMoveTime = NO_MOVE_TIME;
 	noMoveTranslation = NO_MOVE_TRANSLATION_TOLERANCE;
 	noMoveRotation = NO_MOVE_ROTATION_TOLERANCE;
@@ -350,6 +356,7 @@ void idPhysics_AF_SavePState( idSaveGame* saveFile, const AFPState_t& state )
 	saveFile->WriteInt( state.atRest );
 	saveFile->WriteFloat( state.noMoveTime );
 	saveFile->WriteFloat( state.activateTime );
+	saveFile->WriteFloat( state.calmTime );
 	saveFile->WriteFloat( state.lastTimeStep );
 	saveFile->WriteVec6( state.pushVelocity );
 }
@@ -364,6 +371,14 @@ void idPhysics_AF_RestorePState( idRestoreGame* saveFile, AFPState_t& state )
 	saveFile->ReadInt( state.atRest );
 	saveFile->ReadFloat( state.noMoveTime );
 	saveFile->ReadFloat( state.activateTime );
+	if( saveFile->GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_RAGDOLL )
+	{
+		saveFile->ReadFloat( state.calmTime );
+	}
+	else
+	{
+		state.calmTime = 0.0f;
+	}
 	saveFile->ReadFloat( state.lastTimeStep );
 	saveFile->ReadVec6( state.pushVelocity );
 }
@@ -1425,6 +1440,8 @@ idPhysics_AF::SetOrigin
 */
 void idPhysics_AF::SetOrigin( const idVec3& newOrigin, int id )
 {
+	current.noMoveTime = 0.0f;
+	current.calmTime = 0.0f;
 	if( masterBody )
 	{
 		Translate( masterBody->current->worldOrigin + masterBody->current->worldAxis * newOrigin - bodies[0]->current->worldOrigin );
@@ -1445,6 +1462,8 @@ void idPhysics_AF::SetAxis( const idMat3& newAxis, int id )
 	idMat3 axis;
 	idRotation rotation;
 
+	current.noMoveTime = 0.0f;
+	current.calmTime = 0.0f;
 	if( masterBody )
 	{
 		axis = bodies[0]->current->worldAxis.Transpose() * ( newAxis * masterBody->current->worldAxis );
@@ -1486,6 +1505,8 @@ void idPhysics_AF::Translate( const idVec3& translation, int id )
 		body->current->worldOrigin += translation;
 	}
 
+	current.noMoveTime = 0.0f;
+	current.calmTime = 0.0f;
 	Activate();
 
 	UpdateClipModels();
@@ -1519,6 +1540,8 @@ void idPhysics_AF::Rotate( const idRotation& rotation, int id )
 		body->current->worldAxis *= rotation.ToMat3();
 	}
 
+	current.noMoveTime = 0.0f;
+	current.calmTime = 0.0f;
 	Activate();
 
 	UpdateClipModels();

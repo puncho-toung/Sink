@@ -1174,6 +1174,15 @@ called when entity becomes dormant
 */
 void idAI::DormantBegin()
 {
+	// keep active dead ragdolls from going dormant mid-fall
+	if( health <= 0 && IsActiveAF() && GetPhysics() != NULL && !GetPhysics()->IsAtRest() )
+	{
+		fl.neverDormant = true;
+		fl.isDormant = false;
+		dormantStart = 0;
+		return;
+	}
+
 	// since dormant happens on a timer, we wont get to update particles to
 	// hidden through the think loop, but we need to hide them though.
 	if( particles.Num() )
@@ -1532,6 +1541,19 @@ void idAI::ThinkMove( int previousTime, int time, bool phased )
 		PushWithAF();
 	}
 
+	// keep active dead ragdolls awake while falling, and restore dormancy once settled
+	if( health <= 0 && IsActiveAF() && GetPhysics() != NULL )
+	{
+		if( !GetPhysics()->IsAtRest() )
+		{
+			fl.neverDormant = true;
+		}
+		else if( !num_cinematics )
+		{
+			fl.neverDormant = spawnArgs.GetBool( "neverDormant", "0" );
+		}
+	}
+
 	lodStepFromTime = prevLodFrom;
 }
 
@@ -1615,6 +1637,10 @@ idAI::ActivatePhysics
 void idAI::ActivatePhysics( idEntity* ent )
 {
 	idActor::ActivatePhysics( ent );
+	if( health <= 0 && IsActiveAF() && GetPhysics() != NULL && !GetPhysics()->IsAtRest() )
+	{
+		fl.neverDormant = true;
+	}
 	MarkLodUrgent();
 }
 
@@ -2326,8 +2352,25 @@ void idCombatNode::Event_MarkUsed()
 	}
 }
 
+idCVar g_corpseSettleMaxMs( "g_corpseSettleMaxMs", "5500", CVAR_GAME | CVAR_INTEGER, "maximum ms to wait for an active ragdoll to settle before freezing into a static idCorpse" );
+extern const idEventDef AI_SettleCorpse;
+
 void idAI::Event_PersistCorpse()
 {
+	const bool canDefer = !IsHidden() && !fl.isDormant && ( GetThinkFlags() & TH_PHYSICS ) != 0 && !gameLocal.inCinematic;
+	if( !common->IsClient() && canDefer && health <= 0 && !IsGibbed() && IsActiveAF() && GetPhysics() != NULL && !GetPhysics()->IsAtRest() )
+	{
+		const float maxSec = MS2SEC( Max( 1000, g_corpseSettleMaxMs.GetInteger() ) );
+		const bool notBurnedAway = ( renderEntity.shaderParms[ SHADERPARM_TIME_OF_DEATH ] == 0.0f ||
+									 gameLocal.time < SEC2MS( renderEntity.shaderParms[ SHADERPARM_TIME_OF_DEATH ] ) + 2500 );
+		if( af.GetActiveSeconds() < maxSec && notBurnedAway )
+		{
+			CancelEvents( &EV_SafeRemove );
+			PostEventMS( &EV_SafeRemove, 250 );
+			return;
+		}
+	}
+
 	if( !common->IsClient() && worldStore.IsActive() && g_corpses.GetBool() && health <= 0 && spawnArgs.GetInt( "persist_lifetime", "-1" ) != 0 )
 	{
 		if( IsGibbed() )
@@ -2372,6 +2415,19 @@ void idAI::Event_SettleCorpse()
 	if( health > 0 )
 	{
 		return;
+	}
+	const bool canDefer = !IsHidden() && !fl.isDormant && ( GetThinkFlags() & TH_PHYSICS ) != 0 && !gameLocal.inCinematic;
+	if( !common->IsClient() && canDefer && !IsGibbed() && IsActiveAF() && GetPhysics() != NULL && !GetPhysics()->IsAtRest() )
+	{
+		const float maxSec = MS2SEC( Max( 1000, g_corpseSettleMaxMs.GetInteger() ) );
+		const bool notBurnedAway = ( renderEntity.shaderParms[ SHADERPARM_TIME_OF_DEATH ] == 0.0f ||
+									 gameLocal.time < SEC2MS( renderEntity.shaderParms[ SHADERPARM_TIME_OF_DEATH ] ) + 2500 );
+		if( af.GetActiveSeconds() < maxSec && notBurnedAway )
+		{
+			CancelEvents( &AI_SettleCorpse );
+			PostEventMS( &AI_SettleCorpse, 250 );
+			return;
+		}
 	}
 	Event_PersistCorpse();
 }

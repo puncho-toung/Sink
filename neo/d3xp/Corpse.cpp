@@ -119,9 +119,8 @@ bool idCorpse::WriteActorPose( idAI* actor, idFile_Memory& pose )
 	pose.WriteUnsignedInt( ( unsigned int )( time >> 32 ) );
 	if( useAF )
 	{
-		idPhysics_AF* physics = actor->GetAFPhysics();
-		const int count = physics->GetNumBodies();
-		if( count > 20 )
+		const int count = actor->GetAFNumBodies();
+		if( count <= 0 || count > 20 )
 		{
 			gameLocal.Warning( "corpse %s has %d AF bodies (maximum 20)", actor->name.c_str(), count );
 			return false;
@@ -130,8 +129,8 @@ bool idCorpse::WriteActorPose( idAI* actor, idFile_Memory& pose )
 		for( int body = 0; body < count; body++ )
 		{
 			pose.WriteUnsignedChar( body );
-			const idVec3 offset = physics->GetOrigin( body ) - origin;
-			const idCQuat axis = physics->GetAxis( body ).ToCQuat();
+			const idVec3 offset = actor->GetAFBodyOrigin( body ) - origin;
+			const idCQuat axis = actor->GetAFBodyAxis( body ).ToCQuat();
 			for( int i = 0; i < 3; i++ )
 			{
 				if( idMath::Fabs( offset[i] ) >= 2048.0f )

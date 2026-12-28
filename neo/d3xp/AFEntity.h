@@ -191,6 +191,16 @@ public:
 	{
 		return af.GetPhysics();
 	}
+	int						GetAFNumBodies() const;
+	const idVec3&			GetAFBodyOrigin( int id ) const;
+	const idMat3&			GetAFBodyAxis( int id ) const;
+	void					UpdateAFAnimationFromSJ();
+	bool					WithdrawAFClipsForSJRestore();
+	bool					RestoreSJRagdoll();
+	bool					UsesSJRagdoll() const
+	{
+		return af.UsesSJRagdoll();
+	}
 
 	void					SetCombatModel();
 	idClipModel* 			GetCombatModel() const;

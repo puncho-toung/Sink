@@ -130,6 +130,10 @@ bool SJ_InterceptPlayerPush( idEntity* pusher, idEntity* check, const idVec3& pu
 		if( recCurTick < sjPushTouches[i].lastTick || ( recCurTick - sjPushTouches[i].lastTick ) > 1u )
 		{
 			sjPushTouches.RemoveIndexFast( i );
+			if( foundIdx == sjPushTouches.Num() )
+			{
+				foundIdx = i;
+			}
 			continue;
 		}
 		if( sjPushTouches[i].pusherSpawnId == pusherSpawnId &&
@@ -244,6 +248,10 @@ void SJ_QueueActorStandingWeight( idEntity* actor, idEntity* support, const idVe
 		if( recCurTick < sjStandingSupports[i].lastTick || ( recCurTick - sjStandingSupports[i].lastTick ) > 2u )
 		{
 			sjStandingSupports.RemoveIndexFast( i );
+			if( foundIdx == sjStandingSupports.Num() )
+			{
+				foundIdx = i;
+			}
 			continue;
 		}
 		if( sjStandingSupports[i].actorSpawnId == actorSpawnId )

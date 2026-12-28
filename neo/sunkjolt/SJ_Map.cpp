@@ -1,12 +1,14 @@
 #include "SJ_Map.h"
 #include "SJ_Colliders.h"
 #include "SJ_Probe.h"
+#include "SJ_Ragdoll.h"
 #include "SJ_WorldMesh.h"
 
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -32,6 +34,11 @@ struct sjMap_t
 	idSJWorld world;
 	BodyID ground;
 	sjMapStats_t stats{};
+
+	~sjMap_t()
+	{
+		entities.ClearRagdolls( world.physics );
+	}
 };
 
 // Only load, teardown and console diagnostics enter this lock. Probes share
@@ -102,6 +109,7 @@ bool SJ_FreeMap()
 	std::lock_guard<std::mutex> guard( owner );
 	idSJFloatScope fp;
 	if ( !active ) return true;
+	active->entities.ClearRagdolls( active->world.physics );
 	auto runtime = std::move( active->runtime );
 	active.reset();
 	return runtime->Shutdown();
@@ -232,7 +240,7 @@ sjUpdateResult_t SJ_UpdateColliders( unsigned map, const sjColliderEdit_t* edits
 	idSJFloatScope fp;
 	error = "stale collider map";
 	if ( !active || active->stats.generation != map ) return { sjUpdateResult_t::Rejected };
-	return active->entities.Apply( active->world, *active->runtime, map, edits, count, hz, error );
+	return active->entities.StepWithRagdolls( active->world, *active->runtime, map, edits, count, hz, error );
 }
 
 bool SJ_CanSimulate( sjShapeRef_t shape, const sjRigidInput_t* mass )
@@ -249,7 +257,7 @@ sjUpdateResult_t SJ_StepColliders( unsigned map, const sjColliderEdit_t* edits, 
 	frame = {};
 	error = "stale collider map";
 	if ( !active || active->stats.generation != map ) return { sjUpdateResult_t::Rejected };
-	return active->entities.Apply( active->world, *active->runtime, map, edits, count, hz, error, &frame );
+	return active->entities.StepWithRagdolls( active->world, *active->runtime, map, edits, count, hz, error, &frame );
 }
 
 bool SJ_ColliderRay( const float start[3], const float end[3], const sjColliderQuery_t& query, sjColliderHit_t& hit )
@@ -368,4 +376,148 @@ bool SJ_RestoreStateBlob( unsigned map, const std::uint8_t* data, std::size_t si
 	error = "stale collider map";
 	return active && active->stats.generation == map &&
 		active->entities.RestoreStateBlob( active->world.physics, active->ground, data, size, error );
+}
+
+bool SJ_RegisterRagdollDef( unsigned map, const sjRagdollDef_t& def, unsigned& outDefIndex, const char*& error )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	outDefIndex = 0;
+	error = "stale collider map";
+	if ( !active || active->stats.generation != map ) return false;
+	return active->entities.Ragdolls().RegisterDef( active->entities, map, def, outDefIndex, error );
+}
+
+bool SJ_CreateRagdoll( unsigned map, const sjRagdollCreate_t& create, unsigned& outHandle, const char*& error )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	outHandle = 0;
+	error = "stale collider map";
+	if ( !active || active->stats.generation != map ) return false;
+	return active->entities.Ragdolls().Create( active->world.physics, create, outHandle, error );
+}
+
+void SJ_DestroyRagdoll( unsigned map, unsigned handle )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	if ( active && active->stats.generation == map )
+	{
+		active->entities.Ragdolls().Destroy( active->world.physics, active->entities, handle );
+	}
+}
+
+bool SJ_SetRagdollPose( unsigned map, unsigned handle, const sjRagdollPartPose_t* poses, unsigned numParts, bool wake )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	return active && active->stats.generation == map &&
+		active->entities.Ragdolls().SetPose( active->world.physics, active->entities, handle, poses, numParts, wake );
+}
+
+bool SJ_QueueRagdollImpulse( unsigned map, unsigned handle, const sjRagdollImpulse_t& impulse )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	return active && active->stats.generation == map &&
+		active->entities.Ragdolls().QueueImpulse( active->world.physics, handle, impulse );
+}
+
+bool SJ_WakeRagdoll( unsigned map, unsigned handle )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	return active && active->stats.generation == map &&
+		active->entities.Ragdolls().Wake( active->world.physics, handle );
+}
+
+bool SJ_PutRagdollToRest( unsigned map, unsigned handle )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	return active && active->stats.generation == map &&
+		active->entities.Ragdolls().PutToRest( active->world.physics, handle );
+}
+
+bool SJ_SetRagdollImpactEnabled( unsigned map, unsigned handle, bool enabled )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	return active && active->stats.generation == map &&
+		active->entities.Ragdolls().SetImpactEnabled( handle, enabled );
+}
+
+bool SJ_QueryRagdollFrame( unsigned map, sjRagdollFrame_t& outFrame )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	outFrame = {};
+	if ( !active || active->stats.generation != map ) return false;
+	active->entities.Ragdolls().QueryFrame( active->world.physics, active->entities, active->entities.Ground(), outFrame );
+	return true;
+}
+
+unsigned SJ_GetActiveRagdollCount( unsigned map )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	if ( !active || active->stats.generation != map ) return 0u;
+	return active->entities.Ragdolls().ActiveCount( active->world.physics );
+}
+
+bool SJ_SetRagdollMasks( unsigned map, unsigned handle, unsigned clipMask, unsigned contents )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	return active && active->stats.generation == map &&
+		active->entities.Ragdolls().SetMasks( active->world.physics, active->entities, handle, clipMask, contents );
+}
+
+bool SJ_SetRagdollVelocity( unsigned map, unsigned handle, int partIdx, const float linear[3], const float angular[3], bool setLinear, bool setAngular )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	return active && active->stats.generation == map &&
+		active->entities.Ragdolls().SetVelocity( active->world.physics, handle, partIdx, linear, angular, setLinear, setAngular );
+}
+
+bool SJ_SetRagdollGravityFactor( unsigned map, unsigned handle, float gravityFactor )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	return active && active->stats.generation == map &&
+		active->entities.Ragdolls().SetGravityFactor( active->world.physics, handle, gravityFactor );
+}
+
+bool SJ_SetRagdollHeld( unsigned map, unsigned handle, bool held )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	return active && active->stats.generation == map &&
+		active->entities.Ragdolls().SetHeld( active->world.physics, handle, held );
+}
+
+void SJ_SetRagdollDefaultGravity( unsigned map, const float gravity[3] )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	if ( active && active->stats.generation == map && gravity )
+	{
+		active->entities.SetDefaultGravity( active->world.physics, gravity );
+	}
+}
+
+void SJ_SetRagdollSettleTime( unsigned map, float settleTimeSec )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	if ( !active || active->stats.generation != map ) return;
+	const float clamped = std::isfinite( settleTimeSec ) ? std::clamp( settleTimeSec, 0.5f, 30.0f ) : 5.0f;
+	auto settings = active->world.physics.GetPhysicsSettings();
+	if ( settings.mSJRagdollSettleTime != clamped )
+	{
+		settings.mSJRagdollSettleTime = clamped;
+		active->world.physics.SetPhysicsSettings( settings );
+	}
 }

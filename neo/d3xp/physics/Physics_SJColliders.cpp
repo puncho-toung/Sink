@@ -4,9 +4,11 @@
 #include "../Game_local.h"
 #include "../../cm/CollisionModel_world.h"
 #include "../../sunkjolt/SJ_Collider.h"
+#include "../../sunkjolt/SJ_Ragdoll.h"
 #include "Physics_SJWorld.h"
 #include "Physics_SJPlayer.h"
 #include "Physics_SJLight.h"
+#include "Physics_SJRagdoll.h"
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -80,8 +82,31 @@ class idSJClipRegistry
 	bool pendingMixed = false;
 	idList<pendingRigid_t> pendingRigids;
 	idList<byte> pendingBlob;
+	idVec3 lastRagdollGravity = vec3_zero;
+	float lastRagdollSettleTime = -1.0f;
+	bool ragdollParamsSynced = false;
 
 	static int Key( const idEntity* ent ) { return int( reinterpret_cast<uintptr_t>( ent ) >> 4 ); }
+
+	void SyncRagdollWorldParams()
+	{
+		if( generation == 0 ) return;
+		const idVec3 rawG = gameLocal.GetGravity();
+		const idVec3 g = ( std::isfinite( rawG.x ) && std::isfinite( rawG.y ) && std::isfinite( rawG.z ) ) ? rawG : idVec3( 0.0f, 0.0f, -1066.0f );
+		const float rawSettle = sj_ragdollSettleTime.GetFloat();
+		const float settle = ( std::isfinite( rawSettle ) && rawSettle > 0.5f ) ? rawSettle : 0.5f;
+		if( !ragdollParamsSynced || g != lastRagdollGravity )
+		{
+			SJ_SetRagdollDefaultGravity( generation, g.ToFloatPtr() );
+			lastRagdollGravity = g;
+		}
+		if( !ragdollParamsSynced || settle != lastRagdollSettleTime )
+		{
+			SJ_SetRagdollSettleTime( generation, settle );
+			lastRagdollSettleTime = settle;
+		}
+		ragdollParamsSynced = true;
+	}
 
 	void Mark( int index )
 	{
@@ -301,6 +326,8 @@ class idSJClipRegistry
 	bool Contact( const sjRigidContact_t& c, contactInfo_t& out )
 	{
 		record_t* r = c.otherSerial ? Live( c.otherSerial, c.otherSpawn, true ) : NULL;
+		int entityNum = ENTITYNUM_WORLD;
+		int clipId = 0;
 		if( c.otherSerial )
 		{
 			if( !r || r->clip->GetId() != c.otherClipId ) return false;
@@ -308,10 +335,25 @@ class idSJClipRegistry
 			int part = 0;
 			while( part < p->GetNumClipModels() && p->GetClipModel( part ) != r->clip ) ++part;
 			if( part == p->GetNumClipModels() ) return false;
+			entityNum = r->entity->entityNumber;
+			clipId = c.otherClipId;
+		}
+		else if( c.otherSpawn != 0 )
+		{
+			const int idx = int( c.otherSpawn & ( MAX_GENTITIES - 1 ) );
+			if( idx >= 0 && idx < ENTITYNUM_WORLD )
+			{
+				idEntity* ent = gameLocal.entities[idx];
+				if( ent != NULL && unsigned( gameLocal.GetSpawnId( ent ) ) == c.otherSpawn )
+				{
+					entityNum = ent->entityNumber;
+					clipId = c.otherClipId;
+				}
+			}
 		}
 		out.type = CONTACT_TRMVERTEX;
-		out.entityNum = r ? r->entity->entityNumber : ENTITYNUM_WORLD;
-		out.id = r ? c.otherClipId : 0;
+		out.entityNum = entityNum;
+		out.id = clipId;
 		out.point = Vector( c.hit.point );
 		out.normal = Vector( c.hit.normal );
 		out.dist = out.point * out.normal;
@@ -373,7 +415,7 @@ class idSJClipRegistry
 		bool claimed = false;
 		for( int j = 0; j < nativeAF.Num(); ++j )
 			if( nativeAF[j].rigid == c.serial && nativeAF[j].other == c.otherSerial ) claimed = true;
-		if( !claimed && other && other->GetPhysics()->IsType( idPhysics_AF::Type ) )
+		if( !claimed && c.otherSerial != 0 && other && other->GetPhysics()->IsType( idPhysics_AF::Type ) )
 		{
 			idPhysics* af = other->GetPhysics();
 			idClipModel* clip = records[unsigned( c.otherSerial % SJ_CLIP_SLOTS )].clip;
@@ -477,6 +519,8 @@ class idSJClipRegistry
 				b.PutToRest();
 			}
 		}
+		// Phase R1: commit moved/state-changed Jolt ragdoll poses and clip links before rigid callbacks or player depenetration.
+		SJ_CommitPublishedRagdollPoses( generation );
 		// Run prop-riding sweeps only after every moved rigid has finished relinking.
 		for( int i = 0; i < movedProps.Num(); ++i )
 		{
@@ -531,7 +575,8 @@ class idSJClipRegistry
 			const sjRigidContact_t& first = frame.contacts[i];
 			unsigned end = i + 1;
 			while( end < frame.numContacts && frame.contacts[end].serial == first.serial &&
-				frame.contacts[end].otherSerial == first.otherSerial ) ++end;
+				frame.contacts[end].otherSerial == first.otherSerial &&
+				frame.contacts[end].otherSpawn == first.otherSpawn ) ++end;
 			while( i < end && ( !frame.contacts[i].fresh || frame.contacts[i].impulse <= 0.0f ) ) ++i;
 			if( i < end )
 			{
@@ -641,9 +686,24 @@ class idSJClipRegistry
 
 		// SJ2: bounded depenetration for live players after all moved Jolt rigids have relinked.
 		SJ_PostStepPlayerBridge();
+
+		// Phase R1: dispatch buffered Jolt ragdoll impacts after all poses, clips, rigid callbacks, and player bridge updates.
+		SJ_DispatchPublishedRagdollImpacts( generation );
 	}
 
 public:
+	void RelinkRagdollClip( idClipModel* clip, idEntity* ent, int id, const idVec3& origin, const idMat3& axis )
+	{
+		if( clip == NULL || ent == NULL )
+		{
+			return;
+		}
+		idClipModel* prevPublishing = publishing;
+		publishing = clip;
+		clip->Link( gameLocal.clip, ent, id, origin, axis );
+		publishing = prevPublishing;
+	}
+
 	void Start( unsigned map, int contents )
 	{
 		Clear();
@@ -652,10 +712,12 @@ public:
 		lastStepUs = 0.0;
 		lastRelinkUs = 0.0;
 		lastRelinked = 0;
+		SyncRagdollWorldParams();
 	}
 
 	void Clear()
 	{
+		SJ_DestroyAllRagdolls();
 		if( generation != 0 )
 		{
 			SJ_ClearActorActions( generation );
@@ -696,6 +758,9 @@ public:
 		pendingMixed = false;
 		pendingRigids.Clear();
 		pendingBlob.Clear();
+		lastRagdollGravity.Zero();
+		lastRagdollSettleTime = -1.0f;
+		ragdollParamsSynced = false;
 		SJ_ResetPlayerBridgeState();
 		SJ_ClearLightDebris();
 	}
@@ -735,6 +800,7 @@ public:
 	{
 		if( !generation || &clip == publishing ) return;
 		if( clip.entity != NULL && clip.entity == gameLocal.world && clip.id > 0 ) return;
+		if( clip.sjIndex < 0 && clip.IsRenderModel() ) return;
 		if( clip.sjIndex < 0 )
 		{
 			int index = freeHead;
@@ -1155,6 +1221,24 @@ public:
 			}
 		}
 
+		SyncRagdollWorldParams();
+
+		// Withdraw native AF clips for eligible active AFs before initial Flush so temporary
+		// SJ_PROXY bodies are never inserted and retired across SJ_RestoreStateBlob.
+		for( int entNum = 0; entNum < ENTITYNUM_WORLD; ++entNum )
+		{
+			idEntity* ent = gameLocal.entities[entNum];
+			if( ent == NULL || !ent->IsType( idAFEntity_Base::Type ) )
+			{
+				continue;
+			}
+			idAFEntity_Base* afEnt = static_cast<idAFEntity_Base*>( ent );
+			if( afEnt->IsActiveAF() )
+			{
+				afEnt->WithdrawAFClipsForSJRestore();
+			}
+		}
+
 		Flush( false, false, true );
 
 		for( int i = 0; i < pendingRigids.Num(); ++i )
@@ -1273,6 +1357,26 @@ public:
 
 		SJ_FinishLightDebrisRestore();
 
+		// Phase R1: recreate Jolt ragdolls for eligible active articulated figures from restored idPhysics_AF state.
+		for( int entNum = 0; entNum < ENTITYNUM_WORLD; ++entNum )
+		{
+			idEntity* ent = gameLocal.entities[entNum];
+			if( ent == NULL || !ent->IsType( idAFEntity_Base::Type ) )
+			{
+				continue;
+			}
+			idAFEntity_Base* afEnt = static_cast<idAFEntity_Base*>( ent );
+			if( afEnt->IsActiveAF() )
+			{
+				afEnt->RestoreSJRagdoll();
+			}
+		}
+		SJ_SetRagdollsHeld( generation, mixed && !grant );
+		if( dirty.Num() > 0 )
+		{
+			Flush( false, false, true );
+		}
+
 		hasPendingSleepFlush = restoredStateBlob;
 		pendingRigids.Clear();
 		pendingBlob.Clear();
@@ -1326,6 +1430,10 @@ public:
 				mixed = p && p->IsType( idPhysics_RigidBody::Type ) &&
 					static_cast<idPhysics_RigidBody*>( p )->UsesSunkJolt();
 			}
+			if( !mixed )
+			{
+				mixed = idPhysics_SJRagdoll::HasAnyFastGroupAwake( generation );
+			}
 		}
 		if( mixed || wasMixed )
 		{
@@ -1335,6 +1443,8 @@ public:
 				if( r.entity && r.held != ( mixed && Held( *r.entity ) ) ) Mark( dynamics[i] );
 			}
 		}
+		SyncRagdollWorldParams();
+		SJ_SetRagdollsHeld( generation, mixed && !grant );
 		if( grant || mixed )
 		{
 			SJ_RefreshSkippedAIStandingWeights();
@@ -1363,6 +1473,7 @@ public:
 						if( records[dynamics[i]].held ) Mark( dynamics[i] );
 					mixed = false;
 				}
+				SJ_SetRagdollsHeld( generation, false );
 			}
 			nativeAF.SetNum( 0 );
 			if( generation != 0 )
@@ -1371,7 +1482,8 @@ public:
 			}
 			hasPendingActorActions = false;
 		}
-		if( !dirty.Num() && !( advance && ( awake || hasPendingActorActions || activeCarrySerials.Num() > 0 || hasPendingSleepFlush ) ) ) return;
+		const bool hasActiveRagdolls = advance && enabled && ( generation != 0 ) && idPhysics_SJRagdoll::HasAnyAwake( generation );
+		if( !dirty.Num() && !( advance && ( awake || hasPendingActorActions || activeCarrySerials.Num() > 0 || hasPendingSleepFlush || hasActiveRagdolls ) ) ) return;
 		if( dirty.Num() > 1 ) std::sort( dirty.Ptr(), dirty.Ptr() + dirty.Num() );
 		edits.SetNum( dirty.Num() );
 		// Edits borrow their inputs until the call returns. No growth after
@@ -1577,6 +1689,8 @@ bool SJ_SetEntityCarryDrive( idEntity* ent, const idVec3& targetPos, const idMat
 void SJ_ClearEntityCarryDrive( idEntity* ent ) { sjClips.ClearEntityCarryDrive( ent ); }
 bool SJ_CanLiftEntity( const idEntity* ent, float carrierMass, float strengthMod ) { return sjClips.CanLiftEntity( ent, carrierMass, strengthMod ); }
 unsigned SJ_GetActiveWorldGeneration() { return sjClips.Generation(); }
+unsigned SJ_GetCurrentMapGeneration() { return sjClips.Generation(); }
+void SJ_RelinkRagdollClip( idClipModel* clip, idEntity* ent, int id, const idVec3& origin, const idMat3& axis ) { sjClips.RelinkRagdollClip( clip, ent, id, origin, axis ); }
 bool SJ_LookupEntitySerial( const idEntity* ent, uint64& outSerial ) { return sjClips.LookupEntitySerial( ent, outSerial ); }
 bool SJ_LookupRigidSerial( const idEntity* ent, uint64& outSerial ) { return sjClips.LookupRigidSerial( ent, outSerial ); }
 void SJ_NotifyActorActionQueued() { sjClips.NotifyActorActionQueued(); }
@@ -1701,6 +1815,13 @@ void idSJClipRegistry::Test()
 	const bool ok = loaded && !dirty.Num() && !failures && !mismatch && rays && unsigned( tested ) == stats.fixed + stats.movers + stats.proxies + stats.rigids;
 	common->Printf( "sunkJolt collider test %s, world %u, %d placements, %d hit, %d rays, %d source variations, %d grazing, %d mismatches\n",
 		ok ? "PASS" : "FAIL", generation, tested, modelsHit, rays, variations, grazing, mismatch );
+	if( !ok )
+	{
+		common->Printf( "sunkJolt collider test diag: loaded=%d dirty=%d failures=%u mismatch=%d rays=%d tested=%d jolt=%u (fixed=%u movers=%u proxies=%u rigids=%u)\n",
+			loaded ? 1 : 0, dirty.Num(), failures, mismatch, rays, tested,
+			stats.fixed + stats.movers + stats.proxies + stats.rigids,
+			stats.fixed, stats.movers, stats.proxies, stats.rigids );
+	}
 }
 
 static void SJ_ColliderTest_f( const idCmdArgs& args ) { sjClips.Test(); }

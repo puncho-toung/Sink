@@ -141,8 +141,11 @@ void SJ_ResolveDirectWeaponImpulse( const idDict* primaryDict, const idDict* sec
 {
 	bool foundPush = false;
 	const float rawPush = LookupWeaponImpulseFloat( primaryDict, secondaryDict, "push", 0.0f, &foundPush );
+	bool foundLiveScale = false;
+	const float rawLiveScale = LookupWeaponImpulseFloat( primaryDict, secondaryDict, "push_live_scale", 0.0f, &foundLiveScale );
 
 	out.hasAuthoredPush = foundPush;
+	out.hasAuthoredLiveScale = foundLiveScale;
 	out.push = ( foundPush && rawPush > 0.0f ) ? rawPush : 0.0f;
 	out.sourceScale = ComputeEffectiveSourceScale( primaryDict, secondaryDict, extraSourceScale );
 	out.upBias = idMath::ClampFloat( 0.0f, 0.95f, LookupWeaponImpulseFloat( primaryDict, secondaryDict, "push_up_bias", 0.0f ) );
@@ -150,7 +153,7 @@ void SJ_ResolveDirectWeaponImpulse( const idDict* primaryDict, const idDict* sec
 	out.spread = idMath::ClampFloat( 0.0f, 1.0f, LookupWeaponImpulseFloat( primaryDict, secondaryDict, "push_spread", 0.5f ) );
 	out.maxDeltaV = Max( 0.0f, LookupWeaponImpulseFloat( primaryDict, secondaryDict, "push_max_vel", 600.0f ) );
 	out.maxDeltaW = Max( 0.0f, LookupWeaponImpulseFloat( primaryDict, secondaryDict, "push_max_ang_vel", 20.0f ) );
-	out.liveActorScale = Max( 0.0f, LookupWeaponImpulseFloat( primaryDict, secondaryDict, "push_live_scale", 0.0f ) );
+	out.liveActorScale = Max( 0.0f, rawLiveScale );
 	out.isExplosion = false;
 }
 
@@ -158,8 +161,11 @@ void SJ_ResolveMeleeWeaponImpulse( const idDict* meleeDict, const idDict* weapon
 {
 	bool foundPush = false;
 	const float rawPush = LookupWeaponImpulseFloat( meleeDict, weaponDict, "push", 0.0f, &foundPush );
+	bool foundLiveScale = false;
+	const float rawLiveScale = LookupWeaponImpulseFloat( meleeDict, weaponDict, "push_live_scale", 1.0f, &foundLiveScale );
 
 	out.hasAuthoredPush = foundPush;
+	out.hasAuthoredLiveScale = foundLiveScale;
 	out.push = ( foundPush && rawPush > 0.0f ) ? rawPush : 0.0f;
 	out.sourceScale = ComputeEffectiveSourceScale( meleeDict, weaponDict, extraSourceScale );
 	out.upBias = idMath::ClampFloat( 0.0f, 0.95f, LookupWeaponImpulseFloat( meleeDict, weaponDict, "push_up_bias", 0.15f ) );
@@ -167,13 +173,17 @@ void SJ_ResolveMeleeWeaponImpulse( const idDict* meleeDict, const idDict* weapon
 	out.spread = idMath::ClampFloat( 0.0f, 1.0f, LookupWeaponImpulseFloat( meleeDict, weaponDict, "push_spread", 0.5f ) );
 	out.maxDeltaV = Max( 0.0f, LookupWeaponImpulseFloat( meleeDict, weaponDict, "push_max_vel", 600.0f ) );
 	out.maxDeltaW = Max( 0.0f, LookupWeaponImpulseFloat( meleeDict, weaponDict, "push_max_ang_vel", 20.0f ) );
-	out.liveActorScale = Max( 0.0f, LookupWeaponImpulseFloat( meleeDict, weaponDict, "push_live_scale", 1.0f ) );
+	out.liveActorScale = Max( 0.0f, rawLiveScale );
 	out.isExplosion = false;
 }
 
 void SJ_ResolveSplashWeaponImpulse( const idDict* damageDict, float effectivePush, float extraSourceScale, weaponImpulseParams_t& out )
 {
+	bool foundLiveScale = false;
+	const float rawLiveScale = LookupWeaponImpulseFloat( damageDict, NULL, "push_live_scale", 1.0f, &foundLiveScale );
+
 	out.hasAuthoredPush = true;
+	out.hasAuthoredLiveScale = foundLiveScale;
 	out.push = ( std::isfinite( effectivePush ) && effectivePush > 0.0f ) ? effectivePush : 0.0f;
 	out.sourceScale = ComputeEffectiveSourceScale( damageDict, NULL, extraSourceScale );
 	out.upBias = idMath::ClampFloat( 0.0f, 0.95f, LookupWeaponImpulseFloat( damageDict, NULL, "push_up_bias", 0.45f ) );
@@ -181,7 +191,7 @@ void SJ_ResolveSplashWeaponImpulse( const idDict* damageDict, float effectivePus
 	out.spread = idMath::ClampFloat( 0.0f, 1.0f, LookupWeaponImpulseFloat( damageDict, NULL, "push_spread", 0.85f ) );
 	out.maxDeltaV = Max( 0.0f, LookupWeaponImpulseFloat( damageDict, NULL, "push_max_vel", 600.0f ) );
 	out.maxDeltaW = Max( 0.0f, LookupWeaponImpulseFloat( damageDict, NULL, "push_max_ang_vel", 20.0f ) );
-	out.liveActorScale = Max( 0.0f, LookupWeaponImpulseFloat( damageDict, NULL, "push_live_scale", 1.0f ) );
+	out.liveActorScale = Max( 0.0f, rawLiveScale );
 	out.isExplosion = true;
 }
 
@@ -212,8 +222,8 @@ void SJ_ApplyWeaponImpulse( idEntity* target, idEntity* inflictor, int clipModel
 		target = body;
 	}
 
-	// Players use native "knockback" in idPlayer::Damage; never push projectiles.
-	if( target->IsType( idPlayer::Type ) || target->IsType( idProjectile::Type ) )
+	// Never push projectiles; players use native "knockback" in idPlayer::Damage for explosions (RadiusPush).
+	if( target->IsType( idProjectile::Type ) || ( target->IsType( idPlayer::Type ) && params.isExplosion ) )
 	{
 		return;
 	}
@@ -283,14 +293,45 @@ void SJ_ApplyWeaponImpulse( idEntity* target, idEntity* inflictor, int clipModel
 		return;
 	}
 
-	// 3. Surviving live AI monsters (!IsActiveAF): gated by liveActorScale (0 on direct shots -> grounded feel).
+	// 2b. Live players on non-explosion hits (direct, kinetic, melee): apply directional mass-headroom clamp.
+	if( target->IsType( idPlayer::Type ) )
+	{
+		if( phys == NULL )
+		{
+			return;
+		}
+		const float mPlayer = phys->GetMass();
+		if( !std::isfinite( mPlayer ) || mPlayer <= 1.0e-5f )
+		{
+			return;
+		}
+		const float maxLin = ( std::isfinite( params.maxDeltaV ) && params.maxDeltaV > 0.0f ) ? Min( params.maxDeltaV * P, 10000.0f ) : 10000.0f;
+		const idVec3 curVel = phys->GetLinearVelocity();
+		const float curProj = IsFiniteVec3( curVel ) ? Max( 0.0f, curVel * dir ) : 0.0f;
+		const float headroom = Max( 0.0f, maxLin - curProj );
+		const float clampedMag = Min( rawMag, headroom * mPlayer );
+		if( !std::isfinite( clampedMag ) || clampedMag <= 1.0e-5f )
+		{
+			return;
+		}
+		target->ApplyImpulse( inflictor, clipModelId, point, dir * clampedMag );
+		return;
+	}
+
+	// 3. Surviving live AI monsters (!IsActiveAF): gated by liveActorScale (0 on direct shots -> grounded feel,
+	// except unauthored MOVETYPE_FLY AI which default to 1.0 to preserve flying knockback).
 	if( target->IsType( idAI::Type ) )
 	{
 		if( phys == NULL )
 		{
 			return;
 		}
-		const float liveScale = ( std::isfinite( params.liveActorScale ) && params.liveActorScale > 0.0f ) ? params.liveActorScale : 0.0f;
+		idAI* ai = static_cast<idAI*>( target );
+		float liveScale = ( std::isfinite( params.liveActorScale ) && params.liveActorScale > 0.0f ) ? params.liveActorScale : 0.0f;
+		if( !params.hasAuthoredLiveScale && ai->GetMoveStateForDigest().moveType == MOVETYPE_FLY )
+		{
+			liveScale = 1.0f;
+		}
 		const float liveMag = rawMag * liveScale;
 		if( !std::isfinite( liveMag ) || liveMag <= 1.0e-5f )
 		{
@@ -322,7 +363,7 @@ void SJ_ApplyWeaponImpulse( idEntity* target, idEntity* inflictor, int clipModel
 		{
 			applyPt = com + r * ( 4096.0f / rLen );
 		}
-		static_cast<idAI*>( target )->ApplyLiveWeaponImpulse( inflictor, clipModelId, applyPt, dir * clampedMag );
+		ai->ApplyLiveWeaponImpulse( inflictor, clipModelId, applyPt, dir * clampedMag );
 		return;
 	}
 

@@ -346,6 +346,8 @@ void idGrabber::StartDrag( idEntity* grabEnt, int id )
 		// RB end
 	}
 
+	this->id = clipModelId;
+
 	// Get the current physics object to manipulate
 	idPhysics* phys = grabEnt->GetPhysics();
 
@@ -425,7 +427,6 @@ void idGrabber::StopDrag( bool dropOnly )
 		if( holdingAF )
 		{
 			idAFEntity_Gibbable* af = static_cast<idAFEntity_Gibbable*>( ent );
-			idPhysics_AF*	af_Phys = static_cast<idPhysics_AF*>( af->GetPhysics() );
 
 			if( grabbableAI( ent->spawnArgs.GetString( "classname" ) ) )
 			{
@@ -437,13 +438,41 @@ void idGrabber::StopDrag( bool dropOnly )
 				}
 			}
 
+			if( !dragEnt.IsValid() )
+			{
+				if( thePlayer != NULL )
+				{
+					thePlayer->StartSoundShader( declManager->FindSound( dropOnly ? "grabber_maindrop" : "grabber_release" ), SND_CHANNEL_WEAPON, 0, false, NULL );
+				}
+				drag.SetPhysics( NULL, 0, vec3_origin );
+				if( warpId != -1 )
+				{
+					if( thePlayer != NULL )
+					{
+						thePlayer->playerView.FreeWarp( warpId );
+					}
+					warpId = -1;
+				}
+				holdingAF = false;
+				lastFiredTime = gameLocal.time;
+				dragEnt = NULL;
+				endTime = 0;
+				return;
+			}
+
 			af->SetThrown( !dropOnly );
 
 			// Reset timers so that it isn't forcibly put to rest in mid-air
-			af_Phys->PutToRest();
-			af_Phys->Activate();
-
-			af_Phys->SetTimeScaleRamp( MS2SEC( gameLocal.slow.time ) - 1.5f, MS2SEC( gameLocal.slow.time ) + 1.0f );
+			idPhysics* heldPhys = af->GetPhysics();
+			if( heldPhys != NULL )
+			{
+				heldPhys->PutToRest();
+				heldPhys->Activate();
+				if( heldPhys->IsType( idPhysics_AF::Type ) )
+				{
+					static_cast<idPhysics_AF*>( heldPhys )->SetTimeScaleRamp( MS2SEC( gameLocal.slow.time ) - 1.5f, MS2SEC( gameLocal.slow.time ) + 1.0f );
+				}
+			}
 		}
 
 		bool dropInPlace = false;
@@ -534,15 +563,19 @@ void idGrabber::StopDrag( bool dropOnly )
 		}
 
 		// Remove the Force_Drag's control of the entity
-		drag.RemovePhysics( ent->GetPhysics() );
+		drag.SetPhysics( NULL, 0, vec3_origin );
 	}
 
 	if( warpId != -1 )
 	{
-		thePlayer->playerView.FreeWarp( warpId );
+		if( thePlayer != NULL )
+		{
+			thePlayer->playerView.FreeWarp( warpId );
+		}
 		warpId = -1;
 	}
 
+	holdingAF = false;
 	lastFiredTime = gameLocal.time;
 	dragEnt = NULL;
 	endTime = 0;
@@ -773,7 +806,7 @@ int idGrabber::Update( idPlayer* player, bool hide )
 			return 2;
 		}
 
-		drag.SetGoalPosition( goalPos );
+		drag.SetPhysics( entPhys, this->id, goalPos );
 		drag.Evaluate( gameLocal.time );
 
 		// If an object is flying too fast toward the player, stop it hard

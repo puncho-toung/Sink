@@ -279,6 +279,27 @@ public:
 		float	mLongTime = 0.0f;
 		bool	mVolatile = false;
 		bool	mSlipped = false;
+		uint8	mSleepProfile = 0; ///< 0 = HaloProp, 1 = Ragdoll
+		float	mActiveTime = 0.0f;
+
+		SJSupport() = default;
+		SJSupport(const SJSupport &) = default;
+		SJSupport &operator=(const SJSupport &inRHS)
+		{
+			// Preserve static sleep profile across history resets (e.g. mSJ = {} on wake / cache invalidation).
+			const uint8 profile = mSleepProfile;
+			mLongPosition = inRHS.mLongPosition;
+			mPreviousVelocity = inRHS.mPreviousVelocity;
+			mShare = inRHS.mShare;
+			mSupported = inRHS.mSupported;
+			mBrakeTime = inRHS.mBrakeTime;
+			mLongTime = inRHS.mLongTime;
+			mVolatile = inRHS.mVolatile;
+			mSlipped = inRHS.mSlipped;
+			mSleepProfile = inRHS.mSleepProfile != 0 ? inRHS.mSleepProfile : profile;
+			mActiveTime = inRHS.mActiveTime;
+			return *this;
+		}
 	};
 	void					ApplySJSupport(float inDeltaTime, bool inDamp, bool inFirst);
 

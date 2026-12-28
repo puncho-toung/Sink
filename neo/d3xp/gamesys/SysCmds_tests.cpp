@@ -4501,6 +4501,46 @@ void Cmd_SJWeaponImpulseTest_f( const idCmdArgs& args )
 	cleanupAll();
 	spawned.Clear();
 
+	// 2d. Non-explosion weapon impulse applies bounded velocity to player (CORR-22); explosions still skip player.
+	if( player->GetPhysics() != NULL && !player->noclip && !player->spectating )
+	{
+		const idVec3 savedPlayerVel = player->GetPhysics()->GetLinearVelocity();
+		player->GetPhysics()->SetLinearVelocity( vec3_zero );
+
+		idDict playerDirectDict;
+		playerDirectDict.Set( "push", "1000000" );
+		playerDirectDict.Set( "push_max_vel", "250" );
+		weaponImpulseParams_t playerDirectParams = {};
+		SJ_ResolveDirectWeaponImpulse( &playerDirectDict, NULL, 1.0f, playerDirectParams );
+		SJ_ApplyWeaponImpulse( player, NULL, 0, player->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 36.0f ), idVec3( 1.0f, 0.0f, 0.0f ), playerDirectParams );
+		const float playerDirectSpeed = player->GetPhysics()->GetLinearVelocity().Length();
+
+		player->GetPhysics()->SetLinearVelocity( vec3_zero );
+		idDict playerBlastDict;
+		playerBlastDict.Set( "push", "1000000" );
+		playerBlastDict.Set( "push_max_vel", "250" );
+		weaponImpulseParams_t playerBlastParams = {};
+		SJ_ResolveSplashWeaponImpulse( &playerBlastDict, 1000000.0f, 1.0f, playerBlastParams );
+		SJ_ApplyWeaponImpulse( player, NULL, 0, player->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 36.0f ), idVec3( 1.0f, 0.0f, 0.0f ), playerBlastParams );
+		const float playerBlastSpeed = player->GetPhysics()->GetLinearVelocity().Length();
+
+		player->GetPhysics()->SetLinearVelocity( savedPlayerVel );
+
+		const float minPlayerSpeed = Min( 5.0f, 100.0f * P );
+		if( !std::isfinite( playerDirectSpeed ) || playerDirectSpeed < minPlayerSpeed || playerDirectSpeed > 250.5f * P )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_weaponImpulseTest: FAIL (player non-explosion impulse speed=%.2f out of bounds [%.1f, %.1f])\n", playerDirectSpeed, minPlayerSpeed, 250.5f * P );
+			return;
+		}
+		if( !std::isfinite( playerBlastSpeed ) || playerBlastSpeed > 0.01f )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_weaponImpulseTest: FAIL (player explosion impulse moved player: speed=%.2f)\n", playerBlastSpeed );
+			return;
+		}
+	}
+
 	// 3. Live idAI grounded guard + killed ragdoll wake/distribution + RadiusPush dedup test
 	const char* aiDef = "monster_zombie_maint";
 	if( gameLocal.FindEntityDefDict( aiDef, false ) == NULL )
@@ -4578,15 +4618,42 @@ void Cmd_SJWeaponImpulseTest_f( const idCmdArgs& args )
 	}
 
 	// 3b. Activate ragdoll and put it to rest.
-	if( !ai->StartRagdoll() || !ai->IsActiveAF() || ai->GetAFPhysics() == NULL )
+	if( !ai->StartRagdoll() || !ai->IsActiveAF() || ai->GetPhysics() == NULL )
 	{
 		cleanupAll();
 		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (StartRagdoll failed)\n" );
 		return;
 	}
-	idPhysics_AF* afPhys = ai->GetAFPhysics();
-	afPhys->PutToRest();
-	if( !afPhys->IsAtRest() )
+	idPhysics* ragPhys = ai->GetPhysics();
+	auto setRagdollImpact = [&]( bool enable )
+	{
+		if( ragPhys->IsType( idPhysics_SJRagdoll::Type ) )
+		{
+			idPhysics_SJRagdoll* sjRag = static_cast<idPhysics_SJRagdoll*>( ragPhys );
+			if( enable )
+			{
+				sjRag->EnableImpact();
+			}
+			else
+			{
+				sjRag->DisableImpact();
+			}
+		}
+		else if( ragPhys->IsType( idPhysics_AF::Type ) )
+		{
+			idPhysics_AF* afP = static_cast<idPhysics_AF*>( ragPhys );
+			if( enable )
+			{
+				afP->EnableImpact();
+			}
+			else
+			{
+				afP->DisableImpact();
+			}
+		}
+	};
+	ragPhys->PutToRest();
+	if( !ragPhys->IsAtRest() )
 	{
 		cleanupAll();
 		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (AF did not enter rest)\n" );
@@ -4600,7 +4667,7 @@ void Cmd_SJWeaponImpulseTest_f( const idCmdArgs& args )
 	weaponImpulseParams_t noRagParams = {};
 	SJ_ResolveDirectWeaponImpulse( &noRagDict, NULL, 1.0f, noRagParams );
 	SJ_ApplyWeaponImpulse( ai, player, 0, ai->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 36.0f ), idVec3( 1.0f, 0.0f, 0.0f ), noRagParams );
-	if( !afPhys->IsAtRest() )
+	if( !ragPhys->IsAtRest() )
 	{
 		cleanupAll();
 		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (push_ragdoll_scale=0 woke resting ragdoll)\n" );
@@ -4608,22 +4675,22 @@ void Cmd_SJWeaponImpulseTest_f( const idCmdArgs& args )
 	}
 
 	// 3c2. DisableImpact() (idCorpse invariance) must keep resting ragdoll asleep.
-	afPhys->DisableImpact();
+	setRagdollImpact( false );
 	{
 		idDict corpseTestDict;
 		corpseTestDict.Set( "push", "50000" );
 		weaponImpulseParams_t corpseTestParams = {};
 		SJ_ResolveDirectWeaponImpulse( &corpseTestDict, NULL, 1.0f, corpseTestParams );
 		SJ_ApplyWeaponImpulse( ai, player, 0, ai->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 36.0f ), idVec3( 1.0f, 0.0f, 0.0f ), corpseTestParams );
-		if( !afPhys->IsAtRest() )
+		if( !ragPhys->IsAtRest() )
 		{
-			afPhys->EnableImpact();
+			setRagdollImpact( true );
 			cleanupAll();
 			gameLocal.Printf( "sj_weaponImpulseTest: FAIL (DisableImpact AF woke on weapon impulse)\n" );
 			return;
 		}
 	}
-	afPhys->EnableImpact();
+	setRagdollImpact( true );
 
 	// 3d. Direct unified push wakes resting ragdoll and distributes velocity cleanly.
 	idDict ragDict;
@@ -4634,23 +4701,24 @@ void Cmd_SJWeaponImpulseTest_f( const idCmdArgs& args )
 	weaponImpulseParams_t ragParams = {};
 	SJ_ResolveDirectWeaponImpulse( &ragDict, NULL, 1.0f, ragParams );
 	SJ_ApplyWeaponImpulse( ai, player, 0, ai->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 36.0f ), idVec3( 1.0f, 0.0f, 0.0f ), ragParams );
-	if( afPhys->IsAtRest() )
+	if( ragPhys->IsAtRest() )
 	{
 		cleanupAll();
 		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (direct push failed to wake resting ragdoll)\n" );
 		return;
 	}
-	const float ragMass = afPhys->GetMass( -1 );
+	const float ragMass = ragPhys->GetMass( -1 );
 	if( !std::isfinite( ragMass ) || ragMass <= 1.0f )
 	{
 		cleanupAll();
 		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (fresh ragdoll totalMass not initialized: %.2f)\n", ragMass );
 		return;
 	}
+	const int numBodies = ai->GetAFNumBodies();
 	float maxBodySpeed = 0.0f;
-	for( int b = 0; b < afPhys->GetNumBodies(); ++b )
+	for( int b = 0; b < numBodies; ++b )
 	{
-		const idVec3 v = afPhys->GetLinearVelocity( b );
+		const idVec3 v = ragPhys->GetLinearVelocity( b );
 		if( !std::isfinite( v.x ) || !std::isfinite( v.y ) || !std::isfinite( v.z ) )
 		{
 			cleanupAll();
@@ -4667,13 +4735,13 @@ void Cmd_SJWeaponImpulseTest_f( const idCmdArgs& args )
 	}
 
 	// 3e. RadiusPush dedup test: put ragdoll to rest and blast nearby; must wake and stay bounded (not 12x blown out).
-	afPhys->PutToRest();
+	ragPhys->PutToRest();
 	idDict splashDict;
 	splashDict.Set( "push", "10000" );
 	splashDict.Set( "push_spread", "0.85" );
 	splashDict.Set( "push_up_bias", "0.45" );
 	splashDict.Set( "push_max_vel", "600" );
-	const idVec3 afCenter = afPhys->GetAbsBounds().GetCenter();
+	const idVec3 afCenter = ragPhys->GetAbsBounds().GetCenter();
 	idVec3 blastOrigin = afCenter + idVec3( 0.0f, 0.0f, 12.0f );
 	{
 		trace_t blastTr;
@@ -4684,17 +4752,16 @@ void Cmd_SJWeaponImpulseTest_f( const idCmdArgs& args )
 		}
 	}
 	gameLocal.RadiusPush( blastOrigin, 64.0f, 10000.0f, NULL, NULL, 1.0f, false, &splashDict );
-	if( afPhys->IsAtRest() )
+	if( ragPhys->IsAtRest() )
 	{
 		cleanupAll();
 		gameLocal.Printf( "sj_weaponImpulseTest: FAIL (RadiusPush failed to wake ragdoll)\n" );
 		return;
 	}
 	float avgBlastSpeed = 0.0f;
-	int numBodies = afPhys->GetNumBodies();
 	for( int b = 0; b < numBodies; ++b )
 	{
-		const idVec3 v = afPhys->GetLinearVelocity( b );
+		const idVec3 v = ragPhys->GetLinearVelocity( b );
 		if( !std::isfinite( v.x ) || !std::isfinite( v.y ) || !std::isfinite( v.z ) )
 		{
 			cleanupAll();
@@ -4714,4 +4781,325 @@ void Cmd_SJWeaponImpulseTest_f( const idCmdArgs& args )
 	cleanupAll();
 	gameLocal.Printf( "sj_weaponImpulseTest: PASS (sj=%d rigid_lin=%.1f rigid_ang=%.1f pellet_lin=%.1f live=%.1f rag_mass=%.1f rag_direct=%.1f rag_blast=%.1f)\n",
 		SJ_RigidBackendActive() ? 1 : 0, boxLinSpeed, boxAngSpeed, pelletLinSpeed, liveSpeed, ragMass, maxBodySpeed, avgBlastSpeed );
+}
+
+/*
+==================
+Cmd_SJRagdollTest_f
+==================
+*/
+void Cmd_SJRagdollTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) || common->IsClient() )
+	{
+		return;
+	}
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	if( player == NULL )
+	{
+		gameLocal.Printf( "sj_ragdollTest: FAIL (no local player)\n" );
+		return;
+	}
+
+	const char* aiDef = "monster_zombie_maint";
+	if( gameLocal.FindEntityDefDict( aiDef, false ) == NULL )
+	{
+		gameLocal.Printf( "sj_ragdollTest: FAIL (entityDef '%s' not found)\n", aiDef );
+		return;
+	}
+
+	// Pick a traced clear floor spot near the player.
+	const idVec3 eyePos = player->GetEyePosition();
+	const idVec3 fwd = player->viewAngles.ToForward();
+	idVec3 spotOrigin = eyePos + fwd * 128.0f;
+	{
+		trace_t fwdTr;
+		gameLocal.clip.TracePoint( fwdTr, eyePos, spotOrigin, MASK_SOLID, player );
+		if( fwdTr.fraction < 1.0f )
+		{
+			spotOrigin = fwdTr.endpos - fwd * 24.0f;
+		}
+		trace_t downTr;
+		gameLocal.clip.TracePoint( downTr, spotOrigin, spotOrigin + idVec3( 0.0f, 0.0f, -256.0f ), MASK_SOLID, player );
+		if( downTr.fraction < 1.0f )
+		{
+			spotOrigin = downTr.endpos + idVec3( 0.0f, 0.0f, 4.0f );
+		}
+	}
+
+	idList<idEntityPtr<idEntity>> spawned;
+	auto cleanupAll = [&]()
+	{
+		for( int i = 0; i < spawned.Num(); ++i )
+		{
+			idEntity* e = spawned[i].GetEntity();
+			if( e != NULL )
+			{
+				e->PostEventMS( &EV_Remove, 0 );
+			}
+		}
+		idEvent::ServiceEvents();
+		gameLocal.DrainDynamicObstacleQueue();
+		if( SJ_RigidBackendActive() )
+		{
+			SJ_FlushClips();
+		}
+	};
+
+	const int maxActiveCap = sj_maxActiveRagdolls.GetInteger();
+	const bool expectSJ = SJ_RigidBackendActive() && sj_ragdolls.GetBool() &&
+						  maxActiveCap > 0 && idPhysics_SJRagdoll::GetActiveCount() < unsigned( maxActiveCap );
+
+	idDict aiArgs;
+	aiArgs.Set( "classname", aiDef );
+	aiArgs.SetVector( "origin", spotOrigin );
+	aiArgs.Set( "team", "0" );
+	aiArgs.Set( "neverDormant", "1" );
+	aiArgs.Set( "def_dropDeathItem", "" );
+
+	idEntity* aiEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( aiArgs, &aiEnt ) || aiEnt == NULL || !aiEnt->IsType( idAI::Type ) )
+	{
+		if( aiEnt != NULL )
+		{
+			idEntityPtr<idEntity> tmpPtr;
+			tmpPtr = aiEnt;
+			spawned.Append( tmpPtr );
+		}
+		cleanupAll();
+		gameLocal.Printf( "sj_ragdollTest: FAIL (failed to spawn '%s')\n", aiDef );
+		return;
+	}
+	idEntityPtr<idEntity> aiPtr;
+	aiPtr = aiEnt;
+	spawned.Append( aiPtr );
+	idAI* ai = static_cast<idAI*>( aiEnt );
+
+	// Set actor linear velocity BEFORE StartRagdoll() to verify velocity handoff.
+	ai->GetPhysics()->SetLinearVelocity( idVec3( 180.0f, 0.0f, 0.0f ) );
+
+	if( !ai->StartRagdoll() || !ai->IsActiveAF() || ai->GetPhysics() == NULL )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_ragdollTest: FAIL (StartRagdoll failed)\n" );
+		return;
+	}
+
+	idPhysics* ragPhys = ai->GetPhysics();
+	const bool isSJ = ragPhys->IsType( idPhysics_SJRagdoll::Type );
+	const bool isAF = ragPhys->IsType( idPhysics_AF::Type );
+	if( expectSJ && !isSJ )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_ragdollTest: FAIL (expected Jolt ragdoll backend, got %s)\n", ragPhys->GetClassname() );
+		return;
+	}
+	if( !expectSJ && !isAF )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_ragdollTest: FAIL (expected idPhysics_AF backend, got %s)\n", ragPhys->GetClassname() );
+		return;
+	}
+	const char* backendName = isSJ ? "jolt" : "af";
+
+	if( ragPhys->IsAtRest() )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_ragdollTest: FAIL (ragdoll started at rest on frame 0)\n" );
+		return;
+	}
+
+	const int numBodies = ai->GetAFNumBodies();
+	if( numBodies <= 0 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_ragdollTest: FAIL (invalid body count %d)\n", numBodies );
+		return;
+	}
+
+	float sumHandoffSpeed = 0.0f;
+	for( int b = 0; b < numBodies; ++b )
+	{
+		const idVec3 v = ragPhys->GetLinearVelocity( b );
+		if( !std::isfinite( v.x ) || !std::isfinite( v.y ) || !std::isfinite( v.z ) )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_ragdollTest: FAIL (non-finite handoff velocity on body %d)\n", b );
+			return;
+		}
+		sumHandoffSpeed += v.Length();
+	}
+	const float avgHandoffSpeed = sumHandoffSpeed / float( numBodies );
+	if( !std::isfinite( avgHandoffSpeed ) || avgHandoffSpeed <= 40.0f )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_ragdollTest: FAIL (velocity handoff avg=%.1f <= 40.0 u/s)\n", avgHandoffSpeed );
+		return;
+	}
+
+	// Verify backend-agnostic idCorpse::WriteActorPose succeeds on the active ragdoll.
+	idFile_Memory corpsePose;
+	if( !idCorpse::WriteActorPose( ai, corpsePose ) || corpsePose.Length() < 29 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_ragdollTest: FAIL (idCorpse::WriteActorPose failed, bytes=%d)\n", corpsePose.Length() );
+		return;
+	}
+
+	// Put ragdoll to rest, verify IsAtRest(), then wake with SJ_ApplyWeaponImpulse(push=12000).
+	ragPhys->PutToRest();
+	if( !ragPhys->IsAtRest() )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_ragdollTest: FAIL (ragdoll did not enter rest)\n" );
+		return;
+	}
+
+	extern idCVar sj_weaponPushScale;
+	const float P = Max( 0.0f, sj_weaponPushScale.GetFloat() );
+	idDict pushDict;
+	pushDict.Set( "push", "12000" );
+	pushDict.Set( "push_ragdoll_scale", "1.0" );
+	pushDict.Set( "push_spread", "0.5" );
+	pushDict.Set( "push_up_bias", "0.25" );
+	pushDict.Set( "push_max_vel", "600" );
+	pushDict.Set( "push_max_ang_vel", "20" );
+	weaponImpulseParams_t pushParams = {};
+	SJ_ResolveDirectWeaponImpulse( &pushDict, NULL, 1.0f, pushParams );
+	SJ_ApplyWeaponImpulse( ai, player, 0, ragPhys->GetOrigin( 0 ), idVec3( 1.0f, 0.0f, 0.0f ), pushParams );
+
+	if( isSJ )
+	{
+		SJ_BeginRigidTick( 1.0f );
+		SJ_RunRigidTick();
+	}
+
+	if( ragPhys->IsAtRest() )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_ragdollTest: FAIL (weapon impulse failed to wake resting ragdoll)\n" );
+		return;
+	}
+
+	float maxWakeVel = 0.0f;
+	for( int b = 0; b < numBodies; ++b )
+	{
+		const idVec3 v = ragPhys->GetLinearVelocity( b );
+		if( !std::isfinite( v.x ) || !std::isfinite( v.y ) || !std::isfinite( v.z ) )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_ragdollTest: FAIL (non-finite wake velocity on body %d)\n", b );
+			return;
+		}
+		maxWakeVel = Max( maxWakeVel, v.Length() );
+	}
+	const float wakeUpperBound = Max( 700.0f, 600.5f * P + 100.0f );
+	if( !std::isfinite( maxWakeVel ) || maxWakeVel < 5.0f || maxWakeVel > wakeUpperBound )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_ragdollTest: FAIL (wake_vel=%.1f out of bounds [5.0, %.1f])\n", maxWakeVel, wakeUpperBound );
+		return;
+	}
+
+	// Verify SetContents(0) / SetClipMask(0) propagation (CORR-7) and restore masks cleanly.
+	{
+		const int savedContents = ragPhys->GetContents( -1 );
+		const int savedClipMask = ragPhys->GetClipMask( -1 );
+		ragPhys->SetContents( 0 );
+		ragPhys->SetClipMask( 0 );
+		if( ragPhys->GetContents( -1 ) != 0 || ragPhys->GetClipMask( -1 ) != 0 )
+		{
+			ragPhys->SetContents( savedContents );
+			ragPhys->SetClipMask( savedClipMask );
+			cleanupAll();
+			gameLocal.Printf( "sj_ragdollTest: FAIL (SetContents(0)/SetClipMask(0) did not clear masks: c=%d m=%d)\n",
+				ragPhys->GetContents( -1 ), ragPhys->GetClipMask( -1 ) );
+			return;
+		}
+		if( isSJ && static_cast<idPhysics_SJRagdoll*>( ragPhys )->IsImpactEnabled() )
+		{
+			ragPhys->SetContents( savedContents );
+			ragPhys->SetClipMask( savedClipMask );
+			cleanupAll();
+			gameLocal.Printf( "sj_ragdollTest: FAIL (zero contents/clipMask left Jolt ragdoll impact-enabled)\n" );
+			return;
+		}
+		if( isSJ )
+		{
+			ragPhys->SetClipMask( MASK_MONSTERSOLID, 0 );
+			if( ( ragPhys->GetClipMask( -1 ) & MASK_MONSTERSOLID ) != MASK_MONSTERSOLID )
+			{
+				ragPhys->SetContents( savedContents );
+				ragPhys->SetClipMask( savedClipMask );
+				cleanupAll();
+				gameLocal.Printf( "sj_ragdollTest: FAIL (per-part SetClipMask did not update combined GetClipMask(-1))\n" );
+				return;
+			}
+		}
+		ragPhys->SetContents( savedContents );
+		ragPhys->SetClipMask( savedClipMask );
+	}
+
+	// Verify SetGravity(vec3_origin) + SetLinearVelocity propagation (NEW-2) and restore gravity cleanly.
+	{
+		const idVec3 savedGravity = ragPhys->GetGravity();
+		ragPhys->SetGravity( vec3_origin );
+		if( ragPhys->GetGravity().LengthSqr() > 1.0e-6f )
+		{
+			ragPhys->SetGravity( savedGravity );
+			cleanupAll();
+			gameLocal.Printf( "sj_ragdollTest: FAIL (SetGravity(vec3_origin) did not zero gravity)\n" );
+			return;
+		}
+		const idVec3 testVel( 0.0f, 0.0f, 40.0f );
+		const int velPartId = isSJ ? -1 : 0;
+		ragPhys->SetLinearVelocity( testVel, velPartId );
+		ragPhys->SetAngularVelocity( vec3_zero, velPartId );
+		if( isSJ )
+		{
+			SJ_BeginRigidTick( 1.0f );
+			SJ_RunRigidTick();
+			const float expectedDrop = 1066.0f / Max( 30.0f, float( com_engineHz_latched ) );
+			float totalMass = 0.0f;
+			float weightedVz = 0.0f;
+			for( int b = 0; b < numBodies; ++b )
+			{
+				const idVec3 bv = ragPhys->GetLinearVelocity( b );
+				const float bm = Max( 0.5f, ragPhys->GetMass( b ) );
+				if( !std::isfinite( bv.z ) )
+				{
+					ragPhys->SetGravity( savedGravity );
+					cleanupAll();
+					gameLocal.Printf( "sj_ragdollTest: FAIL (SetGravity(vec3_origin) + SetLinearVelocity produced non-finite vz on body %d)\n", b );
+					return;
+				}
+				weightedVz += bm * bv.z;
+				totalMass += bm;
+			}
+			const float comVz = ( totalMass > 0.0f ) ? ( weightedVz / totalMass ) : 0.0f;
+			if( !std::isfinite( comVz ) || comVz < testVel.z - expectedDrop * 0.4f )
+			{
+				ragPhys->SetGravity( savedGravity );
+				cleanupAll();
+				gameLocal.Printf( "sj_ragdollTest: FAIL (SetGravity(vec3_origin) + SetLinearVelocity dropped comVz=%.2f)\n", comVz );
+				return;
+			}
+		}
+		else
+		{
+			const idVec3 curVel = ragPhys->GetLinearVelocity( 0 );
+			if( !std::isfinite( curVel.z ) || idMath::Fabs( curVel.z - testVel.z ) > 1.0f )
+			{
+				ragPhys->SetGravity( savedGravity );
+				cleanupAll();
+				gameLocal.Printf( "sj_ragdollTest: FAIL (SetLinearVelocity failed on AF: vz=%.2f)\n", curVel.z );
+				return;
+			}
+		}
+		ragPhys->SetGravity( savedGravity );
+	}
+
+	cleanupAll();
+	gameLocal.Printf( "sj_ragdollTest: PASS (backend=%s bodies=%d handoff=%.1f wake_vel=%.1f)\n",
+		backendName, numBodies, avgHandoffSpeed, maxWakeVel );
 }

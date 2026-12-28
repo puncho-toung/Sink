@@ -39,6 +39,8 @@ struct PhysicsSettings
 	bool		mSJMapRigids = false;
 	/// Extra convergence budget on unsplit contact islands above the direct limit.
 	uint		mSJLargeContactSteps = 16;
+	/// Ragdoll constrained-island settle time target (unit: seconds).
+	float		mSJRagdollSettleTime = 5.0f;
 
 	/// Size of body pairs array, corresponds to the maximum amount of potential body pairs that can be in flight at any time.
 	/// Setting this to a low value will use less memory but slow down simulation as threads may run out of narrow phase work.

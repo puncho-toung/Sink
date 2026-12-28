@@ -172,7 +172,7 @@ const idEventDef AI_TriggerFX( "triggerFX", "ss" );
 const idEventDef AI_StartEmitter( "startEmitter", "sss", 'e' );
 const idEventDef AI_GetEmitter( "getEmitter", "s", 'e' );
 const idEventDef AI_StopEmitter( "stopEmitter", "s" );
-const idEventDef AI_SettleCorpse( "<settleCorpse>" );	//puncho - P2.4 (bug review 2026-10-28)
+extern const idEventDef AI_SettleCorpse( "<settleCorpse>" );	//puncho - P2.4 (bug review 2026-10-28)
 
 
 
@@ -1053,10 +1053,16 @@ idAI::Event_StopRagdoll
 */
 void idAI::Event_StopRagdoll()
 {
+	const bool wasActiveAF = IsActiveAF();
 	StopRagdoll();
 
 	// set back the monster physics
 	SetPhysics( &physicsObj );
+
+	if( wasActiveAF && !num_cinematics )
+	{
+		fl.neverDormant = spawnArgs.GetBool( "neverDormant", "0" );
+	}
 }
 
 /*
@@ -1070,6 +1076,10 @@ void idAI::Event_SetHealth( float newHealth )
 	fl.takedamage = true;
 	if( health > 0 )
 	{
+		if( AI_DEAD && !num_cinematics )
+		{
+			fl.neverDormant = spawnArgs.GetBool( "neverDormant", "0" );
+		}
 		AI_DEAD = false;
 		gameLocal.LeaveEntityBudget( this );	//puncho - P2b.1.10c (stage plan rev 3, Astra 7): a revive leaves the corpse class, never evicted alive
 	}
@@ -2407,7 +2417,7 @@ void idAI::Event_StopThinking()
 	if( !common->IsClient() && worldStore.IsActive() && g_corpses.GetBool() && health <= 0 && spawnArgs.GetInt( "persist_lifetime", "-1" ) != 0 )
 	{
 		CancelEvents( &AI_SettleCorpse );
-		PostEventMS( &AI_SettleCorpse, 3000 );
+		PostEventMS( &AI_SettleCorpse, 1000 );
 	}
 	MarkLodUrgent();
 	BecomeInactive( TH_THINK );

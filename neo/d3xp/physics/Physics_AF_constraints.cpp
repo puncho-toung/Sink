@@ -32,6 +32,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "../Game_local.h"
 #include "Physics_AF_local.h"
 
+extern idCVar af_ragdollRevamp;
+
 static const idVec6 vec6_lcp_epsilon				= idVec6( LCP_EPSILON, LCP_EPSILON, LCP_EPSILON,
 		LCP_EPSILON, LCP_EPSILON, LCP_EPSILON );
 
@@ -959,6 +961,10 @@ bool idAFConstraint_BallAndSocketJointFriction::Add( idPhysics_AF* phys, float i
 	physics = phys;
 
 	f = joint->GetFriction() * joint->GetMultiplier().Length();
+	if( af_ragdollRevamp.GetBool() )
+	{
+		f *= 0.08f;
+	}
 	if( f == 0.0f )
 	{
 		return false;
@@ -974,7 +980,7 @@ bool idAFConstraint_BallAndSocketJointFriction::Add( idPhysics_AF* phys, float i
 	{
 
 		J2.Zero( 3, 6 );
-		J2[0][3] = J2[1][4] = J2[2][5] = 1.0f;
+		J2[0][3] = J2[1][4] = J2[2][5] = -1.0f;
 	}
 
 	physics->AddFrameConstraint( this );
@@ -1622,6 +1628,10 @@ bool idAFConstraint_UniversalJointFriction::Add( idPhysics_AF* phys, float invTi
 	physics = phys;
 
 	f = joint->GetFriction() * joint->GetMultiplier().Length();
+	if( af_ragdollRevamp.GetBool() )
+	{
+		f *= 0.08f;
+	}
 	if( f == 0.0f )
 	{
 		return false;
@@ -2345,6 +2355,10 @@ bool idAFConstraint_HingeFriction::Add( idPhysics_AF* phys, float invTimeStep )
 	physics = phys;
 
 	f = hinge->GetFriction() * hinge->GetMultiplier().Length();
+	if( af_ragdollRevamp.GetBool() )
+	{
+		f *= 0.08f;
+	}
 	if( f == 0.0f )
 	{
 		return false;

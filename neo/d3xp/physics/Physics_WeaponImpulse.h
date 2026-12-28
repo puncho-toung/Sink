@@ -9,6 +9,7 @@ class idVec3;
 struct weaponImpulseParams_t
 {
 	bool	hasAuthoredPush;	// true if "push" key was explicitly present; on projectiles "push" "0" disables extra push (preserving kinetic fallback for retail mp.def), while "push_scale" "0" disables all impulse
+	bool	hasAuthoredLiveScale;	// true if "push_live_scale" key was explicitly present
 	float	push;				// base impulse in lb*u/s (<= 0 disables authored push)
 	float	sourceScale;		// P = sj_weaponPushScale * weapon/powerup scale (>= 0)
 	float	upBias;				// [0..0.95] upward lift bias
