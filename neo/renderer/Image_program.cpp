@@ -451,14 +451,24 @@ static void AppendToken( idToken& token )
 MatchAndAppendToken
 ===================
 */
-static void MatchAndAppendToken( idLexer& src, const char* match )
+static bool MatchAndAppendToken( idLexer& src, const char* match )
 {
 	if( !src.ExpectTokenString( match ) )
 	{
-		return;
+		return false;
 	}
 	// a matched token won't need a leading space
 	idStr::Append( parseBuffer, MAX_IMAGE_NAME, match );
+	return true;
+}
+
+static void R_FreeProgramPic( byte** pic )
+{
+	if( pic && *pic )
+	{
+		R_StaticFree( *pic );
+		*pic = NULL;
+	}
 }
 
 /*
@@ -476,7 +486,10 @@ static bool R_ParseImageProgram_r( idLexer& src, byte** pic, int* width, int* he
 	idToken		token;
 	ID_TIME_T	timestamp;
 
-	src.ReadToken( &token );
+	if( !src.ReadToken( &token ) )
+	{
+		return false;
+	}
 
 	// Since all interaction shaders now assume YCoCG diffuse textures.  We replace all entries for the intrinsic
 	// _black texture to the black texture on disk.  Doing this will cause a YCoCG compliant texture to be generated.
@@ -497,21 +510,32 @@ static bool R_ParseImageProgram_r( idLexer& src, byte** pic, int* width, int* he
 
 	if( !token.Icmp( "heightmap" ) )
 	{
-		MatchAndAppendToken( src, "(" );
+		if( !MatchAndAppendToken( src, "(" ) )
+		{
+			return false;
+		}
 
 		if( !R_ParseImageProgram_r( src, pic, width, height, timestamps, usage ) )
 		{
 			return false;
 		}
 
-		MatchAndAppendToken( src, "," );
-
-		src.ReadToken( &token );
+		if( !MatchAndAppendToken( src, "," ) || !src.ReadToken( &token ) )
+		{
+			R_FreeProgramPic( pic );
+			return false;
+		}
 		AppendToken( token );
 		float scale = token.GetFloatValue();
 
+		if( !MatchAndAppendToken( src, ")" ) )
+		{
+			R_FreeProgramPic( pic );
+			return false;
+		}
+
 		// process it
-		if( pic )
+		if( pic && *pic )
 		{
 			R_HeightmapToNormalMap( *pic, *width, *height, scale );
 			if( usage )
@@ -520,36 +544,45 @@ static bool R_ParseImageProgram_r( idLexer& src, byte** pic, int* width, int* he
 			}
 		}
 
-		MatchAndAppendToken( src, ")" );
 		return true;
 	}
 
 	if( !token.Icmp( "addnormals" ) )
 	{
 		byte*	pic2 = NULL;
-		int		width2, height2;
+		int		width2 = 0, height2 = 0;
 
-		MatchAndAppendToken( src, "(" );
+		if( !MatchAndAppendToken( src, "(" ) )
+		{
+			return false;
+		}
 
 		if( !R_ParseImageProgram_r( src, pic, width, height, timestamps, usage ) )
 		{
 			return false;
 		}
 
-		MatchAndAppendToken( src, "," );
+		if( !MatchAndAppendToken( src, "," ) )
+		{
+			R_FreeProgramPic( pic );
+			return false;
+		}
 
 		if( !R_ParseImageProgram_r( src, pic ? &pic2 : NULL, &width2, &height2, timestamps, usage ) )
 		{
-			if( pic )
-			{
-				R_StaticFree( *pic );
-				*pic = NULL;
-			}
+			R_FreeProgramPic( pic );
+			return false;
+		}
+
+		if( !MatchAndAppendToken( src, ")" ) )
+		{
+			R_FreeProgramPic( pic );
+			R_FreeProgramPic( &pic2 );
 			return false;
 		}
 
 		// process it
-		if( pic )
+		if( pic && *pic && pic2 )
 		{
 			R_AddNormalMaps( *pic, *width, *height, pic2, width2, height2 );
 			R_StaticFree( pic2 );
@@ -558,21 +591,33 @@ static bool R_ParseImageProgram_r( idLexer& src, byte** pic, int* width, int* he
 				*usage = TD_BUMP;
 			}
 		}
+		else if( pic2 )
+		{
+			R_StaticFree( pic2 );
+		}
 
-		MatchAndAppendToken( src, ")" );
 		return true;
 	}
 
 	if( !token.Icmp( "smoothnormals" ) )
 	{
-		MatchAndAppendToken( src, "(" );
+		if( !MatchAndAppendToken( src, "(" ) )
+		{
+			return false;
+		}
 
 		if( !R_ParseImageProgram_r( src, pic, width, height, timestamps, usage ) )
 		{
 			return false;
 		}
 
-		if( pic )
+		if( !MatchAndAppendToken( src, ")" ) )
+		{
+			R_FreeProgramPic( pic );
+			return false;
+		}
+
+		if( pic && *pic )
 		{
 			R_SmoothNormalMap( *pic, *width, *height );
 			if( usage )
@@ -581,42 +626,54 @@ static bool R_ParseImageProgram_r( idLexer& src, byte** pic, int* width, int* he
 			}
 		}
 
-		MatchAndAppendToken( src, ")" );
 		return true;
 	}
 
 	if( !token.Icmp( "add" ) )
 	{
 		byte*	pic2 = NULL;
-		int		width2, height2;
+		int		width2 = 0, height2 = 0;
 
-		MatchAndAppendToken( src, "(" );
+		if( !MatchAndAppendToken( src, "(" ) )
+		{
+			return false;
+		}
 
 		if( !R_ParseImageProgram_r( src, pic, width, height, timestamps, usage ) )
 		{
 			return false;
 		}
 
-		MatchAndAppendToken( src, "," );
+		if( !MatchAndAppendToken( src, "," ) )
+		{
+			R_FreeProgramPic( pic );
+			return false;
+		}
 
 		if( !R_ParseImageProgram_r( src, pic ? &pic2 : NULL, &width2, &height2, timestamps, usage ) )
 		{
-			if( pic )
-			{
-				R_StaticFree( *pic );
-				*pic = NULL;
-			}
+			R_FreeProgramPic( pic );
+			return false;
+		}
+
+		if( !MatchAndAppendToken( src, ")" ) )
+		{
+			R_FreeProgramPic( pic );
+			R_FreeProgramPic( &pic2 );
 			return false;
 		}
 
 		// process it
-		if( pic )
+		if( pic && *pic && pic2 )
 		{
 			R_ImageAdd( *pic, *width, *height, pic2, width2, height2 );
 			R_StaticFree( pic2 );
 		}
+		else if( pic2 )
+		{
+			R_StaticFree( pic2 );
+		}
 
-		MatchAndAppendToken( src, ")" );
 		return true;
 	}
 
@@ -625,74 +682,121 @@ static bool R_ParseImageProgram_r( idLexer& src, byte** pic, int* width, int* he
 		float	scale[4];
 		int		i;
 
-		MatchAndAppendToken( src, "(" );
+		if( !MatchAndAppendToken( src, "(" ) )
+		{
+			return false;
+		}
 
-		R_ParseImageProgram_r( src, pic, width, height, timestamps, usage );
+		if( !R_ParseImageProgram_r( src, pic, width, height, timestamps, usage ) )
+		{
+			return false;
+		}
 
 		for( i = 0 ; i < 4 ; i++ )
 		{
-			MatchAndAppendToken( src, "," );
-			src.ReadToken( &token );
+			if( !MatchAndAppendToken( src, "," ) || !src.ReadToken( &token ) )
+			{
+				R_FreeProgramPic( pic );
+				return false;
+			}
 			AppendToken( token );
 			scale[i] = token.GetFloatValue();
 		}
 
+		if( !MatchAndAppendToken( src, ")" ) )
+		{
+			R_FreeProgramPic( pic );
+			return false;
+		}
+
 		// process it
-		if( pic )
+		if( pic && *pic )
 		{
 			R_ImageScale( *pic, *width, *height, scale );
 		}
 
-		MatchAndAppendToken( src, ")" );
 		return true;
 	}
 
 	if( !token.Icmp( "invertAlpha" ) )
 	{
-		MatchAndAppendToken( src, "(" );
+		if( !MatchAndAppendToken( src, "(" ) )
+		{
+			return false;
+		}
 
-		R_ParseImageProgram_r( src, pic, width, height, timestamps, usage );
+		if( !R_ParseImageProgram_r( src, pic, width, height, timestamps, usage ) )
+		{
+			return false;
+		}
+
+		if( !MatchAndAppendToken( src, ")" ) )
+		{
+			R_FreeProgramPic( pic );
+			return false;
+		}
 
 		// process it
-		if( pic )
+		if( pic && *pic )
 		{
 			R_InvertAlpha( *pic, *width, *height );
 		}
 
-		MatchAndAppendToken( src, ")" );
 		return true;
 	}
 
 	// RB: invertGreen to allow flipping the Y-Axis of normal maps
 	if( !token.Icmp( "invertGreen" ) )
 	{
-		MatchAndAppendToken( src, "(" );
+		if( !MatchAndAppendToken( src, "(" ) )
+		{
+			return false;
+		}
 
-		R_ParseImageProgram_r( src, pic, width, height, timestamps, usage );
+		if( !R_ParseImageProgram_r( src, pic, width, height, timestamps, usage ) )
+		{
+			return false;
+		}
+
+		if( !MatchAndAppendToken( src, ")" ) )
+		{
+			R_FreeProgramPic( pic );
+			return false;
+		}
 
 		// process it
-		if( pic )
+		if( pic && *pic )
 		{
 			R_InvertGreen( *pic, *width, *height );
 		}
 
-		MatchAndAppendToken( src, ")" );
 		return true;
 	}
 
 	if( !token.Icmp( "invertColor" ) )
 	{
-		MatchAndAppendToken( src, "(" );
+		if( !MatchAndAppendToken( src, "(" ) )
+		{
+			return false;
+		}
 
-		R_ParseImageProgram_r( src, pic, width, height, timestamps, usage );
+		if( !R_ParseImageProgram_r( src, pic, width, height, timestamps, usage ) )
+		{
+			return false;
+		}
+
+		if( !MatchAndAppendToken( src, ")" ) )
+		{
+			R_FreeProgramPic( pic );
+			return false;
+		}
 
 		// process it
-		if( pic )
+		if( pic && *pic )
 		{
 			R_InvertColor( *pic, *width, *height );
 		}
 
-		MatchAndAppendToken( src, ")" );
 		return true;
 	}
 
@@ -700,12 +804,24 @@ static bool R_ParseImageProgram_r( idLexer& src, byte** pic, int* width, int* he
 	{
 		int		i;
 
-		MatchAndAppendToken( src, "(" );
+		if( !MatchAndAppendToken( src, "(" ) )
+		{
+			return false;
+		}
 
-		R_ParseImageProgram_r( src, pic, width, height, timestamps, usage );
+		if( !R_ParseImageProgram_r( src, pic, width, height, timestamps, usage ) )
+		{
+			return false;
+		}
+
+		if( !MatchAndAppendToken( src, ")" ) )
+		{
+			R_FreeProgramPic( pic );
+			return false;
+		}
 
 		// copy red to green, blue, and alpha
-		if( pic )
+		if( pic && *pic )
 		{
 			int		c;
 			c = *width * *height * 4;
@@ -717,7 +833,6 @@ static bool R_ParseImageProgram_r( idLexer& src, byte** pic, int* width, int* he
 			}
 		}
 
-		MatchAndAppendToken( src, ")" );
 		return true;
 	}
 
@@ -725,12 +840,24 @@ static bool R_ParseImageProgram_r( idLexer& src, byte** pic, int* width, int* he
 	{
 		int		i;
 
-		MatchAndAppendToken( src, "(" );
+		if( !MatchAndAppendToken( src, "(" ) )
+		{
+			return false;
+		}
 
-		R_ParseImageProgram_r( src, pic, width, height, timestamps, usage );
+		if( !R_ParseImageProgram_r( src, pic, width, height, timestamps, usage ) )
+		{
+			return false;
+		}
+
+		if( !MatchAndAppendToken( src, ")" ) )
+		{
+			R_FreeProgramPic( pic );
+			return false;
+		}
 
 		// average RGB into alpha, then set RGB to white
-		if( pic )
+		if( pic && *pic )
 		{
 			int		c;
 			c = *width * *height * 4;
@@ -743,7 +870,6 @@ static bool R_ParseImageProgram_r( idLexer& src, byte** pic, int* width, int* he
 			}
 		}
 
-		MatchAndAppendToken( src, ")" );
 		return true;
 	}
 
@@ -751,49 +877,61 @@ static bool R_ParseImageProgram_r( idLexer& src, byte** pic, int* width, int* he
 	{
 		byte* pic2 = nullptr;
 		byte* pic3 = nullptr;
-		int	width2, height2;
-		int width3, height3;
+		int	width2 = 0, height2 = 0;
+		int width3 = 0, height3 = 0;
 
-		MatchAndAppendToken( src, "(" );
+		if( !MatchAndAppendToken( src, "(" ) )
+		{
+			return false;
+		}
 
 		if( !R_ParseImageProgram_r( src, pic, width, height, timestamps, usage ) )
 		{
 			return false;
 		}
 
-		MatchAndAppendToken( src, "," );
-
-		if( !R_ParseImageProgram_r( src, pic ? &pic2 : NULL, &width2, &height2, timestamps, usage ) )
+		if( !MatchAndAppendToken( src, "," ) )
 		{
-			if( pic )
-			{
-				R_StaticFree( *pic );
-				*pic = NULL;
-			}
+			R_FreeProgramPic( pic );
 			return false;
 		}
 
-		MatchAndAppendToken( src, "," );
-
-		if( !R_ParseImageProgram_r( src, pic2 ? &pic3 : NULL, &width3, &height3, timestamps, usage ) )
+		if( !R_ParseImageProgram_r( src, pic ? &pic2 : NULL, &width2, &height2, timestamps, usage ) )
 		{
-			if( pic )
-			{
-				R_StaticFree( *pic );
-				*pic = NULL;
-			}
+			R_FreeProgramPic( pic );
+			return false;
+		}
+
+		if( !MatchAndAppendToken( src, "," ) )
+		{
+			R_FreeProgramPic( pic );
+			R_FreeProgramPic( &pic2 );
+			return false;
+		}
+
+		if( !R_ParseImageProgram_r( src, pic ? &pic3 : NULL, &width3, &height3, timestamps, usage ) )
+		{
+			R_FreeProgramPic( pic );
+			R_FreeProgramPic( &pic2 );
+			return false;
+		}
+
+		if( !MatchAndAppendToken( src, ")" ) )
+		{
+			R_FreeProgramPic( pic );
+			R_FreeProgramPic( &pic2 );
+			R_FreeProgramPic( &pic3 );
 			return false;
 		}
 
 		// process it
-		if( pic )
+		if( pic && *pic && pic2 && pic3 )
 		{
 			R_CombineRgba( *pic, *width, *height, pic2, width2, height2, pic3, width3, height3 );
-			R_StaticFree( pic2 );
-			R_StaticFree( pic3 );
 		}
+		R_FreeProgramPic( &pic2 );
+		R_FreeProgramPic( &pic3 );
 
-		MatchAndAppendToken( src, ")" );
 		return true;
 	}
 
@@ -807,7 +945,7 @@ static bool R_ParseImageProgram_r( idLexer& src, byte** pic, int* width, int* he
 	// load it as an image
 	R_LoadImage( token.c_str(), pic, width, height, &timestamp, true, usage );
 
-	if( timestamp == -1 )
+	if( timestamp == FILE_NOT_FOUND_TIMESTAMP || ( pic && *pic == NULL ) )
 	{
 		return false;
 	}
@@ -838,12 +976,31 @@ void R_LoadImageProgram( const char* name, byte** pic, int* width, int* height, 
 	src.SetFlags( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
 
 	parseBuffer[0] = 0;
+	if( pic )
+	{
+		*pic = NULL;
+	}
+	if( width )
+	{
+		*width = 0;
+	}
+	if( height )
+	{
+		*height = 0;
+	}
 	if( timestamps )
 	{
 		*timestamps = 0;
 	}
 
-	R_ParseImageProgram_r( src, pic, width, height, timestamps, usage );
+	if( !R_ParseImageProgram_r( src, pic, width, height, timestamps, usage ) )
+	{
+		R_FreeProgramPic( pic );
+		if( timestamps )
+		{
+			*timestamps = FILE_NOT_FOUND_TIMESTAMP;
+		}
+	}
 
 	src.FreeSource();
 }

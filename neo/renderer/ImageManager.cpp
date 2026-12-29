@@ -340,6 +340,9 @@ idImage* idImageManager::AllocStandaloneImage( const char* name )
 	}
 
 	idImage* image = new( TAG_IMAGE ) idImage( name );
+	// Standalone images (e.g. cinematic YUV/RGBA planes, _worldSplatAtlas) are populated
+	// programmatically via AllocImage()/SubImageUpload(), never loaded from disk by LoadDeferredImages().
+	image->DeferredPurgeImage();
 
 	return image;
 }
@@ -405,7 +408,8 @@ idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filte
 {
 	DeclMediaLookup();
 
-	if( !_name || !_name[0] || idStr::Icmp( _name, "default" ) == 0 || idStr::Icmp( _name, "_default" ) == 0 )
+	if( !_name || !_name[0] || idStr::Icmp( _name, "default" ) == 0 || idStr::Icmp( _name, "_default" ) == 0 ||
+		idStr::Icmp( _name, "_emptyName" ) == 0 || ( _name[0] == '}' && _name[1] == '\0' ) )
 	{
 		declManager->MediaPrint( "DEFAULTED\n" );
 		return globalImages->defaultImage;
@@ -441,76 +445,95 @@ idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filte
 	}
 	name.BackSlashesToSlashes();
 
-	// Resolve legacy _s -> _rmao upgrade in both production and dev modes before hash lookup/AllocImage
+	// Resolve legacy specular -> _rmao upgrade in both production and dev modes before hash lookup/AllocImage
 	// so every reference shares one idImage and imgName is never mutated during load.
-	if( cubeMap == CF_2D && usage == TD_SPECULAR && name.Find( '(' ) < 0 )
+	int precomputedHash = -1;
+	if( cubeMap == CF_2D && usage == TD_SPECULAR && name.Length() > 0 && name[0] != '_' && name.Find( '(' ) < 0 )
 	{
-		idStr rmaoName = name;
-		if( rmaoName.IStripTrailingOnce( "_s" ) )
+		const bool alreadyRmao = ( name.Length() >= 5 && idStr::Icmp( name.c_str() + name.Length() - 5, "_rmao" ) == 0 );
+		if( alreadyRmao )
 		{
-			rmaoName += "_rmao";
-			bool alreadyTracked = false;
-			bool foundRmao = false;
-			const int rmaoHash = rmaoName.FileNameHash();
-			for( int i = imageHash.First( rmaoHash ); i != -1; i = imageHash.Next( i ) )
+			usage = TD_SPECULAR_PBR_RMAO;
+		}
+		else
+		{
+			const bool stripS = ( name.Length() > 2 && name[ name.Length() - 3 ] != '/' && idStr::Icmp( name.c_str() + name.Length() - 2, "_s" ) == 0 );
+			const int stemLen = stripS ? ( name.Length() - 2 ) : name.Length();
+			if( stemLen + 5 < MAX_IMAGE_NAME )
 			{
-				const idImage* existing = images[i];
-				if( rmaoName.Icmp( existing->GetName() ) == 0 && existing->cubeFiles == cubeMap && existing->usage == TD_SPECULAR_PBR_RMAO )
-				{
-					foundRmao = true;
-					alreadyTracked = true;
-					break;
-				}
-			}
-			if( !alreadyTracked )
-			{
-				const int origHash = name.FileNameHash();
-				for( int i = imageHash.First( origHash ); i != -1; i = imageHash.Next( i ) )
+				idStrStatic< MAX_IMAGE_NAME > rmaoName;
+				rmaoName.CopyRange( name.c_str(), 0, stemLen );
+				rmaoName += "_rmao";
+				bool alreadyTracked = false;
+				bool foundRmao = false;
+				const int rmaoHash = rmaoName.FileNameHash();
+				int origHash = -1;
+				for( int i = imageHash.First( rmaoHash ); i != -1; i = imageHash.Next( i ) )
 				{
 					const idImage* existing = images[i];
-					if( name.Icmp( existing->GetName() ) == 0 && existing->cubeFiles == cubeMap && existing->usage == TD_SPECULAR && existing->filter == filter )
+					if( rmaoName.Icmp( existing->GetName() ) == 0 && existing->cubeFiles == cubeMap && existing->usage == TD_SPECULAR_PBR_RMAO )
 					{
+						foundRmao = true;
 						alreadyTracked = true;
 						break;
 					}
 				}
-			}
-			if( !alreadyTracked )
-			{
-				const bool rmaoMipFilter = ( rmaoName.Length() > 0 && rmaoName[0] != '_' ) && R_UseMipFilterFor2D( TD_SPECULAR_PBR_RMAO, cubeMap, filter );
-				for( int mode = rmaoMipFilter ? 1 : 0; mode >= 0; mode-- )
+				const bool rmaoMipFilter = R_UseMipFilterFor2D( TD_SPECULAR_PBR_RMAO, cubeMap, filter );
+				if( !alreadyTracked )
 				{
-					idStr probeGen = rmaoName;
-					idImage::GetGeneratedName( probeGen, TD_SPECULAR_PBR_RMAO, cubeMap, mode );
-					idStr binaryFileName;
-					idBinaryImage::GetGeneratedFileName( binaryFileName, probeGen.c_str() );
-					resolvedFile_t resolved;
-					if( fileSystem->LocateFile( binaryFileName, resolved, FSFLAG_SEARCH_DIRS ) )
+					origHash = name.FileNameHash();
+					for( int i = imageHash.First( origHash ); i != -1; i = imageHash.Next( i ) )
 					{
-						foundRmao = true;
-						break;
+						const idImage* existing = images[i];
+						if( name.Icmp( existing->GetName() ) == 0 && existing->cubeFiles == cubeMap && existing->usage == TD_SPECULAR
+								&& ( !rmaoMipFilter || R_UseMipFilterFor2D( TD_SPECULAR_PBR_RMAO, cubeMap, existing->filter ) ) )
+						{
+							alreadyTracked = true;
+							break;
+						}
 					}
 				}
-				if( !foundRmao && com_productionMode.GetInteger() == 0 )
+				if( !alreadyTracked )
 				{
-					static const char* const rmaoSourceExts[] = { ".png", ".tga", ".jpg", ".exr", ".hdr" };
-					for( const char* ext : rmaoSourceExts )
+					for( int mode = rmaoMipFilter ? 1 : 0; mode >= 0; mode-- )
 					{
-						idStrStatic< MAX_OSPATH > probeSrc = rmaoName;
-						probeSrc += ext;
+						idStrStatic< MAX_OSPATH * 2 > probeGen = rmaoName;
+						idImage::GetGeneratedName( probeGen, TD_SPECULAR_PBR_RMAO, cubeMap, mode );
+						idStrStatic< MAX_OSPATH * 2 > binaryFileName;
+						idBinaryImage::GetGeneratedFileName( binaryFileName, probeGen.c_str() );
 						resolvedFile_t resolved;
-						if( fileSystem->LocateFile( probeSrc, resolved, FSFLAG_SEARCH_DIRS ) )
+						if( fileSystem->LocateFile( binaryFileName, resolved, FSFLAG_SEARCH_DIRS ) )
 						{
 							foundRmao = true;
 							break;
 						}
 					}
+					if( !foundRmao && com_productionMode.GetInteger() == 0 )
+					{
+						static const char* const rmaoSourceExts[] = { ".png", ".tga", ".jpg", ".exr", ".hdr" };
+						for( const char* ext : rmaoSourceExts )
+						{
+							idStrStatic< MAX_OSPATH * 2 > probeSrc = rmaoName;
+							probeSrc += ext;
+							resolvedFile_t resolved;
+							if( fileSystem->LocateFile( probeSrc, resolved, FSFLAG_SEARCH_DIRS ) )
+							{
+								foundRmao = true;
+								break;
+							}
+						}
+					}
 				}
-			}
-			if( foundRmao && rmaoName.Length() < MAX_IMAGE_NAME )
-			{
-				name = rmaoName;
-				usage = TD_SPECULAR_PBR_RMAO;
+				if( foundRmao )
+				{
+					name = rmaoName;
+					usage = TD_SPECULAR_PBR_RMAO;
+					precomputedHash = rmaoHash;
+				}
+				else
+				{
+					precomputedHash = origHash;
+				}
 			}
 		}
 	}
@@ -519,7 +542,7 @@ idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filte
 	// see if the image is already loaded, unless we
 	// are in a reloadImages call
 	//
-	int hash = name.FileNameHash();
+	int hash = ( precomputedHash != -1 ) ? precomputedHash : name.FileNameHash();
 	for( int i = imageHash.First( hash ); i != -1; i = imageHash.Next( i ) )
 	{
 		idImage*	 image = images[i];
@@ -1006,17 +1029,19 @@ idImageManager::ExcludePreloadImage
 */
 bool idImageManager::ExcludePreloadImage( const char* name )
 {
-	idStrStatic< MAX_OSPATH > imgName = name;
-	imgName.ToLower();
-	if( imgName.Find( "newfonts/", false ) >= 0 )
+	if( name == NULL || name[0] == '\0' || name[0] == '_' || ( name[0] == '}' && name[1] == '\0' ) )
 	{
 		return true;
 	}
-	if( imgName.Find( "generated/swf/", false ) >= 0 )
+	if( idStr::FindText( name, "newfonts/", false ) >= 0 )
 	{
 		return true;
 	}
-	if( imgName.Find( "/loadscreens/", false ) >= 0 )
+	if( idStr::FindText( name, "generated/swf/", false ) >= 0 )
+	{
+		return true;
+	}
+	if( idStr::FindText( name, "/loadscreens/", false ) >= 0 )
 	{
 		return true;
 	}

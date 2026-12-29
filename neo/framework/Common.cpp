@@ -1617,18 +1617,22 @@ void idCommonLocal::Init( int argc, const char* const* argv, const char* cmdline
 		// RB begin
 #if defined(USE_DOOMCLASSIC)
 		// Initialize support for Doom classic.
-		doomClassicMaterial = declManager->FindMaterial( "_doomClassic" );
-		idImage* image = globalImages->GetImage( "_doomClassic" );
-		if( image != NULL )
+		// Register procedural image BEFORE FindMaterial("_doomClassic") so the implicit
+		// material reuses it without probing disk, and LoadDeferredImages()/reloadImages
+		// allocate and regenerate it cleanly via generatorFunction.
+		struct DoomClassicImageGenerator
 		{
-			idImageOpts opts;
-			opts.format = FMT_RGBA8;
-			opts.colorFormat = CFM_DEFAULT;
-			opts.width = DOOMCLASSIC_RENDERWIDTH;
-			opts.height = DOOMCLASSIC_RENDERHEIGHT;
-			opts.numLevels = 1;
-			image->AllocImage( opts, TF_LINEAR, TR_REPEAT );
-		}
+			static void R_DoomClassicImage( idImage* image, nvrhi::ICommandList* commandList )
+			{
+				// Upload a 1x1 opaque black placeholder (validly initialized/transitioned at negligible VRAM).
+				// When Doom Classic runs, UploadScratch(data, DOOMCLASSIC_RENDERWIDTH, DOOMCLASSIC_RENDERHEIGHT)
+				// sees 1 != DOOMCLASSIC_RENDERWIDTH, sets opts.isDynamic = true, and reallocates for dynamic ring rotation.
+				const byte black[4] = { 0, 0, 0, 255 };
+				image->GenerateImage( black, 1, 1, TF_LINEAR, TR_REPEAT, TD_LOOKUP_TABLE_RGBA, commandList );
+			}
+		};
+		globalImages->ImageFromFunction( "_doomClassic", &DoomClassicImageGenerator::R_DoomClassicImage );
+		doomClassicMaterial = declManager->FindMaterial( "_doomClassic" );
 #endif
 		// RB end
 
