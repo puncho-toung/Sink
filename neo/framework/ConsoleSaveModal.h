@@ -39,6 +39,8 @@ struct conDirEntry_t
 	uint64		size;
 	ID_TIME_T	mtime;
 	bool		isDir;
+	char		sizeStr[ 24 ];
+	char		mtimeStr[ 24 ];
 };
 
 class idConsoleSaveModal
@@ -60,6 +62,13 @@ public:
 	bool		Draw( const idConsoleLog& sessionLog, idSysMutex& consoleMutex, idStr& outToastMsg, bool& outToastIsError );
 
 private:
+	enum conSaveSortCol_t
+	{
+		CON_SAVE_SORT_NAME = 0,
+		CON_SAVE_SORT_SIZE = 1,
+		CON_SAVE_SORT_MTIME = 2
+	};
+
 	void		RefreshQuickPaths();
 	void		NavigateTo( const char* dirPath );
 	void		NavigateUp();
@@ -81,9 +90,9 @@ private:
 	bool		scopeWarnHitchOnly;
 	bool		confirmOverwrite;
 	bool		dirNotCreatedYet;
-	bool		dirInputDirty;
-	bool		sortBySize;
-	bool		sortAscending;
+	bool				dirInputDirty;
+	conSaveSortCol_t	sortColumn;
+	bool				sortAscending;
 
 	idStr		currentDir;
 	char		dirInput[ 1024 ];
@@ -103,6 +112,7 @@ private:
 #endif
 
 	idList<conDirEntry_t>	entries;
+	idList<int>				sortOrderScratch;
 };
 
 #endif /* !__CONSOLE_SAVE_MODAL_H__ */

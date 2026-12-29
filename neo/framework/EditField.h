@@ -45,6 +45,8 @@ typedef struct autoComplete_s
 	int				length;
 	char			completionString[MAX_EDIT_LINE];
 	char			currentMatch[MAX_EDIT_LINE];
+	int				completionStringLen;
+	int				currentMatchLen;
 	int				matchCount;
 	int				matchIndex;
 	int				findMatchIndex;
@@ -67,11 +69,15 @@ public:
 	void			CharEvent( int c );
 	void			KeyDownEvent( int key );
 	void			Paste();
+	void			InsertText( const char* text );
 	char* 			GetBuffer();
+	const char*		GetBuffer() const;
 	void			Draw( int x, int y, int width, bool showCursor );
 	void			SetBuffer( const char* buffer );
 
 private:
+	void			ClampCursorAndScroll();
+
 	int				cursor;
 	int				scroll;
 	int				widthInChars;

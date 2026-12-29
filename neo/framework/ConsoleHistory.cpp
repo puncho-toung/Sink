@@ -28,79 +28,369 @@ If you have questions concerning this license or the applicable additional terms
 #include "precompiled.h"
 #pragma hdrstop
 #include "ConsoleHistory.h"
+#include "AtomicFileStage.h"
 
 idConsoleHistory consoleHistory;
 
 const char* HISTORY_FILE_NAME = "consoleHistory.txt";
+static const int HISTORY_FLUSH_DEBOUNCE_MS = 1500;
+
+/*
+========================
+TrimHistoryLine
+UTF-8 safe trim of leading and trailing ASCII whitespace / control bytes (<= 0x20).
+========================
+*/
+static void TrimHistoryLine( const char* in, idStr& out )
+{
+	if( in == NULL )
+	{
+		out.Clear();
+		return;
+	}
+
+	int start = 0;
+	while( in[ start ] != '\0' && ( unsigned char )in[ start ] <= 0x20 )
+	{
+		start++;
+	}
+
+	int end = start;
+	while( in[ end ] != '\0' )
+	{
+		end++;
+	}
+
+	while( end > start && ( unsigned char )in[ end - 1 ] <= 0x20 )
+	{
+		end--;
+	}
+
+	if( end <= start )
+	{
+		out.Clear();
+		return;
+	}
+
+	out.CopyRange( in, start, end );
+}
+
+/*
+========================
+FindSubstringCaseInsensitive
+UTF-8 safe ASCII case-insensitive substring search returning match byte offset or -1.
+========================
+*/
+static int FindSubstringCaseInsensitive( const char* haystack, int haystackLen, const char* needle, int needleLen )
+{
+	if( needleLen <= 0 )
+	{
+		return 0;
+	}
+	if( needleLen > haystackLen )
+	{
+		return -1;
+	}
+
+	const int lastStart = haystackLen - needleLen;
+	for( int i = 0; i <= lastStart; i++ )
+	{
+		int j = 0;
+		for( ; j < needleLen; j++ )
+		{
+			if( idStr::ToLower( haystack[ i + j ] ) != idStr::ToLower( needle[ j ] ) )
+			{
+				break;
+			}
+		}
+		if( j == needleLen )
+		{
+			return i;
+		}
+	}
+	return -1;
+}
+
+/*
+========================
+idConsoleHistory::RebuildRecentVerbHashUnlocked
+========================
+*/
+void idConsoleHistory::RebuildRecentVerbHashUnlocked()
+{
+	recentVerbHash.Clear();
+	for( int offset = 0; offset < count; offset++ )
+	{
+		const int slot = SlotFromNewest( offset );
+		const char* entry = historyLines[ slot ].c_str();
+		int tokLen = 0;
+		while( entry[ tokLen ] != '\0' && ( unsigned char )entry[ tokLen ] > 0x20 )
+		{
+			tokLen++;
+		}
+		if( tokLen <= 0 )
+		{
+			continue;
+		}
+
+		const int key = recentVerbHash.GenerateKey( idStr::IHash( entry, tokLen ) );
+		bool exists = false;
+		for( int existingSlot = recentVerbHash.First( key ); existingSlot != idHashIndex::NULL_INDEX; existingSlot = recentVerbHash.Next( existingSlot ) )
+		{
+			const char* existing = historyLines[ existingSlot ].c_str();
+			int existingTokLen = 0;
+			while( existing[ existingTokLen ] != '\0' && ( unsigned char )existing[ existingTokLen ] > 0x20 )
+			{
+				existingTokLen++;
+			}
+			if( existingTokLen == tokLen && idStr::Icmpn( existing, entry, tokLen ) == 0 )
+			{
+				exists = true;
+				break;
+			}
+		}
+		if( !exists )
+		{
+			recentVerbHash.Add( key, slot );
+		}
+	}
+}
+
+/*
+========================
+idConsoleHistory::AddToHistoryUnlocked
+========================
+*/
+void idConsoleHistory::AddToHistoryUnlocked( const char* line, bool markDirty, bool rebuildVerbHash )
+{
+	idStr trimmed;
+	TrimHistoryLine( line, trimmed );
+	if( trimmed.IsEmpty() )
+	{
+		return;
+	}
+
+	// Scan newest..oldest for an exact duplicate to promote (MRU deduplication)
+	int foundOffset = -1;
+	for( int offset = 0; offset < count; offset++ )
+	{
+		const int slot = SlotFromNewest( offset );
+		if( historyLines[ slot ].Cmp( trimmed.c_str() ) == 0 )
+		{
+			foundOffset = offset;
+			break;
+		}
+	}
+
+	if( foundOffset == 0 )
+	{
+		// Already newest entry; reset navigation without dirtying persistence
+		ResetNavigationUnlocked();
+		return;
+	}
+
+	if( foundOffset > 0 )
+	{
+		// Shift entries [foundOffset - 1 .. 0] one step older and place trimmed at newest slot
+		for( int k = foundOffset - 1; k >= 0; k-- )
+		{
+			historyLines[ SlotFromNewest( k + 1 ) ] = historyLines[ SlotFromNewest( k ) ];
+		}
+		historyLines[ SlotFromNewest( 0 ) ] = trimmed;
+	}
+	else
+	{
+		historyLines[ writePos & ( uint32 )( COMMAND_HISTORY - 1 ) ] = trimmed;
+		writePos++;
+		if( count < COMMAND_HISTORY )
+		{
+			count++;
+		}
+	}
+
+	dirtyGeneration++;
+	if( rebuildVerbHash )
+	{
+		RebuildRecentVerbHashUnlocked();
+	}
+	ResetNavigationUnlocked();
+
+	if( markDirty )
+	{
+		if( !dirty )
+		{
+			dirtySinceMs = ( uint32 )Sys_Milliseconds();
+			dirty = true;
+		}
+	}
+}
 
 /*
 ========================
 idConsoleHistory::AddToHistory
 ========================
 */
-void idConsoleHistory::AddToHistory( const char* line, bool writeHistoryFile )
+void idConsoleHistory::AddToHistory( const char* line, bool markDirty )
 {
-	// empty lines never modify history
-	if( line == NULL )
-	{
-		return;
-	}
-	const char* s;
-	for( s = line; *s != '\0'; s++ )
-	{
-		if( *s > ' ' )
-		{
-			break;
-		}
-	}
-	if( *s == '\0' )
+	idScopedCriticalSection lock( mutex );
+	AddToHistoryUnlocked( line, markDirty, true );
+}
+
+/*
+========================
+idConsoleHistory::FlushIfDirty
+========================
+*/
+void idConsoleHistory::FlushIfDirty( bool force )
+{
+	if( fileSystem == NULL || !fileSystem->IsInitialized() )
 	{
 		return;
 	}
 
-	// repeating the last command doesn't add to the list
-	if( historyLines[( numHistory - 1 ) & ( COMMAND_HISTORY - 1 )].Icmp( line ) == 0 )
+	idStr content;
+	uint32 snapshotGen = 0;
 	{
-		if( historyLines[returnLine & ( COMMAND_HISTORY - 1 )].Icmp( line ) == 0 )
+		idScopedCriticalSection lock( mutex );
+		if( !dirty )
 		{
-			// the command was retrieved from the history, so
-			// move the up point down so that up arrow will retrieve the same
-			// command again.
-			upPoint = returnLine;
+			return;
 		}
-		else
+		if( !force && ( ( uint32 )Sys_Milliseconds() - dirtySinceMs ) < ( uint32 )HISTORY_FLUSH_DEBOUNCE_MS )
 		{
-			// the command was typed again, so leave the up/down points alone
+			return;
 		}
-		return;
-	}
-	// If we had previously retrieved older history commands with
-	// up arrow, the up/down point will be reset to the end where
-	// this command is added.
-	upPoint = numHistory;
-	returnLine = numHistory;
-	downPoint = numHistory + 1;
-//	//mem.PushHeap();	// go to the system heap, not the current map heap
-	historyLines[numHistory & ( COMMAND_HISTORY - 1 )] = line;
-//	//mem.PopHeap();
-	numHistory++;
 
-	// write the history file to disk
-	if( writeHistoryFile )
+		int totalLen = 0;
+		for( int offset = count - 1; offset >= 0; offset-- )
+		{
+			totalLen += historyLines[ SlotFromNewest( offset ) ].Length() + 1;
+		}
+
+		if( totalLen + 1 > STR_ALLOC_BASE )
+		{
+			content.ReAllocate( totalLen + 1, false );
+			content[ 0 ] = '\0';
+		}
+		for( int offset = count - 1; offset >= 0; offset-- )
+		{
+			content.Append( historyLines[ SlotFromNewest( offset ) ] );
+			content.Append( '\n' );
+		}
+		snapshotGen = dirtyGeneration;
+	}
+
+	bool committed = false;
+	idAtomicFileStage stage;
+	if( stage.BeginRelative( HISTORY_FILE_NAME, "fs_savepath", false ) )
 	{
-		idFile* f = fileSystem->OpenFileWrite( HISTORY_FILE_NAME );
+		idFile* f = stage.GetFile();
 		if( f != NULL )
 		{
-			for( int i = numHistory - COMMAND_HISTORY; i < numHistory; i++ )
+			const int written = ( content.Length() > 0 )
+								? f->Write( content.c_str(), content.Length() )
+								: 0;
+			if( written == content.Length() && stage.Commit() )
 			{
-				if( i < 0 )
-				{
-					continue;
-				}
-				f->Printf( "%s\n", historyLines[i & ( COMMAND_HISTORY - 1 )].c_str() );
+				committed = true;
 			}
-			delete f;
 		}
+		if( !committed )
+		{
+			stage.Abort();
+		}
+	}
+
+	{
+		idScopedCriticalSection lock( mutex );
+		if( committed )
+		{
+			if( dirtyGeneration == snapshotGen )
+			{
+				dirty = false;
+			}
+		}
+		else if( !force )
+		{
+			dirtySinceMs = ( uint32 )Sys_Milliseconds();
+		}
+	}
+}
+
+/*
+========================
+idConsoleHistory::Navigate
+========================
+*/
+bool idConsoleHistory::Navigate( bool backward, const char* liveBuffer, int cursorByte, idStr& outLine )
+{
+	idScopedCriticalSection lock( mutex );
+	if( count == 0 )
+	{
+		return false;
+	}
+
+	if( backward )
+	{
+		const bool wasNotNavigating = ( navOffset < 0 );
+		if( wasNotNavigating )
+		{
+			unsentDraft = ( liveBuffer != NULL ) ? liveBuffer : "";
+			const int prefixLen = idMath::ClampInt( 0, unsentDraft.Length(), cursorByte );
+			int pStart = 0;
+			while( pStart < prefixLen && ( unsigned char )unsentDraft[ pStart ] <= 0x20 )
+			{
+				pStart++;
+			}
+			if( pStart < prefixLen )
+			{
+				navPrefix.CopyRange( unsentDraft.c_str(), pStart, prefixLen );
+			}
+			else
+			{
+				navPrefix.Clear();
+			}
+		}
+
+		for( int cand = navOffset + 1; cand < count; cand++ )
+		{
+			const idStr& entry = historyLines[ SlotFromNewest( cand ) ];
+			if( navPrefix.IsEmpty() || entry.Icmpn( navPrefix.c_str(), navPrefix.Length() ) == 0 )
+			{
+				navOffset = cand;
+				outLine = entry;
+				return true;
+			}
+		}
+
+		if( wasNotNavigating )
+		{
+			ResetNavigationUnlocked();
+		}
+		return false;
+	}
+	else
+	{
+		if( navOffset < 0 )
+		{
+			return false;
+		}
+
+		for( int cand = navOffset - 1; cand >= 0; cand-- )
+		{
+			const idStr& entry = historyLines[ SlotFromNewest( cand ) ];
+			if( navPrefix.IsEmpty() || entry.Icmpn( navPrefix.c_str(), navPrefix.Length() ) == 0 )
+			{
+				navOffset = cand;
+				outLine = entry;
+				return true;
+			}
+		}
+
+		// Stepped past newest matching entry: restore unsent draft
+		outLine = unsentDraft;
+		ResetNavigationUnlocked();
+		return true;
 	}
 }
 
@@ -111,36 +401,200 @@ idConsoleHistory::RetrieveFromHistory
 */
 idStr idConsoleHistory::RetrieveFromHistory( bool backward )
 {
-	// if there are no commands in the history
-	if( numHistory == 0 )
+	idStr out;
+	if( !Navigate( backward, "", 0, out ) )
 	{
 		return idStr( "" );
 	}
-	// move the history point
-	if( backward )
+	return out;
+}
+
+/*
+========================
+idConsoleHistory::ResetNavigationUnlocked
+========================
+*/
+void idConsoleHistory::ResetNavigationUnlocked()
+{
+	navOffset = -1;
+	unsentDraft.Clear();
+	navPrefix.Clear();
+}
+
+/*
+========================
+idConsoleHistory::ResetNavigation
+========================
+*/
+void idConsoleHistory::ResetNavigation()
+{
+	idScopedCriticalSection lock( mutex );
+	ResetNavigationUnlocked();
+}
+
+/*
+========================
+idConsoleHistory::IsNavigating
+========================
+*/
+bool idConsoleHistory::IsNavigating() const
+{
+	idScopedCriticalSection lock( mutex );
+	return navOffset >= 0;
+}
+
+/*
+========================
+idConsoleHistory::Num
+========================
+*/
+int idConsoleHistory::Num() const
+{
+	idScopedCriticalSection lock( mutex );
+	return count;
+}
+
+/*
+========================
+idConsoleHistory::GetFromNewest
+========================
+*/
+idStr idConsoleHistory::GetFromNewest( int offsetFromNewest ) const
+{
+	idScopedCriticalSection lock( mutex );
+	if( offsetFromNewest < 0 || offsetFromNewest >= count )
 	{
-		if( upPoint < numHistory - COMMAND_HISTORY || upPoint < 0 )
-		{
-			return idStr( "" );
-		}
-		returnLine = upPoint;
-		downPoint = upPoint + 1;
-		upPoint--;
+		return idStr( "" );
 	}
-	else
+	return historyLines[ SlotFromNewest( offsetFromNewest ) ];
+}
+
+/*
+========================
+idConsoleHistory::FindReverseMatch
+========================
+*/
+int idConsoleHistory::FindReverseMatch( const char* query, int startOffset, int& outMatchPos ) const
+{
+	idScopedCriticalSection lock( mutex );
+	outMatchPos = -1;
+	if( count <= 0 )
 	{
-		if( downPoint >= numHistory )
-		{
-			// DG: without this you'll get the last-but-one command when pressing UP
-			upPoint = downPoint - 1;
-			// DG end
-			return idStr( "" );
-		}
-		returnLine = downPoint;
-		upPoint = downPoint - 1;
-		downPoint++;
+		return -1;
 	}
-	return historyLines[returnLine & ( COMMAND_HISTORY - 1 )];
+	if( startOffset < 0 )
+	{
+		startOffset = 0;
+	}
+	if( startOffset >= count )
+	{
+		return -1;
+	}
+	if( query == NULL || query[ 0 ] == '\0' )
+	{
+		outMatchPos = 0;
+		return startOffset;
+	}
+
+	const int queryLen = idStr::Length( query );
+	for( int offset = startOffset; offset < count; offset++ )
+	{
+		const idStr& entry = historyLines[ SlotFromNewest( offset ) ];
+		const int pos = FindSubstringCaseInsensitive( entry.c_str(), entry.Length(), query, queryLen );
+		if( pos >= 0 )
+		{
+			outMatchPos = pos;
+			return offset;
+		}
+	}
+	return -1;
+}
+
+/*
+========================
+idConsoleHistory::GatherMatches
+========================
+*/
+int idConsoleHistory::GatherMatches( const char* query, int maxResults, idList<int>& outOffsets ) const
+{
+	idScopedCriticalSection lock( mutex );
+	outOffsets.SetNum( 0 );
+	if( count <= 0 || maxResults <= 0 )
+	{
+		return 0;
+	}
+
+	const bool matchAll = ( query == NULL || query[ 0 ] == '\0' );
+	const int queryLen = matchAll ? 0 : idStr::Length( query );
+
+	for( int offset = 0; offset < count && outOffsets.Num() < maxResults; offset++ )
+	{
+		if( matchAll )
+		{
+			outOffsets.Append( offset );
+		}
+		else
+		{
+			const idStr& entry = historyLines[ SlotFromNewest( offset ) ];
+			if( FindSubstringCaseInsensitive( entry.c_str(), entry.Length(), query, queryLen ) >= 0 )
+			{
+				outOffsets.Append( offset );
+			}
+		}
+	}
+	return outOffsets.Num();
+}
+
+/*
+========================
+idConsoleHistory::WasRecentlyUsed
+========================
+*/
+bool idConsoleHistory::WasRecentlyUsed( const char* tokenFirstWord ) const
+{
+	idScopedCriticalSection lock( mutex );
+	if( count <= 0 || tokenFirstWord == NULL )
+	{
+		return false;
+	}
+
+	int start = 0;
+	while( tokenFirstWord[ start ] != '\0' && ( unsigned char )tokenFirstWord[ start ] <= 0x20 )
+	{
+		start++;
+	}
+	int end = start;
+	while( tokenFirstWord[ end ] != '\0' )
+	{
+		end++;
+	}
+	while( end > start && ( unsigned char )tokenFirstWord[ end - 1 ] <= 0x20 )
+	{
+		end--;
+	}
+
+	const int needleLen = end - start;
+	if( needleLen <= 0 )
+	{
+		return false;
+	}
+
+	const char* needle = tokenFirstWord + start;
+	const int key = recentVerbHash.GenerateKey( idStr::IHash( needle, needleLen ) );
+	for( int slot = recentVerbHash.First( key ); slot != idHashIndex::NULL_INDEX; slot = recentVerbHash.Next( slot ) )
+	{
+		const char* entry = historyLines[ slot ].c_str();
+		int tokLen = 0;
+		while( entry[ tokLen ] != '\0' && ( unsigned char )entry[ tokLen ] > 0x20 )
+		{
+			tokLen++;
+		}
+		if( tokLen == needleLen && idStr::Icmpn( entry, needle, tokLen ) == 0 )
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 /*
@@ -150,20 +604,61 @@ idConsoleHistory::LoadHistoryFile
 */
 void idConsoleHistory::LoadHistoryFile()
 {
-	idLexer lex;
-	if( lex.LoadFile( HISTORY_FILE_NAME, false ) )
+	if( fileSystem == NULL || !fileSystem->IsInitialized() )
 	{
-		while( 1 )
+		return;
+	}
+
+	void* buf = NULL;
+	const int len = fileSystem->ReadFile( HISTORY_FILE_NAME, &buf );
+	if( len > 0 && buf != NULL )
+	{
+		static const int MAX_HISTORY_LINE_LEN = 1024;
+		idScopedCriticalSection lock( mutex );
+		const char* data = static_cast<const char*>( buf );
+		idStr line;
+		int pos = 0;
+		while( pos < len )
 		{
-			idStr	line;
-			lex.ParseCompleteLine( line );
-			if( line.IsEmpty() )
+			int end = pos;
+			while( end < len && data[ end ] != '\n' && data[ end ] != '\0' )
 			{
-				break;
+				end++;
 			}
-			line.StripTrailingWhitespace();	// remove the \n
-			AddToHistory( line, false );
+
+			int lineEnd = end;
+			while( lineEnd > pos && data[ lineEnd - 1 ] == '\r' )
+			{
+				lineEnd--;
+			}
+
+			if( lineEnd - pos > MAX_HISTORY_LINE_LEN )
+			{
+				lineEnd = pos + MAX_HISTORY_LINE_LEN;
+			}
+
+			if( lineEnd > pos )
+			{
+				line.CopyRange( data, pos, lineEnd );
+				AddToHistoryUnlocked( line.c_str(), false, false );
+			}
+
+			// If terminated by embedded NUL, discard remainder of that corrupted line until '\n'.
+			if( end < len && data[ end ] == '\0' )
+			{
+				while( end < len && data[ end ] != '\n' )
+				{
+					end++;
+				}
+			}
+			pos = end + 1;
 		}
+		RebuildRecentVerbHashUnlocked();
+	}
+
+	if( buf != NULL )
+	{
+		fileSystem->FreeFile( buf );
 	}
 }
 
@@ -174,18 +669,41 @@ idConsoleHistory::PrintHistory
 */
 void idConsoleHistory::PrintHistory()
 {
-	for( int i = numHistory - COMMAND_HISTORY; i < numHistory; i++ )
+	idList<idStr> snapshot;
 	{
-		if( i < 0 )
+		idScopedCriticalSection lock( mutex );
+		snapshot.SetGranularity( 64 );
+		snapshot.SetNum( count );
+		for( int i = 0; i < count; i++ )
 		{
-			continue;
+			const int offset = count - 1 - i;
+			snapshot[ i ] = historyLines[ SlotFromNewest( offset ) ];
 		}
-		idLib::Printf( "%c%c%c%4i: %s\n",
-					   i == upPoint ? 'U' : ' ',
-					   i == downPoint ? 'D' : ' ',
-					   i == returnLine ? 'R' : ' ',
-					   i, historyLines[i & ( COMMAND_HISTORY - 1 )].c_str() );
 	}
+	for( int i = 0; i < snapshot.Num(); i++ )
+	{
+		idLib::Printf( "%4i: %s\n", i + 1, snapshot[ i ].c_str() );
+	}
+}
+
+/*
+========================
+idConsoleHistory::ClearHistoryUnlocked
+========================
+*/
+void idConsoleHistory::ClearHistoryUnlocked()
+{
+	for( int i = 0; i < COMMAND_HISTORY; i++ )
+	{
+		historyLines[ i ].Clear();
+	}
+	writePos = 0;
+	dirtyGeneration++;
+	count = 0;
+	dirty = false;
+	dirtySinceMs = 0;
+	ResetNavigationUnlocked();
+	recentVerbHash.Clear();
 }
 
 /*
@@ -193,12 +711,34 @@ void idConsoleHistory::PrintHistory()
 idConsoleHistory::ClearHistory
 ========================
 */
-void idConsoleHistory::ClearHistory()
+void idConsoleHistory::ClearHistory( bool removeDiskFile )
 {
-	upPoint = 0;
-	downPoint = 0;
-	returnLine = 0;
-	numHistory = 0;
+	{
+		idScopedCriticalSection lock( mutex );
+		ClearHistoryUnlocked();
+	}
+
+	if( removeDiskFile && fileSystem != NULL && fileSystem->IsInitialized() )
+	{
+		fileSystem->RemoveFile( HISTORY_FILE_NAME );
+	}
+}
+
+/*
+========================
+idConsoleHistory::Shutdown
+========================
+*/
+void idConsoleHistory::Shutdown()
+{
+	FlushIfDirty( true );
+	{
+		idScopedCriticalSection lock( mutex );
+		ClearHistoryUnlocked();
+		recentVerbHash.Free();
+		unsentDraft.Clear();
+		navPrefix.Clear();
+	}
 }
 
 /*
@@ -218,5 +758,5 @@ clearHistory
 */
 CONSOLE_COMMAND_SHIP( clearHistory, "Clears the console history", 0 )
 {
-	consoleHistory.ClearHistory();
+	consoleHistory.ClearHistory( true );
 }

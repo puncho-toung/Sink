@@ -59,6 +59,8 @@ struct conLogChunk_t
 	uint32		used;
 	uint32		capacity;
 	uint32		lineCount;
+	uint32		maxVisLen;
+	uint32		maxWarnVisLen;
 	uint64		chunkId;
 };
 
@@ -195,6 +197,46 @@ public:
 		return ( size_t )cap * sizeof( T );
 	}
 
+	void ShrinkToFit( uint32 minCap )
+	{
+		if( data == NULL || cap <= minCap || count > ( cap / 4 ) )
+		{
+			return;
+		}
+		const uint32 need = ( count * 2u > minCap ) ? ( count * 2u ) : minCap;
+		uint32 targetCap = 16;
+		while( targetCap < need && targetCap < cap )
+		{
+			if( targetCap >= ( 1u << 30 ) )
+			{
+				return;
+			}
+			targetCap <<= 1;
+		}
+		if( targetCap >= cap )
+		{
+			return;
+		}
+		T* newData = ( T* )Mem_Alloc( ( size_t )targetCap * sizeof( T ), TAG_SYSTEM );
+		if( newData == NULL )
+		{
+			return;
+		}
+		if( count > 0 )
+		{
+			const uint32 firstPart = ( count < ( cap - head ) ) ? count : ( cap - head );
+			memcpy( newData, data + head, ( size_t )firstPart * sizeof( T ) );
+			if( count > firstPart )
+			{
+				memcpy( newData + firstPart, data, ( size_t )( count - firstPart ) * sizeof( T ) );
+			}
+		}
+		Mem_Free( data );
+		data = newData;
+		cap = targetCap;
+		head = 0;
+	}
+
 private:
 	idConRingBuf( const idConRingBuf& );
 	idConRingBuf& operator=( const idConRingBuf& );
@@ -255,9 +297,10 @@ public:
 
 	void			AppendText( const char* txt, size_t maxBytes );
 	void			ClearView();
+	bool			EnforceBudget( size_t maxBytes );
 
-	// Classify a NUL-terminated raw line (which may contain Doom ^X color codes and optional timestamp).
-	// outMultiLineCarryFlags receives flags that should carry across '\n' within the same AppendText() call.
+	// Classify a raw line slice [line, line + len) (does not require NUL termination; may contain Doom ^X color codes and optional timestamp).
+	// outMultiLineCarryFlags receives flags that carry across '\n' within the same AppendText() call (and into an unterminated partial continuation until its '\n').
 	static uint8	ClassifyLine( const char* line, uint32 len, uint8& outMultiLineCarryFlags );
 
 	uint64			GetBaseSeq() const { return baseSeq; }
@@ -289,6 +332,7 @@ public:
 	uint32			GetViewWarnStartIdx() const { return viewWarnStartIdx; }
 	uint64			GetWarnHitchSeqAt( uint32 idx ) const { return warnHitchSeqs[ idx ]; }
 	uint32			LowerBoundWarnSeq( uint64 targetSeq ) const;
+	uint32			GetMaxCommittedVisLen( uint64 fromSeq, bool warnHitchOnly = false ) const;
 
 	// O(1) lookup by sequence number (supports committed [baseSeq, nextSeq) and optional pending line at nextSeq).
 	bool			GetLineBySeq( uint64 seq, conLogLine_t& outLine, const char*& outText ) const;
@@ -304,9 +348,10 @@ private:
 
 	static void		ComputeBudgets( size_t maxBytes, size_t& outMaxChunkBytes, uint32& outMaxLines );
 
-	void			CommitPendingLine( size_t maxBytes );
+	void			CommitPendingLine( size_t maxBytes, bool clearInheritedCarry = false );
 	bool			EnsureChunkSpace( uint32 neededBytes, size_t maxBytes );
 	void			EvictOldestChunk();
+	bool			EvictFrontLinesToCap( uint32 maxLines );
 	void			RecomputeViewWarnStartIdx();
 
 	idConRingBuf<conLogChunk_t>	chunks;
@@ -334,6 +379,7 @@ private:
 	uint8			activeColor;
 	bool			pendingCR;
 	uint8			pendingMultiLineFlags;
+	uint8			pendingFlags;
 };
 
 /*
@@ -364,6 +410,7 @@ private:
 	idConsoleWrapCache& operator=( const idConsoleWrapCache& );
 
 	void					CompactFront();
+	void					ShrinkIfOversized();
 	void					PushRow( const conVisualRow_t& row );
 	void					AppendRowsForLine( const conLogLine_t& line, const char* text, uint32 maxCols, bool wordWrap );
 
@@ -372,6 +419,7 @@ private:
 	uint32					rowCap;
 	uint32					firstRow;
 	uint32					committedRowCount;
+	uint32					committedMaxVisLen;
 	uint32					maxVisLen;
 	uint64					fullRebuildCount;
 

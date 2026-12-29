@@ -1123,16 +1123,83 @@ const char* Sys_EXEPath()
 Sys_ListFiles
 ==============
 */
-static void ListFilesRecursive( const wchar_t* baseDir, const wchar_t* pattern, idStrList& list, size_t baseLen )
+int Sys_ListFiles( const char* directory, const char* extension, idStrList& list )
 {
-	wchar_t searchPath[MAX_OSPATH];
-	swprintf( searchPath, MAX_OSPATH, L"%s\\*", baseDir );
+	list.Clear();
+
+	if( directory == NULL || directory[0] == '\0' )
+	{
+		return -1;
+	}
+
+	// RB: support paths longer than 260 characters
+	wchar_t* wDir = MakeWindowsLongPathW( directory );
+	if( !wDir )
+	{
+		return -1;
+	}
+
+	const bool dironly = ( extension != NULL && extension[0] == '/' && extension[1] == '\0' );
+
+	const size_t wDirLen = wcslen( wDir );
+	const size_t searchPathCap = wDirLen + 3;
+	wchar_t* searchPath = ( wchar_t* )malloc( searchPathCap * sizeof( wchar_t ) );
+	if( !searchPath )
+	{
+		free( wDir );
+		return -1;
+	}
+
+	if( wDirLen > 0 && wDir[wDirLen - 1] == L'\\' )
+	{
+		swprintf( searchPath, searchPathCap, L"%s*", wDir );
+	}
+	else
+	{
+		swprintf( searchPath, searchPathCap, L"%s\\*", wDir );
+	}
+
+	wchar_t* wPattern = NULL;
+	if( !dironly )
+	{
+		idStr extPattern = "*";
+		if( extension != NULL && extension[0] != '\0' )
+		{
+			extPattern += extension;
+		}
+
+		// convert extension pattern to wide string
+		const int extLen = MultiByteToWideChar( CP_UTF8, 0, extPattern.c_str(), -1, NULL, 0 );
+		if( extLen <= 0 )
+		{
+			free( searchPath );
+			free( wDir );
+			return -1;
+		}
+		wPattern = ( wchar_t* )malloc( ( size_t )extLen * sizeof( wchar_t ) );
+		if( !wPattern )
+		{
+			free( searchPath );
+			free( wDir );
+			return -1;
+		}
+		if( MultiByteToWideChar( CP_UTF8, 0, extPattern.c_str(), -1, wPattern, extLen ) <= 0 )
+		{
+			free( wPattern );
+			free( searchPath );
+			free( wDir );
+			return -1;
+		}
+	}
 
 	WIN32_FIND_DATAW findData;
 	HANDLE hFind = FindFirstFileW( searchPath, &findData );
 	if( hFind == INVALID_HANDLE_VALUE )
 	{
-		return;
+		free( wPattern );
+		free( searchPath );
+		free( wDir );
+		return -1;
 	}
 
 	do
@@ -1142,121 +1209,31 @@ static void ListFilesRecursive( const wchar_t* baseDir, const wchar_t* pattern, 
 			continue;
 		}
 
-		wchar_t fullPath[MAX_OSPATH];
-		swprintf( fullPath, MAX_OSPATH, L"%s\\%s", baseDir, findData.cFileName );
-
-		bool isDir = ( findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) != 0;
-
-		if( isDir )
+		const bool isDir = ( findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) != 0;
+		if( dironly != isDir )
 		{
-			ListFilesRecursive( fullPath, pattern, list, baseLen );
+			continue;
 		}
-		else if( PathMatchSpecW( findData.cFileName, pattern ) )
+
+		if( !dironly && !PathMatchSpecW( findData.cFileName, wPattern ) )
 		{
-			char utf8Name[MAX_OSPATH];
-			int len = WideCharToMultiByte( CP_UTF8, 0, fullPath + baseLen, -1, utf8Name, sizeof( utf8Name ), NULL, NULL );
-			if( len > 0 )
-			{
-				list.Append( utf8Name );
-			}
+			continue;
+		}
+
+		char utf8Name[MAX_PATH * 4];
+		const int len = WideCharToMultiByte( CP_UTF8, 0, findData.cFileName, -1, utf8Name, sizeof( utf8Name ), NULL, NULL );
+		if( len > 0 )
+		{
+			list.Append( utf8Name );
 		}
 	}
 	while( FindNextFileW( hFind, &findData ) );
 
 	FindClose( hFind );
-}
-
-
-int Sys_ListFiles( const char* directory, const char* extension, idStrList& list )
-{
-#if 0
-	idStr		search;
-	struct _finddata_t findinfo;
-	// RB: 64 bit fixes, changed int to intptr_t
-	intptr_t	findhandle;
-	// RB end
-	int			flag;
-
-	if( !extension )
-	{
-		extension = "";
-	}
-
-	// passing a slash as extension will find directories
-	if( extension[0] == '/' && extension[1] == 0 )
-	{
-		extension = "";
-		flag = 0;
-	}
-	else
-	{
-		flag = _A_SUBDIR;
-	}
-
-	sprintf( search, "%s\\*%s", directory, extension );
-
-	// search
-	list.Clear();
-
-	findhandle = _findfirst( search, &findinfo );
-	if( findhandle == -1 )
-	{
-		return -1;
-	}
-
-	do
-	{
-		if( flag ^ ( findinfo.attrib & _A_SUBDIR ) )
-		{
-			list.Append( findinfo.name );
-		}
-	}
-	while( _findnext( findhandle, &findinfo ) != -1 );
-
-	_findclose( findhandle );
-
-	return list.Num();
-#else
-	// RB: support paths longer than 260 characters
-	wchar_t* wDir = MakeWindowsLongPathW( directory );
-	if( !wDir )
-	{
-		common->FatalError( "Failed to convert path to wide string: '%s'", directory );
-		return -1;
-	}
-
-	idStr extPattern = "*";
-	if( extension && extension[0] )
-	{
-		extPattern += extension;
-	}
-
-	// convert extension pattern to wide string
-	int extLen = MultiByteToWideChar( CP_UTF8, 0, extPattern.c_str(), -1, NULL, 0 );
-	wchar_t* wPattern = ( wchar_t* )malloc( extLen * sizeof( wchar_t ) );
-	if( !wPattern )
-	{
-		free( wDir );
-		return -1;
-	}
-	MultiByteToWideChar( CP_UTF8, 0, extPattern.c_str(), -1, wPattern, extLen );
-
-	idStrList tempList;
-	size_t baseLen = wcslen( wDir );
-	ListFilesRecursive( wDir, wPattern, tempList, baseLen + 1 ); // +1 to skip path separator
-
-	// convert to forward slashes to tab completion works
-	for( auto& s : tempList )
-	{
-		s.BackSlashesToSlashes();
-		list.Append( s.c_str() );
-	}
-
-	free( wDir );
+	free( searchPath );
 	free( wPattern );
+	free( wDir );
 	return list.Num();
-	// RB end
-#endif
 }
 
 

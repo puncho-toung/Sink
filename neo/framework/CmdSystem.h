@@ -70,6 +70,39 @@ typedef void ( *cmdFunction_t )( const idCmdArgs& args );
 // argument completion function
 typedef void ( *argCompletion_t )( const idCmdArgs& args, void( *callback )( const char* s ) );
 
+enum cmdCandidateFlags_t : uint8
+{
+	CMD_CAND_NONE		= 0,
+	CMD_CAND_DIRECTORY	= BIT( 0 ),	// ends with '/'; descend immediately on accept
+	CMD_CAND_NO_SPACE	= BIT( 1 ),	// do not append trailing space on accept
+	CMD_CAND_READONLY	= BIT( 2 )	// informational/read-only entry
+};
+
+struct cmdCompletionContext_t
+{
+	const idCmdArgs&	args;		// tokenized active statement
+	int					argIndex;	// 1-based argument index at cursor
+	const char*			prefix;		// unquoted prefix of active argument up to cursor
+};
+
+class idCmdCompletionList
+{
+public:
+	virtual			~idCmdCompletionList() {}
+	virtual void	AddCandidate( const char* insertArg, const char* badge = NULL,
+								  const char* description = NULL, uint8 flags = CMD_CAND_NONE ) = 0;
+};
+
+typedef void ( *cmdArgCompleter_t )( const cmdCompletionContext_t& ctx, idCmdCompletionList& out );
+
+struct cmdInfo_t
+{
+	const char*			name;
+	const char*			description;
+	int					flags;
+	bool				hasArgCompletion;
+};
+
 /*
 ================================================
 idCommandLink is a convenient way to get a function registered as a
@@ -86,11 +119,16 @@ class idCommandLink
 public:
 	idCommandLink( const char* cmdName, cmdFunction_t function,
 				   const char* description, argCompletion_t argCompletion = NULL );
-	idCommandLink* 	next;
-	const char* 	cmdName_;
-	cmdFunction_t	function_;
-	const char* 	description_;
-	argCompletion_t argCompletion_;
+	idCommandLink( const char* cmdName, cmdFunction_t function, int flags,
+				   const char* description, argCompletion_t argCompletion,
+				   cmdArgCompleter_t completerEx );
+	idCommandLink* 		next;
+	const char* 		cmdName_;
+	cmdFunction_t		function_;
+	const char* 		description_;
+	argCompletion_t 	argCompletion_;
+	cmdArgCompleter_t	completerEx_;
+	int					flags_;
 };
 
 // The command system will create commands for all the static definitions
@@ -115,6 +153,9 @@ created using the CONSOLE_COMMAND_SHIP macro.
 #if defined( ID_RETAIL ) && !defined( ID_RETAIL_INTERNAL )
 	#define CONSOLE_COMMAND_SHIP			CONSOLE_COMMAND_COMPILE
 	#define CONSOLE_COMMAND					CONSOLE_COMMAND_NO_COMPILE
+	#define CONSOLE_COMMAND_FLAGS			CONSOLE_COMMAND_FLAGS_NO_COMPILE
+	#define CONSOLE_COMMAND_EX				CONSOLE_COMMAND_EX_NO_COMPILE
+	#define CONSOLE_COMMAND_SHIP_EX			CONSOLE_COMMAND_EX_COMPILE
 	// We need to disable this warning to get commands that were made friends
 	// of classes to compile as inline.
 	// warning C4211: nonstandard extension used : redefined extern to static
@@ -124,11 +165,20 @@ created using the CONSOLE_COMMAND_SHIP macro.
 #else
 	#define CONSOLE_COMMAND_SHIP			CONSOLE_COMMAND_COMPILE
 	#define CONSOLE_COMMAND					CONSOLE_COMMAND_COMPILE
+	#define CONSOLE_COMMAND_FLAGS			CONSOLE_COMMAND_FLAGS_COMPILE
+	#define CONSOLE_COMMAND_EX				CONSOLE_COMMAND_EX_COMPILE
+	#define CONSOLE_COMMAND_SHIP_EX			CONSOLE_COMMAND_EX_COMPILE
 #endif
 
 // Turn console commands into static inline code, which will cause them to be
 // removed from the build.
 #define CONSOLE_COMMAND_NO_COMPILE( name, comment, completion ) \
+	static inline void name ## _f( const idCmdArgs &args )
+
+#define CONSOLE_COMMAND_FLAGS_NO_COMPILE( name, flags, comment, completion ) \
+	static inline void name ## _f( const idCmdArgs &args )
+
+#define CONSOLE_COMMAND_EX_NO_COMPILE( name, flags, comment, completerEx ) \
 	static inline void name ## _f( const idCmdArgs &args )
 
 // lint incorrectly gives this for all console commands: Issue 1568: (Warning -- Variable 'TestAtomicString_v' accesses variable 'atomicStringManager' before the latter is initialized through calls: 'TestAtomicString_f() => idAtomicString::FreeDynamic()')
@@ -138,6 +188,16 @@ created using the CONSOLE_COMMAND_SHIP macro.
 #define CONSOLE_COMMAND_COMPILE( name, comment, completion ) \
 	void name ## _f( const idCmdArgs &args ); \
 	idCommandLink name ## _v( #name, name ## _f, comment, completion  ); \
+	void name ## _f( const idCmdArgs &args )
+
+#define CONSOLE_COMMAND_FLAGS_COMPILE( name, flags, comment, completion ) \
+	void name ## _f( const idCmdArgs &args ); \
+	idCommandLink name ## _v( #name, name ## _f, flags, comment, completion, NULL ); \
+	void name ## _f( const idCmdArgs &args )
+
+#define CONSOLE_COMMAND_EX_COMPILE( name, flags, comment, completerEx ) \
+	void name ## _f( const idCmdArgs &args ); \
+	idCommandLink name ## _v( #name, name ## _f, flags, comment, NULL, completerEx ); \
 	void name ## _f( const idCmdArgs &args )
 
 class idCmdSystem
@@ -180,6 +240,12 @@ public:
 	// Setup a reloadEngine to happen on next command run, and give a command to execute after reload
 	virtual void		SetupReloadEngine( const idCmdArgs& args ) = 0;
 	virtual bool		PostReloadEngine() = 0;
+
+	virtual void		AddCommandEx( const char* cmdName, cmdFunction_t function, int flags, const char* description, cmdArgCompleter_t completer ) = 0;
+	virtual bool		FindCommandInfo( const char* cmdName, cmdInfo_t& out ) const = 0;
+	virtual int			GetNumCommands() const = 0;
+	virtual bool		GetCommandInfoBySortedIndex( int sortedIndex, cmdInfo_t& out ) const = 0;
+	virtual bool		CompleteCommandArgs( const cmdCompletionContext_t& ctx, idCmdCompletionList& out ) = 0;
 
 	// Default argument completion functions.
 	static void			ArgCompletion_DefFile( const idCmdArgs& args, void( *callback )( const char* s ) );
@@ -253,7 +319,7 @@ ID_INLINE void idCmdSystem::ArgCompletion_MapNameNoJson( const idCmdArgs& args, 
 
 ID_INLINE void idCmdSystem::ArgCompletion_ModelName( const idCmdArgs& args, void( *callback )( const char* s ) )
 {
-	cmdSystem->ArgCompletion_FolderExtension( args, callback, "models/", false, ".lwo", ".ase", ".md5mesh", ".ma", NULL );
+	cmdSystem->ArgCompletion_FolderExtension( args, callback, "models/", false, ".lwo", ".ase", ".md5mesh", ".ma", ".gltf", ".glb", ".obj", static_cast<const char*>( NULL ) );
 }
 
 ID_INLINE void idCmdSystem::ArgCompletion_SoundName( const idCmdArgs& args, void( *callback )( const char* s ) )

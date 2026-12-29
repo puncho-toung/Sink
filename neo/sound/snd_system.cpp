@@ -389,10 +389,11 @@ void idSoundSystemLocal::Init()
 	//puncho - DR-175: here, outside any level load and before levelSeen, LoadSample marks it never purge and reads it with no mid-game warning
 	defaultSample = LoadSample( "_default" );
 
-	cmdSystem->AddCommand( "testSound", TestSound_f, 0, "tests a sound", idCmdSystem::ArgCompletion_SoundName );
-	cmdSystem->AddCommand( "s_restart", RestartSound_f, 0, "restart sound system" );
-	cmdSystem->AddCommand( "listSamples", ListSamples_f, 0, "lists all loaded sound samples" );
-	cmdSystem->AddCommand( "listAcoustics", ListAcoustics_f, 0, "lists baked acoustics [areas|zones|doors|portals]" );	//puncho - SB3-T (R-SB3-17)
+	static const char* listAcousticsArgs[] = { "areas", "zones", "doors", "portals", NULL };
+	cmdSystem->AddCommand( "testSound", TestSound_f, CMD_FL_SOUND, "tests a sound", idCmdSystem::ArgCompletion_Decl<DECL_SOUND> );
+	cmdSystem->AddCommand( "s_restart", RestartSound_f, CMD_FL_SOUND, "restart sound system" );
+	cmdSystem->AddCommand( "listSamples", ListSamples_f, CMD_FL_SOUND, "lists all loaded sound samples" );
+	cmdSystem->AddCommand( "listAcoustics", ListAcoustics_f, CMD_FL_SOUND, "lists baked acoustics [areas|zones|doors|portals]", idCmdSystem::ArgCompletion_String<listAcousticsArgs> );	//puncho - SB3-T (R-SB3-17)
 	cmdSystem->AddCommand( "s_smoothSelfTest", SmoothSelfTest_f, CMD_FL_SYSTEM, "pure checks of the sound smoother, the listener cut and the voice rules, pass or fail" );	//puncho - R-E6-25
 	cmdSystem->AddCommand( "s_convSelfTest", ConvSelfTest_f, CMD_FL_SYSTEM, "pure checks of the engine's convolver, pass or fail" );	//puncho - C1-K (R-C1-17)
 #if defined( USE_SOUND_MIXER )

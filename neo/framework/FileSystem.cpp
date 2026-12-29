@@ -1131,9 +1131,13 @@ void idFileSystemLocal::RemoveFile( const char* relativePath )
 	//puncho start - P1-M2: the write layer's loose set still holds the removed path
 	// TRACK J ( WP-J12c ), review fix F2: only when a file was removed ( a normal map's pack removes its side file, which
 	// mostly does not exist )
-	if( removed && layerNames.Num() > 1 )
+	if( removed )
 	{
-		ClearLayerSets();
+		if( layerNames.Num() > 1 )
+		{
+			ClearLayerSets();
+		}
+		BumpSearchPathGeneration();
 	}
 	//puncho end
 }
@@ -1146,11 +1150,20 @@ idFileSystemLocal::RemoveDir
 bool idFileSystemLocal::RemoveDir( const char* relativePath )
 {
 	bool success = true;
+	bool removed = false;
 	if( fs_savepath.GetString()[0] )
 	{
-		success &= Sys_Rmdir( BuildOSPath( fs_savepath.GetString(), relativePath ) );
+		const bool saveRemoved = Sys_Rmdir( BuildOSPath( fs_savepath.GetString(), relativePath ) );
+		success &= saveRemoved;
+		removed = removed || saveRemoved;
 	}
-	success &= Sys_Rmdir( BuildOSPath( fs_basepath.GetString(), relativePath ) );
+	const bool baseRemoved = Sys_Rmdir( BuildOSPath( fs_basepath.GetString(), relativePath ) );
+	success &= baseRemoved;
+	removed = removed || baseRemoved;
+	if( removed )
+	{
+		BumpSearchPathGeneration();
+	}
 	return success;
 }
 
@@ -1427,9 +1440,13 @@ bool idFileSystemLocal::RenameFile( const char* relativePath, const char* newNam
 #endif
 	// RB end
 
-	if( success && layerNames.Num() > 1 )	//puncho - MP-A5 (K21): the write target now holds the new name
+	if( success )
 	{
-		AddLayerPath( writeLayer, newName );
+		if( layerNames.Num() > 1 )	//puncho - MP-A5 (K21): the write target now holds the new name
+		{
+			AddLayerPath( writeLayer, newName );
+		}
+		BumpSearchPathGeneration();
 	}
 
 	return success;
@@ -1480,6 +1497,7 @@ idVec2i idFileSystemLocal::AddResourceFile( const char* resourceFileName )
 		{
 			search.resourceFiles.Append( rc );
 			search.resourcePackIds.Append( nextPackId++ );
+			BumpSearchPathGeneration();
 			common->Printf( "Loaded resource file %s\n", resourceFile.c_str() );
 			return idVec2i( sp, search.resourceFiles.Num() - 1 );
 		}
@@ -1592,6 +1610,7 @@ void idFileSystemLocal::RemoveResourceFileByIndex( const idVec2i& idx )
 			{
 				search.resourcePackIds.RemoveIndex( idx.y );
 			}
+			BumpSearchPathGeneration();
 		}
 	}
 }
@@ -1779,6 +1798,8 @@ void idFileSystemLocal::AddGameDirectory( const char* path, const char* dir, int
 #endif
 	}
 	// RB end
+
+	BumpSearchPathGeneration();
 }
 
 /*
@@ -1968,6 +1989,8 @@ void idFileSystemLocal::Startup()
 		doom2019Found = true;
 	}
 
+	BumpSearchPathGeneration();
+
 	common->Printf( "file system initialized.\n" );
 	common->Printf( "--------------------------------------\n" );
 }
@@ -2124,6 +2147,7 @@ void idFileSystemLocal::Shutdown( bool reloading )
 	{
 		FreeLayerSets();
 	}
+	BumpSearchPathGeneration();
 
 	smfFilesFound = false;
 #if ENABLE_LEGACY_RESOURCES
@@ -2284,6 +2308,7 @@ bool idFileSystemLocal::ReloadSmfPack( const char* packFileName, const char* gam
 
 	smfFilesFound = true;
 	ClearLayerSets();
+	BumpSearchPathGeneration();
 
 	common->Printf( "Reloaded SMF file %s (%u files)\n", packFileName, newSmf->GetNumEntries() );
 	return true;

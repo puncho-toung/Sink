@@ -1719,6 +1719,7 @@ void idCommonLocal::Shutdown()
 		saveFile.Clear( true );
 		stringsFile.Clear( true );
 		CloseLogFile();
+		consoleHistory.Shutdown();
 		if( fileSystem != NULL )
 		{
 			fileSystem->Shutdown( false );
@@ -1867,6 +1868,9 @@ void idCommonLocal::Shutdown()
 	printf( "CloseLogFile();\n" );
 	CloseLogFile();
 
+	// flush and release console history before shutting down the file system
+	consoleHistory.Shutdown();
+
 	// shut down the file system
 	printf( "fileSystem->Shutdown( false );\n" );
 	fileSystem->Shutdown( false );
@@ -2000,6 +2004,273 @@ static void SJ_SelfTest_f( const idCmdArgs& args )
 		passed ? "PASS" : "FAIL", probe.stage, probe.updateError, probe.workers, probe.heightUnits, probe.sleeping ? 1 : 0 );
 }
 
+namespace
+{
+struct commonMapCompletionBridge_t
+{
+	idCmdCompletionList*	out;
+	const char*				cmdName;
+	int						cmdNameLen;
+};
+
+thread_local commonMapCompletionBridge_t tlsCommonMapBridge = { NULL, NULL, 0 };
+
+class idScopedCommonMapBridge
+{
+public:
+	idScopedCommonMapBridge( idCmdCompletionList* out, const char* cmdName ) :
+		previous( tlsCommonMapBridge )
+	{
+		tlsCommonMapBridge.out = out;
+		tlsCommonMapBridge.cmdName = cmdName;
+		tlsCommonMapBridge.cmdNameLen = ( cmdName != NULL ) ? idStr::Length( cmdName ) : 0;
+	}
+
+	~idScopedCommonMapBridge()
+	{
+		tlsCommonMapBridge = previous;
+	}
+
+private:
+	idScopedCommonMapBridge( const idScopedCommonMapBridge& );
+	idScopedCommonMapBridge& operator=( const idScopedCommonMapBridge& );
+
+	commonMapCompletionBridge_t previous;
+};
+
+void Common_MapBridgeCallback( const char* s )
+{
+	const commonMapCompletionBridge_t& bridge = tlsCommonMapBridge;
+	if( bridge.out == NULL || s == NULL )
+	{
+		return;
+	}
+
+	const char* cand = s;
+	if( bridge.cmdName != NULL && bridge.cmdNameLen > 0 )
+	{
+		if( idStr::Icmpn( cand, bridge.cmdName, bridge.cmdNameLen ) == 0 && cand[bridge.cmdNameLen] == ' ' )
+		{
+			cand += bridge.cmdNameLen + 1;
+		}
+	}
+
+	if( cand[0] == '\0' )
+	{
+		return;
+	}
+
+	const int candLen = idStr::Length( cand );
+	const bool isDir = ( candLen > 0 && cand[candLen - 1] == '/' );
+	const uint8 flags = isDir ? static_cast<uint8>( CMD_CAND_DIRECTORY | CMD_CAND_NO_SPACE ) : static_cast<uint8>( CMD_CAND_NONE );
+	bridge.out->AddCandidate( cand, isDir ? "[DIR]" : "[MAP]", NULL, flags );
+}
+
+void Common_EmitMapCandidates( const char* cmdName, const char* prefix, idCmdCompletionList& out )
+{
+	if( cmdSystem == NULL || cmdName == NULL )
+	{
+		return;
+	}
+
+	idCmdArgs mapArgs;
+	const char* argv[2] = { cmdName, ( prefix != NULL ) ? prefix : "" };
+	mapArgs.SetArgs( 2, argv );
+
+	idScopedCommonMapBridge scope( &out, cmdName );
+	idCmdSystem::ArgCompletion_MapName( mapArgs, Common_MapBridgeCallback );
+}
+
+struct dmapSwitchDef_t
+{
+	const char*	name;
+	int			paramCount;
+	const char*	description;
+};
+
+static const dmapSwitchDef_t dmapSwitches[] =
+{
+	// Parameter-taking switches
+	{ "blockSize",			3,	"set BSP block size <x> <y> <z>" },
+	{ "chunkGrid",			1,	"cut world surfaces on grid (0, 128..1024)" },
+	{ "aasTypes",			1,	"compile only listed AAS types <type+type>" },
+	// Zero-parameter switches
+	{ "noFlood",			0,	"skip outside flood-fill leak check" },
+	{ "noOpt",				0,	"skip triangle mesh optimization" },
+	{ "noCM",				0,	"skip collision model (.cm) generation" },
+	{ "noAAS",				0,	"skip AAS navigation compilation" },
+	{ "glview",				0,	"export debug geometry visuals" },
+	{ "debug",				0,	"export debug geometry visuals" },
+	{ "v",					0,	"enable verbose dmap logging" },
+	{ "verbose",			0,	"enable verbose dmap logging" },
+	{ "noClipSides",		0,	"skip clipping brush sides" },
+	{ "noLightCarve",		0,	"skip carving surfaces against lights" },
+	{ "lightCarve",			0,	"enable carving surfaces against lights" },
+	{ "noCarve",			0,	"disable full brush carving" },
+	{ "noTjunc",			0,	"skip T-junction fixing (implies noOpt)" },
+	{ "noCurves",			0,	"ignore patch curves during compile" },
+	{ "noModels",			0,	"ignore model brushes during compile" },
+	{ "noMerge",			0,	"skip merging coplanar triangles" },
+	{ "noAcoustic",			0,	"skip acoustic mesh export and bake" },
+	{ "noAcousticBake",		0,	"export .sndmesh but skip acoustic bake" },
+	{ "acousticFast",		0,	"fast lower-ray acoustic bake" },
+	{ "obj",				0,	"export compiled map geometry to .obj" },
+	{ "asciiTree",			0,	"print ASCII BSP tree dump" },
+	{ "draw",				0,	"enable live BSP draw progress" },
+	{ "altsplit",			0,	"use alternate BSP split weights" },
+	{ "verboseentities",	0,	"enable verbose entity logging" }
+};
+
+void Dmap_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.argIndex < 1 )
+	{
+		return;
+	}
+
+	const int numSwitches = static_cast<int>( sizeof( dmapSwitches ) / sizeof( dmapSwitches[0] ) );
+	uint64 usedMask = 0;
+	int skipParams = 0;
+	const char* lastParamSwitch = NULL;
+	bool hasMap = false;
+
+	const int priorEnd = Min( ctx.argIndex, ctx.args.Argc() );
+	for( int i = 1; i < priorEnd; i++ )
+	{
+		const char* tok = ctx.args.Argv( i );
+		if( tok == NULL || tok[0] == '\0' )
+		{
+			continue;
+		}
+
+		if( skipParams > 0 )
+		{
+			skipParams--;
+			continue;
+		}
+
+		if( tok[0] == '-' )
+		{
+			tok++;
+			if( tok[0] == '\0' )
+			{
+				continue;
+			}
+		}
+
+		int matchedIdx = -1;
+		for( int s = 0; s < numSwitches; s++ )
+		{
+			if( idStr::Icmp( tok, dmapSwitches[s].name ) == 0 )
+			{
+				matchedIdx = s;
+				break;
+			}
+		}
+
+		if( matchedIdx != -1 )
+		{
+			usedMask |= ( 1ULL << matchedIdx );
+			if( dmapSwitches[matchedIdx].paramCount > 0 )
+			{
+				skipParams = dmapSwitches[matchedIdx].paramCount;
+				lastParamSwitch = dmapSwitches[matchedIdx].name;
+			}
+		}
+		else
+		{
+			hasMap = true;
+		}
+	}
+
+	if( skipParams > 0 )
+	{
+		if( lastParamSwitch != NULL && idStr::Icmp( lastParamSwitch, "chunkGrid" ) == 0 )
+		{
+			out.AddCandidate( "0", "[GRID]", "no world grid cut" );
+			out.AddCandidate( "128", "[GRID]", "128-unit world grid" );
+			out.AddCandidate( "256", "[GRID]", "256-unit world grid" );
+			out.AddCandidate( "512", "[GRID]", "512-unit world grid" );
+			out.AddCandidate( "1024", "[GRID]", "1024-unit world grid" );
+		}
+		return;
+	}
+
+	if( hasMap )
+	{
+		return;
+	}
+
+	const char* prefix = ( ctx.prefix != NULL ) ? ctx.prefix : "";
+	if( strchr( prefix, '/' ) == NULL && strchr( prefix, '\\' ) == NULL )
+	{
+		const bool hyphenPrefixed = ( prefix[0] == '-' );
+		idStr optName;
+		for( int s = 0; s < numSwitches; s++ )
+		{
+			if( ( usedMask & ( 1ULL << s ) ) == 0 )
+			{
+				if( hyphenPrefixed )
+				{
+					optName = "-";
+					optName.Append( dmapSwitches[s].name );
+					out.AddCandidate( optName.c_str(), "[OPT]", dmapSwitches[s].description );
+				}
+				else
+				{
+					out.AddCandidate( dmapSwitches[s].name, "[OPT]", dmapSwitches[s].description );
+				}
+			}
+		}
+	}
+
+	Common_EmitMapCandidates( "dmap", prefix, out );
+}
+
+void BakeAcoustics_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.argIndex < 1 )
+	{
+		return;
+	}
+
+	bool hasFast = false;
+	bool hasMap = false;
+
+	const int priorEnd = Min( ctx.argIndex, ctx.args.Argc() );
+	for( int i = 1; i < priorEnd; i++ )
+	{
+		const char* tok = ctx.args.Argv( i );
+		if( tok == NULL || tok[0] == '\0' )
+		{
+			continue;
+		}
+
+		if( !hasFast && idStr::Icmp( tok, "fast" ) == 0 )
+		{
+			hasFast = true;
+		}
+		else
+		{
+			hasMap = true;
+		}
+	}
+
+	if( hasMap )
+	{
+		return;
+	}
+
+	const char* prefix = ( ctx.prefix != NULL ) ? ctx.prefix : "";
+	if( !hasFast && strchr( prefix, '/' ) == NULL && strchr( prefix, '\\' ) == NULL )
+	{
+		out.AddCandidate( "fast", "[OPT]", "fast lower-ray acoustic bake" );
+	}
+
+	Common_EmitMapCandidates( "bakeAcoustics", prefix, out );
+}
+}
+
 /*
 ===============
 idCommonLocal::InitCommands
@@ -2009,8 +2280,8 @@ void idCommonLocal::InitCommands()
 {
 	cmdSystem->AddCommand( "sj_selfTest", SJ_SelfTest_f, CMD_FL_TOOL, "runs an isolated Jolt drop test using map workers when available" );
 	// compilers
-	cmdSystem->AddCommand( "dmap", Dmap_f, CMD_FL_TOOL, "compiles a map", idCmdSystem::ArgCompletion_MapName );
-	cmdSystem->AddCommand( "bakeAcoustics", BakeAcoustics_f, CMD_FL_TOOL, "bakeAcoustics [fast] <map>: bakes the room acoustics of a compiled map from its .sndmesh", idCmdSystem::ArgCompletion_MapName ); //puncho - SB2-I
+	cmdSystem->AddCommandEx( "dmap", Dmap_f, CMD_FL_TOOL, "compiles a map", Dmap_Complete_f );
+	cmdSystem->AddCommandEx( "bakeAcoustics", BakeAcoustics_f, CMD_FL_TOOL, "bakeAcoustics [fast] <map>: bakes the room acoustics of a compiled map from its .sndmesh", BakeAcoustics_Complete_f ); //puncho - SB2-I
 	cmdSystem->AddCommand( "phononInfo", PhononInfo_f, CMD_FL_TOOL, "loads phonon.dll beside the executable, creates and releases a context, unloads it, prints the times" ); //puncho - SB0
 	cmdSystem->AddCommand( "runAAS", RunAAS_f, CMD_FL_TOOL, "compiles an AAS file for a map", idCmdSystem::ArgCompletion_MapName );
 	cmdSystem->AddCommand( "runAASDir", RunAASDir_f, CMD_FL_TOOL, "compiles AAS files for all maps in a folder", idCmdSystem::ArgCompletion_MapName );

@@ -29,6 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "precompiled.h"
 #pragma hdrstop
 
+#include <cmath>
+
 #ifdef ID_RETAIL
 	idCVar net_allowCheats( "net_allowCheats", "0", CVAR_BOOL | CVAR_ROM, "Allow cheats in multiplayer" );
 #else
@@ -52,15 +54,241 @@ int cmdWaitExtraRuns = 0;		// buffer runs during a wait that were not the frame'
 ===============================================================================
 */
 
-typedef struct commandDef_s
+struct commandDef_t
 {
-	struct commandDef_s* 	next;
 	char* 					name;
 	cmdFunction_t			function;
 	argCompletion_t			argCompletion;
+	cmdArgCompleter_t		completerEx;
 	int						flags;
 	char* 					description;
-} commandDef_t;
+};
+
+namespace
+{
+struct legacyCompletionBridge_t
+{
+	idCmdCompletionList*	out;
+	const char*				cmdName;
+	int						cmdNameLen;
+};
+
+thread_local legacyCompletionBridge_t tlsLegacyCompletionBridge = { NULL, NULL, 0 };
+
+class idScopedLegacyCompletionBridge
+{
+public:
+	idScopedLegacyCompletionBridge( idCmdCompletionList* out, const char* cmdName ) :
+		previous( tlsLegacyCompletionBridge )
+	{
+		tlsLegacyCompletionBridge.out = out;
+		tlsLegacyCompletionBridge.cmdName = cmdName;
+		tlsLegacyCompletionBridge.cmdNameLen = ( cmdName != NULL ) ? idStr::Length( cmdName ) : 0;
+	}
+
+	~idScopedLegacyCompletionBridge()
+	{
+		tlsLegacyCompletionBridge = previous;
+	}
+
+private:
+	idScopedLegacyCompletionBridge( const idScopedLegacyCompletionBridge& );
+	idScopedLegacyCompletionBridge& operator=( const idScopedLegacyCompletionBridge& );
+
+	legacyCompletionBridge_t previous;
+};
+
+void LegacyArgCompletionTrampoline( const char* s )
+{
+	const legacyCompletionBridge_t& bridge = tlsLegacyCompletionBridge;
+	if( bridge.out == NULL || s == NULL )
+	{
+		return;
+	}
+
+	const char* cand = s;
+	if( bridge.cmdName != NULL && bridge.cmdNameLen > 0 )
+	{
+		if( idStr::Icmpn( cand, bridge.cmdName, bridge.cmdNameLen ) == 0 && cand[bridge.cmdNameLen] == ' ' )
+		{
+			cand += bridge.cmdNameLen + 1;
+		}
+	}
+
+	if( cand[0] == '\0' )
+	{
+		return;
+	}
+
+	uint8 candFlags = CMD_CAND_NONE;
+	const int candLen = idStr::Length( cand );
+	if( candLen > 0 && cand[candLen - 1] == '/' )
+	{
+		candFlags = static_cast<uint8>( CMD_CAND_DIRECTORY | CMD_CAND_NO_SPACE );
+	}
+
+	bridge.out->AddCandidate( cand, NULL, NULL, candFlags );
+}
+
+class idLegacyCallbackCompletionList : public idCmdCompletionList
+{
+public:
+	idLegacyCallbackCompletionList( const idStr& prefixCmd, void( *cb )( const char* s ) ) :
+		prefixCmd( prefixCmd ),
+		callback( cb )
+	{
+	}
+
+	virtual void AddCandidate( const char* insertArg, const char* badge = NULL,
+							   const char* description = NULL, uint8 flags = CMD_CAND_NONE )
+	{
+		( void )badge;
+		( void )description;
+		( void )flags;
+		if( insertArg == NULL || insertArg[0] == '\0' )
+		{
+			return;
+		}
+		scratch = prefixCmd;
+		scratch.Append( ' ' );
+		scratch.Append( insertArg );
+		callback( scratch.c_str() );
+	}
+
+private:
+	idStr prefixCmd;
+	idStr scratch;
+	void ( *callback )( const char* s );
+};
+
+bool StripLeadingOnceIcmp( idStr& s, const char* prefix )
+{
+	if( prefix == NULL || prefix[0] == '\0' )
+	{
+		return false;
+	}
+	const int prefixLen = idStr::Length( prefix );
+	const int len = s.Length();
+	if( len < prefixLen || s.Icmpn( prefix, prefixLen ) != 0 )
+	{
+		return false;
+	}
+	const int newLen = len - prefixLen;
+	for( int i = 0; i < newLen; i++ )
+	{
+		s[i] = s[i + prefixLen];
+	}
+	s.CapLength( newLen );
+	return true;
+}
+
+void AppendFlagToken( idStr& dst, const char* token )
+{
+	if( dst.Length() > 0 )
+	{
+		dst.Append( ", " );
+	}
+	dst.Append( token );
+}
+
+void FormatCmdFlags( int flags, idStr& out )
+{
+	out.Empty();
+	if( ( flags & CMD_FL_SYSTEM ) != 0 )
+	{
+		AppendFlagToken( out, "SYSTEM" );
+	}
+	if( ( flags & CMD_FL_RENDERER ) != 0 )
+	{
+		AppendFlagToken( out, "RENDERER" );
+	}
+	if( ( flags & CMD_FL_SOUND ) != 0 )
+	{
+		AppendFlagToken( out, "SOUND" );
+	}
+	if( ( flags & CMD_FL_GAME ) != 0 )
+	{
+		AppendFlagToken( out, "GAME" );
+	}
+	if( ( flags & CMD_FL_TOOL ) != 0 )
+	{
+		AppendFlagToken( out, "TOOL" );
+	}
+	if( ( flags & CMD_FL_CHEAT ) != 0 )
+	{
+		AppendFlagToken( out, "CHEAT" );
+	}
+	if( out.IsEmpty() )
+	{
+		out = "NONE";
+	}
+}
+
+void FormatCVarFlags( int flags, idStr& out )
+{
+	out.Empty();
+	if( ( flags & CVAR_SYSTEM ) != 0 )
+	{
+		AppendFlagToken( out, "SYSTEM" );
+	}
+	if( ( flags & CVAR_RENDERER ) != 0 )
+	{
+		AppendFlagToken( out, "RENDERER" );
+	}
+	if( ( flags & CVAR_SOUND ) != 0 )
+	{
+		AppendFlagToken( out, "SOUND" );
+	}
+	if( ( flags & CVAR_GUI ) != 0 )
+	{
+		AppendFlagToken( out, "GUI" );
+	}
+	if( ( flags & CVAR_GAME ) != 0 )
+	{
+		AppendFlagToken( out, "GAME" );
+	}
+	if( ( flags & CVAR_TOOL ) != 0 )
+	{
+		AppendFlagToken( out, "TOOL" );
+	}
+	if( ( flags & CVAR_ARCHIVE ) != 0 )
+	{
+		AppendFlagToken( out, "ARCHIVE" );
+	}
+	if( ( flags & CVAR_ROM ) != 0 )
+	{
+		AppendFlagToken( out, "ROM" );
+	}
+	if( ( flags & CVAR_INIT ) != 0 )
+	{
+		AppendFlagToken( out, "INIT" );
+	}
+	if( ( flags & CVAR_CHEAT ) != 0 )
+	{
+		AppendFlagToken( out, "CHEAT" );
+	}
+	if( ( flags & CVAR_SERVERINFO ) != 0 )
+	{
+		AppendFlagToken( out, "SERVERINFO" );
+	}
+	if( ( flags & CVAR_NETWORKSYNC ) != 0 )
+	{
+		AppendFlagToken( out, "NETWORKSYNC" );
+	}
+	if( ( flags & CVAR_STATIC ) != 0 )
+	{
+		AppendFlagToken( out, "STATIC" );
+	}
+	if( ( flags & CVAR_MODIFIED ) != 0 )
+	{
+		AppendFlagToken( out, "MODIFIED" );
+	}
+	if( out.IsEmpty() )
+	{
+		out = "NONE";
+	}
+}
+}
 
 /*
 ================================================
@@ -70,6 +298,17 @@ idCmdSystemLocal
 class idCmdSystemLocal : public idCmdSystem
 {
 public:
+							idCmdSystemLocal() :
+								sortedDirty( true ),
+								wait( 0 ),
+								textLength( 0 ),
+								folderCacheValid( false ),
+								folderCacheFsGen( 0u ),
+								folderCacheStripFolder( 0 ),
+								folderCacheHasExtArg( false )
+							{
+							}
+
 	virtual void			Init();
 	virtual void			Shutdown();
 
@@ -93,26 +332,37 @@ public:
 	virtual void			SetupReloadEngine( const idCmdArgs& args );
 	virtual bool			PostReloadEngine();
 
+	virtual void			AddCommandEx( const char* cmdName, cmdFunction_t function, int flags, const char* description, cmdArgCompleter_t completer );
+	virtual bool			FindCommandInfo( const char* cmdName, cmdInfo_t& out ) const;
+	virtual int				GetNumCommands() const;
+	virtual bool			GetCommandInfoBySortedIndex( int sortedIndex, cmdInfo_t& out ) const;
+	virtual bool			CompleteCommandArgs( const cmdCompletionContext_t& ctx, idCmdCompletionList& out );
+
 	void					SetWait( int numFrames )
 	{
 		wait = numFrames;
-	}
-	commandDef_t* 			GetCommands() const
-	{
-		return commands;
 	}
 
 private:
 	static const int		MAX_CMD_BUFFER = 0x10000;
 
-	commandDef_t* 			commands;
+	idList<commandDef_t*>	commands;
+	idHashIndex				commandHash;
+	mutable idList<int>		sortedCmdIndices;
+	mutable bool			sortedDirty;
 
 	int						wait;
 	int						textLength;
 	byte					textBuf[MAX_CMD_BUFFER];
 
-	idStr					completionString;
-	idStrList				completionParms;
+	bool					folderCacheValid;
+	uint32					folderCacheFsGen;
+	int						folderCacheStripFolder;
+	bool					folderCacheHasExtArg;
+	idStr					folderCacheFolder;
+	idStr					folderCacheDirPath;
+	idStr					folderCacheJoinedExts;
+	idStrList				folderCacheEntries;
 
 	// piggybacks on the text buffer, avoids tokenize again and screwing it up
 	idList<idCmdArgs>		tokenizedCmds;
@@ -121,6 +371,9 @@ private:
 	idCmdArgs				postReload;
 
 private:
+	int						FindCommandIndex( const char* cmdName ) const;
+	void					AddCommandInternal( const char* cmdName, cmdFunction_t function, int flags, const char* description, argCompletion_t argCompletion, cmdArgCompleter_t completerEx );
+	void					EnsureSorted() const;
 	void					ExecuteTokenizedString( const idCmdArgs& args );
 	void					InsertCommandText( const char* text );
 
@@ -133,6 +386,9 @@ private:
 	static void				ToolList_f( const idCmdArgs& args );
 	static void				Exec_f( const idCmdArgs& args );
 	static void				Vstr_f( const idCmdArgs& args );
+	static void				Vstr_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out );
+	static void				Help_f( const idCmdArgs& args );
+	static void				Help_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out );
 	static void				Echo_f( const idCmdArgs& args );
 	static void				Parse_f( const idCmdArgs& args );
 	static void				Wait_f( const idCmdArgs& args );
@@ -144,17 +400,78 @@ idCmdSystem* 				cmdSystem = &cmdSystemLocal;
 
 /*
 ================================================
-idSort_CommandDef
+idSort_CmdIndex
 ================================================
 */
-class idSort_CommandDef : public idSort_Quick< commandDef_t, idSort_CommandDef >
+class idSort_CmdIndex : public idSort_Quick< int, idSort_CmdIndex >
 {
 public:
-	int Compare( const commandDef_t& a, const commandDef_t& b ) const
+	explicit idSort_CmdIndex( const commandDef_t* const* cmds ) :
+		cmds( cmds )
 	{
-		return idStr::Icmp( a.name, b.name );
 	}
+
+	int Compare( const int& a, const int& b ) const
+	{
+		const int r = idStr::Icmp( cmds[a]->name, cmds[b]->name );
+		if( r != 0 )
+		{
+			return r;
+		}
+		return idStr::Cmp( cmds[a]->name, cmds[b]->name );
+	}
+
+private:
+	const commandDef_t* const* cmds;
 };
+
+/*
+============
+idCmdSystemLocal::FindCommandIndex
+============
+*/
+int idCmdSystemLocal::FindCommandIndex( const char* cmdName ) const
+{
+	if( cmdName == NULL || cmdName[0] == '\0' )
+	{
+		return -1;
+	}
+
+	const int hash = commandHash.GenerateKey( cmdName, false );
+	for( int i = commandHash.First( hash ); i != -1; i = commandHash.Next( i ) )
+	{
+		if( idStr::Icmp( commands[i]->name, cmdName ) == 0 )
+		{
+			return i;
+		}
+	}
+	return -1;
+}
+
+/*
+============
+idCmdSystemLocal::EnsureSorted
+============
+*/
+void idCmdSystemLocal::EnsureSorted() const
+{
+	if( !sortedDirty )
+	{
+		return;
+	}
+
+	const int count = commands.Num();
+	sortedCmdIndices.SetNum( count );
+	for( int i = 0; i < count; i++ )
+	{
+		sortedCmdIndices[i] = i;
+	}
+	if( count > 1 )
+	{
+		sortedCmdIndices.SortWithTemplate( idSort_CmdIndex( commands.Ptr() ) );
+	}
+	sortedDirty = false;
+}
 
 /*
 ============
@@ -166,7 +483,6 @@ void idCmdSystemLocal::ListByFlags( const idCmdArgs& args, cmdFlags_t flags )
 	int i;
 	idStr match;
 	const commandDef_t* cmd;
-	idList<const commandDef_t*> cmdList;
 
 	if( args.Argc() > 1 )
 	{
@@ -178,9 +494,13 @@ void idCmdSystemLocal::ListByFlags( const idCmdArgs& args, cmdFlags_t flags )
 		match = "";
 	}
 
-	for( cmd = cmdSystemLocal.GetCommands(); cmd; cmd = cmd->next )
+	cmdSystemLocal.EnsureSorted();
+
+	int numListed = 0;
+	for( i = 0; i < cmdSystemLocal.sortedCmdIndices.Num(); i++ )
 	{
-		if( !( cmd->flags & flags ) )
+		cmd = cmdSystemLocal.commands[ cmdSystemLocal.sortedCmdIndices[i] ];
+		if( flags != CMD_FL_ALL && !( cmd->flags & flags ) )
 		{
 			continue;
 		}
@@ -189,19 +509,11 @@ void idCmdSystemLocal::ListByFlags( const idCmdArgs& args, cmdFlags_t flags )
 			continue;
 		}
 
-		cmdList.Append( cmd );
-	}
-
-	//cmdList.SortWithTemplate( idSort_CommandDef() );
-
-	for( i = 0; i < cmdList.Num(); i++ )
-	{
-		cmd = cmdList[i];
-
 		common->Printf( "  %-21s %s\n", cmd->name, cmd->description );
+		numListed++;
 	}
 
-	common->Printf( "%i commands\n", cmdList.Num() );
+	common->Printf( "%i commands\n", numListed );
 }
 
 /*
@@ -320,6 +632,221 @@ void idCmdSystemLocal::Vstr_f( const idCmdArgs& args )
 
 /*
 ===============
+idCmdSystemLocal::Vstr_Complete_f
+===============
+*/
+void idCmdSystemLocal::Vstr_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.argIndex != 1 || cvarSystem == NULL )
+	{
+		return;
+	}
+
+	const int numCVars = cvarSystem->GetNumCVars();
+	idStr badge;
+	cvarInfo_t info;
+	for( int i = 0; i < numCVars; i++ )
+	{
+		if( !cvarSystem->GetCVarInfoBySortedIndex( i, info ) || info.name == NULL || info.name[0] == '\0' )
+		{
+			continue;
+		}
+		badge = "= ";
+		badge.Append( ( info.value != NULL ) ? info.value : "" );
+		out.AddCandidate( info.name, badge.c_str(), info.description );
+	}
+}
+
+/*
+===============
+idCmdSystemLocal::Help_Complete_f
+===============
+*/
+void idCmdSystemLocal::Help_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.argIndex != 1 )
+	{
+		return;
+	}
+
+	if( cmdSystem != NULL )
+	{
+		const int numCmds = cmdSystem->GetNumCommands();
+		cmdInfo_t cmdInfo;
+		for( int i = 0; i < numCmds; i++ )
+		{
+			if( !cmdSystem->GetCommandInfoBySortedIndex( i, cmdInfo ) || cmdInfo.name == NULL || cmdInfo.name[0] == '\0' )
+			{
+				continue;
+			}
+			out.AddCandidate( cmdInfo.name, "[CMD]", cmdInfo.description );
+		}
+	}
+
+	if( cvarSystem != NULL )
+	{
+		const int numCVars = cvarSystem->GetNumCVars();
+		cvarInfo_t cvarInfo;
+		for( int i = 0; i < numCVars; i++ )
+		{
+			if( !cvarSystem->GetCVarInfoBySortedIndex( i, cvarInfo ) || cvarInfo.name == NULL || cvarInfo.name[0] == '\0' )
+			{
+				continue;
+			}
+			const char* typeBadge = "[STR]";
+			if( ( cvarInfo.flags & CVAR_BOOL ) != 0 )
+			{
+				typeBadge = "[BOOL]";
+			}
+			else if( ( cvarInfo.flags & CVAR_INTEGER ) != 0 )
+			{
+				typeBadge = "[INT]";
+			}
+			else if( ( cvarInfo.flags & CVAR_FLOAT ) != 0 )
+			{
+				typeBadge = "[FLT]";
+			}
+			out.AddCandidate( cvarInfo.name, typeBadge, cvarInfo.description );
+		}
+	}
+}
+
+/*
+===============
+idCmdSystemLocal::Help_f
+===============
+*/
+void idCmdSystemLocal::Help_f( const idCmdArgs& args )
+{
+	if( args.Argc() < 2 || args.Argv( 1 )[0] == '\0' )
+	{
+		common->Printf( "usage: help <command_or_cvar>\n" );
+		return;
+	}
+
+	const char* query = args.Argv( 1 );
+	cmdInfo_t cmdInfo;
+	cvarInfo_t cvarInfo;
+	const bool foundCmd = ( cmdSystem != NULL ) && cmdSystem->FindCommandInfo( query, cmdInfo );
+	const bool foundCVar = ( cvarSystem != NULL ) && cvarSystem->FindCVarInfo( query, cvarInfo );
+
+	if( foundCmd )
+	{
+		idStr flagsStr;
+		FormatCmdFlags( cmdInfo.flags, flagsStr );
+		common->Printf( S_COLOR_CYAN "%s" S_COLOR_WHITE " [command]\n", cmdInfo.name );
+		common->Printf( "  flags:       %s\n", flagsStr.c_str() );
+		common->Printf( "  completion:  %s\n", cmdInfo.hasArgCompletion ? "yes" : "no" );
+		if( cmdInfo.description != NULL && cmdInfo.description[0] != '\0' )
+		{
+			common->Printf( "  description: %s\n", cmdInfo.description );
+		}
+	}
+
+	if( foundCVar )
+	{
+		const char* typeName = "string";
+		if( ( cvarInfo.flags & CVAR_BOOL ) != 0 )
+		{
+			typeName = "bool";
+		}
+		else if( ( cvarInfo.flags & CVAR_INTEGER ) != 0 )
+		{
+			typeName = "int";
+		}
+		else if( ( cvarInfo.flags & CVAR_FLOAT ) != 0 )
+		{
+			typeName = "float";
+		}
+
+		idStr flagsStr;
+		FormatCVarFlags( cvarInfo.flags, flagsStr );
+		const char* curVal = ( cvarInfo.value != NULL ) ? cvarInfo.value : "";
+		const char* defVal = ( cvarInfo.resetValue != NULL ) ? cvarInfo.resetValue : "";
+
+		common->Printf( S_COLOR_CYAN "%s" S_COLOR_WHITE " [cvar: %s]\n", cvarInfo.name, typeName );
+		common->Printf( "  value:       \"%s\"\n", curVal );
+		common->Printf( "  default:     \"%s\"\n", defVal );
+		if( cvarInfo.valueStrings != NULL && cvarInfo.valueStrings[0] != NULL )
+		{
+			idStr valuesStr;
+			for( int i = 0; cvarInfo.valueStrings[i] != NULL; i++ )
+			{
+				if( i > 0 )
+				{
+					valuesStr.Append( ", " );
+				}
+				valuesStr.Append( cvarInfo.valueStrings[i] );
+			}
+			common->Printf( "  values:      [%s]\n", valuesStr.c_str() );
+		}
+		else if( std::isfinite( cvarInfo.valueMin ) && std::isfinite( cvarInfo.valueMax ) && cvarInfo.valueMin < cvarInfo.valueMax )
+		{
+			common->Printf( "  range:       [%s..%s]\n", idStr( cvarInfo.valueMin ).c_str(), idStr( cvarInfo.valueMax ).c_str() );
+		}
+		common->Printf( "  flags:       %s\n", flagsStr.c_str() );
+		if( cvarInfo.description != NULL && cvarInfo.description[0] != '\0' )
+		{
+			common->Printf( "  description: %s\n", cvarInfo.description );
+		}
+	}
+
+	if( !foundCmd && !foundCVar )
+	{
+		common->Printf( "help: no command or cvar named '%s'\n", query );
+
+		static const int MAX_SUGGESTIONS = 8;
+		const char* suggestions[MAX_SUGGESTIONS];
+		const char* suggestionKinds[MAX_SUGGESTIONS];
+		int numSuggestions = 0;
+
+		if( cmdSystem != NULL )
+		{
+			const int numCmds = cmdSystem->GetNumCommands();
+			for( int i = 0; i < numCmds && numSuggestions < MAX_SUGGESTIONS; i++ )
+			{
+				if( cmdSystem->GetCommandInfoBySortedIndex( i, cmdInfo ) && cmdInfo.name != NULL )
+				{
+					if( idStr::FindText( cmdInfo.name, query, false ) != -1 )
+					{
+						suggestions[numSuggestions] = cmdInfo.name;
+						suggestionKinds[numSuggestions] = "[CMD]";
+						numSuggestions++;
+					}
+				}
+			}
+		}
+
+		if( cvarSystem != NULL )
+		{
+			const int numCVars = cvarSystem->GetNumCVars();
+			for( int i = 0; i < numCVars && numSuggestions < MAX_SUGGESTIONS; i++ )
+			{
+				if( cvarSystem->GetCVarInfoBySortedIndex( i, cvarInfo ) && cvarInfo.name != NULL )
+				{
+					if( idStr::FindText( cvarInfo.name, query, false ) != -1 )
+					{
+						suggestions[numSuggestions] = cvarInfo.name;
+						suggestionKinds[numSuggestions] = "[CVAR]";
+						numSuggestions++;
+					}
+				}
+			}
+		}
+
+		if( numSuggestions > 0 )
+		{
+			common->Printf( "Did you mean:\n" );
+			for( int i = 0; i < numSuggestions; i++ )
+			{
+				common->Printf( "  %-32s %s\n", suggestions[i], suggestionKinds[i] );
+			}
+		}
+	}
+}
+
+/*
+===============
 idCmdSystemLocal::Echo_f
 
 Just prints the rest of the line to the console
@@ -387,7 +914,8 @@ void idCmdSystemLocal::Init()
 	AddCommand( "listGameCmds", GameList_f, CMD_FL_SYSTEM, "lists game commands" );
 	AddCommand( "listToolCmds", ToolList_f, CMD_FL_SYSTEM, "lists tool commands" );
 	AddCommand( "exec", Exec_f, CMD_FL_SYSTEM, "executes a config file", ArgCompletion_ConfigName );
-	AddCommand( "vstr", Vstr_f, CMD_FL_SYSTEM, "inserts the current value of a cvar as command text" );
+	AddCommandEx( "vstr", Vstr_f, CMD_FL_SYSTEM, "inserts the current value of a cvar as command text", Vstr_Complete_f );
+	AddCommandEx( "help", Help_f, CMD_FL_SYSTEM, "prints detailed help for a command or cvar", Help_Complete_f );
 	AddCommand( "echo", Echo_f, CMD_FL_SYSTEM, "prints text" );
 	AddCommand( "parse", Parse_f, CMD_FL_SYSTEM, "prints tokenized string" );
 	AddCommand( "wait", Wait_f, CMD_FL_SYSTEM, "delays remaining buffered commands one or more frames" );
@@ -395,10 +923,29 @@ void idCmdSystemLocal::Init()
 	// link in all the commands declared with static idCommandLink variables or CONSOLE_COMMAND macros
 	for( idCommandLink* link = CommandLinks(); link != NULL; link = link->next )
 	{
-		AddCommand( link->cmdName_, link->function_, CMD_FL_SYSTEM, link->description_, link->argCompletion_ );
+		if( link->cmdName_ == NULL || link->cmdName_[0] == '\0' )
+		{
+			continue;
+		}
+		const int flags = ( link->flags_ != 0 ) ? link->flags_ : CMD_FL_SYSTEM;
+		if( link->completerEx_ != NULL )
+		{
+			AddCommandEx( link->cmdName_, link->function_, flags, link->description_, link->completerEx_ );
+		}
+		else
+		{
+			AddCommand( link->cmdName_, link->function_, flags, link->description_, link->argCompletion_ );
+		}
 	}
 
-	completionString = "*";
+	folderCacheValid = false;
+	folderCacheFsGen = 0u;
+	folderCacheStripFolder = 0;
+	folderCacheHasExtArg = false;
+	folderCacheFolder.Clear();
+	folderCacheDirPath.Clear();
+	folderCacheJoinedExts.Clear();
+	folderCacheEntries.Clear();
 
 	textLength = 0;
 }
@@ -410,20 +957,75 @@ idCmdSystemLocal::Shutdown
 */
 void idCmdSystemLocal::Shutdown()
 {
-	commandDef_t* cmd;
-
-	for( cmd = commands; cmd; cmd = commands )
+	for( int i = 0; i < commands.Num(); i++ )
 	{
-		commands = commands->next;
+		commandDef_t* cmd = commands[i];
 		Mem_Free( cmd->name );
 		Mem_Free( cmd->description );
 		delete cmd;
 	}
+	commands.Clear();
+	commandHash.Free();
+	sortedCmdIndices.Clear();
+	sortedDirty = true;
 
-	completionString.Clear();
-	completionParms.Clear();
+	folderCacheValid = false;
+	folderCacheFsGen = 0u;
+	folderCacheStripFolder = 0;
+	folderCacheHasExtArg = false;
+	folderCacheFolder.Clear();
+	folderCacheDirPath.Clear();
+	folderCacheJoinedExts.Clear();
+	folderCacheEntries.Clear();
 	tokenizedCmds.Clear();
 	postReload.Clear();
+}
+
+/*
+============
+idCmdSystemLocal::AddCommandInternal
+============
+*/
+void idCmdSystemLocal::AddCommandInternal( const char* cmdName, cmdFunction_t function, int flags, const char* description, argCompletion_t argCompletion, cmdArgCompleter_t completerEx )
+{
+	if( cmdName == NULL || cmdName[0] == '\0' )
+	{
+		return;
+	}
+
+	if( description == NULL )
+	{
+		description = "";
+	}
+
+	if( flags == 0 )
+	{
+		flags = CMD_FL_SYSTEM;
+	}
+
+	// fail if the command already exists
+	const int existingIdx = FindCommandIndex( cmdName );
+	if( existingIdx != -1 )
+	{
+		if( function != commands[existingIdx]->function )
+		{
+			common->Printf( "idCmdSystemLocal::AddCommand: %s already defined\n", cmdName );
+		}
+		return;
+	}
+
+	commandDef_t* cmd = new( TAG_SYSTEM ) commandDef_t;
+	cmd->name = Mem_CopyString( cmdName );
+	cmd->function = function;
+	cmd->argCompletion = argCompletion;
+	cmd->completerEx = completerEx;
+	cmd->flags = flags;
+	cmd->description = Mem_CopyString( description );
+
+	const int idx = commands.Append( cmd );
+	const int hash = commandHash.GenerateKey( cmd->name, false );
+	commandHash.Add( hash, idx );
+	sortedDirty = true;
 }
 
 /*
@@ -433,29 +1035,17 @@ idCmdSystemLocal::AddCommand
 */
 void idCmdSystemLocal::AddCommand( const char* cmdName, cmdFunction_t function, int flags, const char* description, argCompletion_t argCompletion )
 {
-	commandDef_t* cmd;
+	AddCommandInternal( cmdName, function, flags, description, argCompletion, NULL );
+}
 
-	// fail if the command already exists
-	for( cmd = commands; cmd; cmd = cmd->next )
-	{
-		if( idStr::Cmp( cmdName, cmd->name ) == 0 )
-		{
-			if( function != cmd->function )
-			{
-				common->Printf( "idCmdSystemLocal::AddCommand: %s already defined\n", cmdName );
-			}
-			return;
-		}
-	}
-
-	cmd = new( TAG_SYSTEM ) commandDef_t;
-	cmd->name = Mem_CopyString( cmdName );
-	cmd->function = function;
-	cmd->argCompletion = argCompletion;
-	cmd->flags = flags;
-	cmd->description = Mem_CopyString( description );
-	cmd->next = commands;
-	commands = cmd;
+/*
+============
+idCmdSystemLocal::AddCommandEx
+============
+*/
+void idCmdSystemLocal::AddCommandEx( const char* cmdName, cmdFunction_t function, int flags, const char* description, cmdArgCompleter_t completer )
+{
+	AddCommandInternal( cmdName, function, flags, description, NULL, completer );
 }
 
 /*
@@ -465,20 +1055,26 @@ idCmdSystemLocal::RemoveCommand
 */
 void idCmdSystemLocal::RemoveCommand( const char* cmdName )
 {
-	commandDef_t* cmd, **last;
-
-	for( last = &commands, cmd = *last; cmd; cmd = *last )
+	if( cmdName == NULL || cmdName[0] == '\0' )
 	{
-		if( idStr::Cmp( cmdName, cmd->name ) == 0 )
-		{
-			*last = cmd->next;
-			Mem_Free( cmd->name );
-			Mem_Free( cmd->description );
-			delete cmd;
-			return;
-		}
-		last = &cmd->next;
+		return;
 	}
+
+	const int idx = FindCommandIndex( cmdName );
+	if( idx == -1 )
+	{
+		return;
+	}
+
+	commandDef_t* cmd = commands[idx];
+	const int hash = commandHash.GenerateKey( cmd->name, false );
+	Mem_Free( cmd->name );
+	Mem_Free( cmd->description );
+	delete cmd;
+
+	commands.RemoveIndex( idx );
+	commandHash.RemoveIndex( hash, idx );
+	sortedDirty = true;
 }
 
 /*
@@ -488,20 +1084,39 @@ idCmdSystemLocal::RemoveFlaggedCommands
 */
 void idCmdSystemLocal::RemoveFlaggedCommands( int flags )
 {
-	commandDef_t* cmd, **last;
+	int writeIdx = 0;
+	bool removedAny = false;
 
-	for( last = &commands, cmd = *last; cmd; cmd = *last )
+	for( int i = 0; i < commands.Num(); i++ )
 	{
+		commandDef_t* cmd = commands[i];
 		if( cmd->flags & flags )
 		{
-			*last = cmd->next;
 			Mem_Free( cmd->name );
 			Mem_Free( cmd->description );
 			delete cmd;
-			continue;
+			removedAny = true;
 		}
-		last = &cmd->next;
+		else
+		{
+			commands[writeIdx++] = cmd;
+		}
 	}
+
+	if( !removedAny )
+	{
+		return;
+	}
+
+	commands.SetNum( writeIdx );
+
+	commandHash.Clear();
+	for( int i = 0; i < commands.Num(); i++ )
+	{
+		const int hash = commandHash.GenerateKey( commands[i]->name, false );
+		commandHash.Add( hash, i );
+	}
+	sortedDirty = true;
 }
 
 /*
@@ -511,11 +1126,15 @@ idCmdSystemLocal::CommandCompletion
 */
 void idCmdSystemLocal::CommandCompletion( void( *callback )( const char* s ) )
 {
-	commandDef_t* cmd;
-
-	for( cmd = commands; cmd; cmd = cmd->next )
+	if( callback == NULL )
 	{
-		callback( cmd->name );
+		return;
+	}
+
+	EnsureSorted();
+	for( int i = 0; i < sortedCmdIndices.Num(); i++ )
+	{
+		callback( commands[ sortedCmdIndices[i] ]->name );
 	}
 }
 
@@ -526,23 +1145,187 @@ idCmdSystemLocal::ArgCompletion
 */
 void idCmdSystemLocal::ArgCompletion( const char* cmdString, void( *callback )( const char* s ) )
 {
-	commandDef_t* cmd;
-	idCmdArgs args;
-
-	args.TokenizeString( cmdString, false );
-
-	for( cmd = commands; cmd; cmd = cmd->next )
+	if( cmdString == NULL || callback == NULL )
 	{
-		if( !cmd->argCompletion )
-		{
-			continue;
-		}
-		if( idStr::Icmp( args.Argv( 0 ), cmd->name ) == 0 )
-		{
-			cmd->argCompletion( args, callback );
-			break;
-		}
+		return;
 	}
+
+	idCmdArgs args;
+	args.TokenizeString( cmdString, false );
+	if( args.Argc() < 1 )
+	{
+		return;
+	}
+
+	const int idx = FindCommandIndex( args.Argv( 0 ) );
+	if( idx == -1 )
+	{
+		return;
+	}
+
+	const commandDef_t* cmd = commands[idx];
+	const argCompletion_t legacyCompleter = cmd->argCompletion;
+	const cmdArgCompleter_t completerEx = cmd->completerEx;
+
+	if( legacyCompleter != NULL )
+	{
+		legacyCompleter( args, callback );
+	}
+	else if( completerEx != NULL )
+	{
+		// Detect unquoted trailing whitespace so "cmd arg1 " completes argIndex 2 with empty prefix.
+		bool inQuotes = false;
+		bool lastWasUnquotedSpace = false;
+		for( const char* p = cmdString; *p != '\0'; p++ )
+		{
+			if( *p == '"' )
+			{
+				inQuotes = !inQuotes;
+				lastWasUnquotedSpace = false;
+			}
+			else if( !inQuotes && ( ( uint8 )( *p ) <= 0x20 ) )
+			{
+				lastWasUnquotedSpace = true;
+			}
+			else
+			{
+				lastWasUnquotedSpace = false;
+			}
+		}
+
+		int argIndex = 1;
+		const char* argPrefix = "";
+		idStr prefixCmd;
+		if( lastWasUnquotedSpace )
+		{
+			argIndex = args.Argc();
+			argPrefix = "";
+			prefixCmd = args.Args( 0, args.Argc() - 1 );
+		}
+		else if( args.Argc() > 1 )
+		{
+			argIndex = args.Argc() - 1;
+			argPrefix = args.Argv( args.Argc() - 1 );
+			prefixCmd = args.Args( 0, argIndex - 1 );
+		}
+		else
+		{
+			argIndex = 1;
+			argPrefix = "";
+			prefixCmd = args.Argv( 0 );
+		}
+
+		const cmdCompletionContext_t ctx = { args, argIndex, argPrefix };
+		idLegacyCallbackCompletionList listAdapter( prefixCmd, callback );
+		completerEx( ctx, listAdapter );
+	}
+}
+
+/*
+============
+idCmdSystemLocal::FindCommandInfo
+============
+*/
+bool idCmdSystemLocal::FindCommandInfo( const char* cmdName, cmdInfo_t& out ) const
+{
+	const int idx = FindCommandIndex( cmdName );
+	if( idx == -1 )
+	{
+		memset( &out, 0, sizeof( out ) );
+		return false;
+	}
+
+	const commandDef_t* cmd = commands[idx];
+	out.name = cmd->name;
+	out.description = cmd->description;
+	out.flags = cmd->flags;
+	out.hasArgCompletion = ( cmd->argCompletion != NULL || cmd->completerEx != NULL );
+	return true;
+}
+
+/*
+============
+idCmdSystemLocal::GetNumCommands
+============
+*/
+int idCmdSystemLocal::GetNumCommands() const
+{
+	return commands.Num();
+}
+
+/*
+============
+idCmdSystemLocal::GetCommandInfoBySortedIndex
+============
+*/
+bool idCmdSystemLocal::GetCommandInfoBySortedIndex( int sortedIndex, cmdInfo_t& out ) const
+{
+	if( sortedIndex < 0 || sortedIndex >= commands.Num() )
+	{
+		memset( &out, 0, sizeof( out ) );
+		return false;
+	}
+
+	EnsureSorted();
+	const commandDef_t* cmd = commands[ sortedCmdIndices[sortedIndex] ];
+	out.name = cmd->name;
+	out.description = cmd->description;
+	out.flags = cmd->flags;
+	out.hasArgCompletion = ( cmd->argCompletion != NULL || cmd->completerEx != NULL );
+	return true;
+}
+
+/*
+============
+idCmdSystemLocal::CompleteCommandArgs
+============
+*/
+bool idCmdSystemLocal::CompleteCommandArgs( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.args.Argc() < 1 || ctx.args.Argv( 0 )[0] == '\0' )
+	{
+		return false;
+	}
+
+	const int idx = FindCommandIndex( ctx.args.Argv( 0 ) );
+	if( idx == -1 )
+	{
+		return false;
+	}
+
+	const commandDef_t* cmd = commands[idx];
+	const cmdArgCompleter_t completerEx = cmd->completerEx;
+	const argCompletion_t legacyCompleter = cmd->argCompletion;
+	const char* prefix = ( ctx.prefix != NULL ) ? ctx.prefix : "";
+
+	if( completerEx != NULL )
+	{
+		const cmdCompletionContext_t normalizedCtx = { ctx.args, ctx.argIndex, prefix };
+		completerEx( normalizedCtx, out );
+		return true;
+	}
+
+	if( legacyCompleter == NULL || ctx.argIndex != 1 )
+	{
+		return false;
+	}
+
+	idScopedLegacyCompletionBridge scope( &out, ctx.args.Argv( 0 ) );
+	if( ctx.args.Argc() > 2 || idStr::Cmp( ctx.args.Argv( 1 ), prefix ) != 0 )
+	{
+		idCmdArgs legacyArgs;
+		legacyArgs.AppendArg( ctx.args.Argv( 0 ) );
+		if( prefix[0] != '\0' )
+		{
+			legacyArgs.AppendArg( prefix );
+		}
+		legacyCompleter( legacyArgs, LegacyArgCompletionTrampoline );
+	}
+	else
+	{
+		legacyCompleter( ctx.args, LegacyArgCompletionTrampoline );
+	}
+	return true;
 }
 
 /*
@@ -552,8 +1335,6 @@ idCmdSystemLocal::ExecuteTokenizedString
 */
 void idCmdSystemLocal::ExecuteTokenizedString( const idCmdArgs& args )
 {
-	commandDef_t* cmd, **prev;
-
 	// execute the command line
 	if( !args.Argc() )
 	{
@@ -561,31 +1342,22 @@ void idCmdSystemLocal::ExecuteTokenizedString( const idCmdArgs& args )
 	}
 
 	// check registered command functions
-	for( prev = &commands; *prev; prev = &cmd->next )
+	const int idx = FindCommandIndex( args.Argv( 0 ) );
+	if( idx != -1 )
 	{
-		cmd = *prev;
-		if( idStr::Icmp( args.Argv( 0 ), cmd->name ) == 0 )
-		{
-			// rearrange the links so that the command will be
-			// near the head of the list next time it is used
-			*prev = cmd->next;
-			cmd->next = commands;
-			commands = cmd;
+		const commandDef_t* cmd = commands[idx];
+		const cmdFunction_t fn = cmd->function;
+		const int flags = cmd->flags;
 
-			if( ( cmd->flags & ( CMD_FL_CHEAT | CMD_FL_TOOL ) ) && common->IsMultiplayer() && !net_allowCheats.GetBool() )
-			{
-				common->Printf( "Command '%s' not valid in multiplayer mode.\n", cmd->name );
-				return;
-			}
-			// perform the action
-			if( !cmd->function )
-			{
-				break;
-			}
-			else
-			{
-				cmd->function( args );
-			}
+		if( ( flags & ( CMD_FL_CHEAT | CMD_FL_TOOL ) ) && common->IsMultiplayer() && !net_allowCheats.GetBool() )
+		{
+			common->Printf( "Command '%s' not valid in multiplayer mode.\n", cmd->name );
+			return;
+		}
+		// perform the action
+		if( fn != NULL )
+		{
+			fn( args );
 			return;
 		}
 	}
@@ -828,88 +1600,127 @@ idCmdSystemLocal::ArgCompletion_FolderExtension
 // SRS - Changed stripFolder type from bool to int for compatibility with va_start()
 void idCmdSystemLocal::ArgCompletion_FolderExtension( const idCmdArgs& args, void( *callback )( const char* s ), const char* folder, int stripFolder, ... )
 {
-	int i;
-	idStr string;
-	const char* extension;
-	va_list argPtr;
-
-	string = args.Argv( 0 );
-	string += " ";
-	string += args.Argv( 1 );
-
-	if( string.Icmp( completionString ) != 0 )
+	if( callback == NULL || folder == NULL || fileSystem == NULL || !fileSystem->IsInitialized() )
 	{
-		idStr parm, path;
-		idFileList* names;
+		return;
+	}
 
-		completionString = string;
-		completionParms.Clear();
-
-		parm = args.Argv( 1 );
-		parm.ExtractFilePath( path );
-		if( stripFolder || path.Length() == 0 )
+	idStr joinedExts;
+	bool hasExtArg = false;
+	va_list argPtr;
+	va_start( argPtr, stripFolder );
+	for( const char* extension = va_arg( argPtr, const char* ); extension != NULL; extension = va_arg( argPtr, const char* ) )
+	{
+		if( hasExtArg )
 		{
-			path = folder + path;
+			joinedExts.Append( '|' );
 		}
-		path.StripTrailing( '/' );
+		joinedExts.Append( extension );
+		hasExtArg = true;
+	}
+	va_end( argPtr );
 
-		// list folders
-		names = fileSystem->ListFiles( path, "/", true, true );
-		for( i = 0; i < names->GetNumFiles(); i++ )
+	idStr parm = args.Argv( 1 );
+	parm.BackSlashesToSlashes();
+	idStr path;
+	parm.ExtractFilePath( path );
+	if( stripFolder || path.Length() == 0 )
+	{
+		if( stripFolder )
 		{
-			idStr name = names->GetFile( i );
-			if( stripFolder )
-			{
-				name.Strip( folder );
-			}
-			else
-			{
-				name.Strip( "/" );
-			}
-			name = args.Argv( 0 ) + ( " " + name ) + "/";
-			completionParms.Append( name );
+			path.StripLeading( '/' );
 		}
-		fileSystem->FreeFileList( names );
+		path = folder + path;
+	}
+	path.StripTrailing( '/' );
+	path.StripLeading( '/' );
 
-		// list files
-		va_start( argPtr, stripFolder );
-		for( extension = va_arg( argPtr, const char* ); extension; extension = va_arg( argPtr, const char* ) )
+	const uint32 fsGen = fileSystem->GetSearchPathGeneration();
+	const int stripFlag = ( stripFolder != 0 ) ? 1 : 0;
+
+	const bool cacheHit = folderCacheValid
+		&& folderCacheFsGen == fsGen
+		&& folderCacheStripFolder == stripFlag
+		&& folderCacheHasExtArg == hasExtArg
+		&& folderCacheFolder.Cmp( folder ) == 0
+		&& folderCacheDirPath.Cmp( path ) == 0
+		&& folderCacheJoinedExts.Cmp( joinedExts ) == 0;
+
+	if( !cacheHit )
+	{
+		folderCacheEntries.Clear();
+
+		const bool isMapsFolder = ( idStr::Icmp( folder, "maps/" ) == 0 || idStr::Icmp( folder, "maps" ) == 0 );
+		const char* stripPrefix = ( stripFlag != 0 ) ? folder : "/";
+		idStr name;
+
+		// Call 1: subdirectories
+		idFileList* names = fileSystem->ListFiles( path, "/", true, true );
+		if( names != NULL )
 		{
-			names = fileSystem->ListFiles( path, extension, true, true );
-			for( i = 0; i < names->GetNumFiles(); i++ )
+			for( int i = 0; i < names->GetNumFiles(); i++ )
 			{
-				idStr name = names->GetFile( i );
-				if( stripFolder )
-				{
-					name.Strip( folder );
-				}
-				else
-				{
-					name.Strip( "/" );
-				}
-
-				// RB: skip entries that we don't need
-				if( idStr::FindText( name, "autosave" ) != -1 || idStr::FindText( name, "_extra_ents" ) != -1 )
+				name = names->GetFile( i );
+				StripLeadingOnceIcmp( name, stripPrefix );
+				StripLeadingOnceIcmp( name, "/" );
+				name.StripTrailing( '/' );
+				if( name.IsEmpty() )
 				{
 					continue;
 				}
-				// TRACK J ( WP-J22 ): a relight patch is no map either
-				if( idStr::FindText( name, "_relight" ) != -1 )
-				{
-					continue;
-				}
-				// TRACK J end
-
-				name = args.Argv( 0 ) + ( " " + name );
-				completionParms.Append( name );
+				name.Append( '/' );
+				folderCacheEntries.Append( name );
 			}
 			fileSystem->FreeFileList( names );
 		}
-		va_end( argPtr );
+
+		// Call 2: all extensions pipe-joined in a single ListFiles call
+		if( hasExtArg )
+		{
+			names = fileSystem->ListFiles( path, joinedExts.c_str(), true, true );
+			if( names != NULL )
+			{
+				for( int i = 0; i < names->GetNumFiles(); i++ )
+				{
+					name = names->GetFile( i );
+					StripLeadingOnceIcmp( name, stripPrefix );
+					StripLeadingOnceIcmp( name, "/" );
+					if( name.IsEmpty() )
+					{
+						continue;
+					}
+					if( isMapsFolder )
+					{
+						if( idStr::FindText( name, "autosave", false ) != -1 ||
+							idStr::FindText( name, "_extra_ents", false ) != -1 ||
+							idStr::FindText( name, "_relight", false ) != -1 )
+						{
+							continue;
+						}
+					}
+					folderCacheEntries.Append( name );
+				}
+				fileSystem->FreeFileList( names );
+			}
+		}
+
+		folderCacheFsGen = fsGen;
+		folderCacheStripFolder = stripFlag;
+		folderCacheHasExtArg = hasExtArg;
+		folderCacheFolder = folder;
+		folderCacheDirPath = path;
+		folderCacheJoinedExts = joinedExts;
+		folderCacheValid = true;
 	}
-	for( i = 0; i < completionParms.Num(); i++ )
+
+	const char* cmdName = args.Argv( 0 );
+	idStr full;
+	for( int i = 0; i < folderCacheEntries.Num(); i++ )
 	{
-		callback( completionParms[i] );
+		full = cmdName;
+		full.Append( ' ' );
+		full.Append( folderCacheEntries[i] );
+		callback( full.c_str() );
 	}
 }
 
@@ -922,14 +1733,24 @@ void idCmdSystemLocal::ArgCompletion_DeclName( const idCmdArgs& args, void( *cal
 {
 	int i, num;
 
-	if( declManager == NULL )
+	if( declManager == NULL || callback == NULL )
 	{
 		return;
 	}
 	num = declManager->GetNumDecls( ( declType_t )type );
+	const char* cmdName = args.Argv( 0 );
+	idStr full;
 	for( i = 0; i < num; i++ )
 	{
-		callback( idStr( args.Argv( 0 ) ) + " " + declManager->DeclByIndex( ( declType_t )type, i , false )->GetName() );
+		const char* declName = declManager->GetDeclNameByIndex( ( declType_t )type, i );
+		if( declName == NULL || declName[0] == '\0' )
+		{
+			continue;
+		}
+		full = cmdName;
+		full.Append( ' ' );
+		full.Append( declName );
+		callback( full.c_str() );
 	}
 }
 

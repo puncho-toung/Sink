@@ -28,12 +28,15 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 #include "ConsoleSaveModal.h"
 #include "PositionedIO.h"
-#include "../imgui/BFGimgui.h"
-#include "../imgui/ImGui_Hooks.h"
+#if !defined( CONSOLE_SAVE_MODAL_NO_IMGUI )
+	#include "../imgui/BFGimgui.h"
+	#include "../imgui/ImGui_Hooks.h"
+#endif
 
 #include <atomic>
 #include <stdio.h>
 #include <time.h>
+#include <utility>
 
 #if defined( _WIN32 )
 	#include <windows.h>
@@ -378,6 +381,27 @@ bool Con_WriteExplicitLogFile( const char* osFilePath, const char* headerText, s
 	outBytesWritten = 0;
 	outOsErr = 0;
 
+	if( osFilePath == NULL || osFilePath[ 0 ] == '\0' )
+	{
+#if defined( _WIN32 )
+		outOsErr = ERROR_INVALID_NAME;
+#else
+		outOsErr = EINVAL;
+#endif
+		return false;
+	}
+
+	const size_t pathLen = strlen( osFilePath );
+	if( Con_IsPathSep( osFilePath[ pathLen - 1 ] ) )
+	{
+#if defined( _WIN32 )
+		outOsErr = ERROR_INVALID_NAME;
+#else
+		outOsErr = EISDIR;
+#endif
+		return false;
+	}
+
 	// Refuse directories and special files (FIFOs, sockets, device nodes) before opening or staging.
 	fsStat64_t existingSt;
 	if( FS_Stat64( osFilePath, existingSt, NULL ) )
@@ -408,18 +432,58 @@ bool Con_WriteExplicitLogFile( const char* osFilePath, const char* headerText, s
 	}
 
 #if defined( _WIN32 )
-	int wErr = 0;
-	wchar_t* wPath = FS_ExplicitWidePath( osFilePath, wErr );
-	if( wPath == NULL )
+	// Stage to sibling temp file opened with CREATE_NEW, flush, then atomically replace target
+	// so failed writes never truncate an existing file.
+	const size_t tmpCap = pathLen + 48;
+	char* tempPath = ( char* )Mem_Alloc( tmpCap, TAG_SYSTEM );
+	if( tempPath == NULL )
 	{
-		outOsErr = ( wErr != 0 ) ? wErr : ERROR_INVALID_NAME;
+		outOsErr = ERROR_NOT_ENOUGH_MEMORY;
 		return false;
 	}
-	HANDLE hFile = CreateFileW( wPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
-	free( wPath );
+
+	const unsigned long pid = ( unsigned long )GetCurrentProcessId();
+	HANDLE hFile = INVALID_HANDLE_VALUE;
+	wchar_t* wTmpPath = NULL;
+	for( int attempt = 0; attempt < 16; attempt++ )
+	{
+		const uint32 seq = g_conSaveTempSeq.fetch_add( 1, std::memory_order_relaxed );
+		snprintf( tempPath, tmpCap, "%s.tmp.%lu.%u", osFilePath, pid, seq );
+
+		int wErr = 0;
+		wTmpPath = FS_ExplicitWidePath( tempPath, wErr );
+		if( wTmpPath == NULL )
+		{
+			outOsErr = ( wErr != 0 ) ? wErr : ERROR_INVALID_NAME;
+			Mem_Free( tempPath );
+			return false;
+		}
+
+		hFile = CreateFileW( wTmpPath, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL );
+		if( hFile != INVALID_HANDLE_VALUE )
+		{
+			break;
+		}
+		const DWORD createErr = GetLastError();
+		if( createErr == ERROR_FILE_EXISTS )
+		{
+			free( wTmpPath );
+			wTmpPath = NULL;
+			continue;
+		}
+		outOsErr = ( createErr != 0 ) ? ( int )createErr : -1;
+		free( wTmpPath );
+		Mem_Free( tempPath );
+		return false;
+	}
 	if( hFile == INVALID_HANDLE_VALUE )
 	{
-		outOsErr = FS_ExplicitError();
+		if( wTmpPath != NULL )
+		{
+			free( wTmpPath );
+		}
+		outOsErr = ERROR_FILE_EXISTS;
+		Mem_Free( tempPath );
 		return false;
 	}
 
@@ -432,17 +496,49 @@ bool Con_WriteExplicitLogFile( const char* osFilePath, const char* headerText, s
 	{
 		ok = Con_WriteAllHandle( hFile, bodyText, bodyLen, outBytesWritten, outOsErr );
 	}
+	if( ok && !FlushFileBuffers( hFile ) )
+	{
+		outOsErr = FS_ExplicitError();
+		ok = false;
+	}
 	if( !CloseHandle( hFile ) && ok )
 	{
 		outOsErr = FS_ExplicitError();
 		ok = false;
 	}
+
+	if( ok )
+	{
+		int wDstErr = 0;
+		wchar_t* wDstPath = FS_ExplicitWidePath( osFilePath, wDstErr );
+		if( wDstPath == NULL )
+		{
+			outOsErr = ( wDstErr != 0 ) ? wDstErr : ERROR_INVALID_NAME;
+			ok = false;
+		}
+		else
+		{
+			if( !MoveFileExW( wTmpPath, wDstPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH ) )
+			{
+				outOsErr = FS_ExplicitError();
+				ok = false;
+			}
+			free( wDstPath );
+		}
+	}
+
+	if( !ok )
+	{
+		DeleteFileW( wTmpPath );
+	}
+
+	free( wTmpPath );
+	Mem_Free( tempPath );
 	return ok;
 #else
 	// Stage to sibling temp file opened with O_NONBLOCK | O_EXCL, then atomically rename into place
 	// so FIFOs can never block and failed writes never truncate an existing file.
-	const size_t targetLen = strlen( osFilePath );
-	const size_t tmpCap = targetLen + 48;
+	const size_t tmpCap = pathLen + 48;
 	char* tempPath = ( char* )Mem_Alloc( tmpCap, TAG_SYSTEM );
 	if( tempPath == NULL )
 	{
@@ -549,6 +645,44 @@ static void Con_FormatFileSize( uint64 bytes, char* outBuf, size_t outCap )
 	}
 }
 
+static void Con_FormatTimestamp( ID_TIME_T mtime, char* outBuf, size_t outCap )
+{
+	if( outBuf == NULL || outCap == 0 )
+	{
+		return;
+	}
+	if( mtime <= 0 )
+	{
+		idStr::Copynz( outBuf, "--", ( int )outCap );
+		return;
+	}
+	const time_t t = ( time_t )mtime;
+	if( t <= ( time_t )0 || ( ID_TIME_T )t != mtime )
+	{
+		idStr::Copynz( outBuf, "--", ( int )outCap );
+		return;
+	}
+	struct tm localTm;
+#if defined( _WIN32 )
+	if( localtime_s( &localTm, &t ) != 0 )
+	{
+		idStr::Copynz( outBuf, "--", ( int )outCap );
+		return;
+	}
+#else
+	if( localtime_r( &t, &localTm ) == NULL )
+	{
+		idStr::Copynz( outBuf, "--", ( int )outCap );
+		return;
+	}
+#endif
+	char tmp[ 64 ];
+	snprintf( tmp, sizeof( tmp ), "%04d-%02d-%02d %02d:%02d",
+			  localTm.tm_year + 1900, localTm.tm_mon + 1, localTm.tm_mday,
+			  localTm.tm_hour, localTm.tm_min );
+	idStr::Copynz( outBuf, tmp, ( int )outCap );
+}
+
 idConsoleSaveModal::idConsoleSaveModal() :
 	isOpen( false ),
 	needOpenPopup( false ),
@@ -558,7 +692,7 @@ idConsoleSaveModal::idConsoleSaveModal() :
 	confirmOverwrite( false ),
 	dirNotCreatedYet( false ),
 	dirInputDirty( false ),
-	sortBySize( false ),
+	sortColumn( CON_SAVE_SORT_NAME ),
 	sortAscending( true ),
 	hasDesktopDir( false )
 #if defined( _WIN32 )
@@ -572,6 +706,7 @@ idConsoleSaveModal::idConsoleSaveModal() :
 idConsoleSaveModal::~idConsoleSaveModal()
 {
 	entries.Clear();
+	sortOrderScratch.Clear();
 }
 
 void idConsoleSaveModal::Shutdown()
@@ -599,6 +734,7 @@ void idConsoleSaveModal::Shutdown()
 	homeDir.Clear();
 	desktopDir.Clear();
 	entries.Clear();
+	sortOrderScratch.Clear();
 }
 
 idStr idConsoleSaveModal::JoinOSPath( const char* dir, const char* leaf )
@@ -737,15 +873,22 @@ void idConsoleSaveModal::Close()
 	{
 		pendingClosePopup = true;
 		isOpen = false;
+#if !defined( CONSOLE_SAVE_MODAL_NO_IMGUI )
 		if( ImGuiHook::IsInitialized() )
 		{
 			ImGuiHook::ResetInputLatches();
 		}
+#endif
 	}
 	needOpenPopup = false;
 	confirmOverwrite = false;
 	pendingOverwritePath.Clear();
 	saveError.Clear();
+	entries.Clear();
+	sortOrderScratch.Clear();
+	dirError.Clear();
+	dirNotCreatedYet = false;
+	dirInputDirty = false;
 }
 
 bool idConsoleSaveModal::HandleEscape()
@@ -869,44 +1012,110 @@ void idConsoleSaveModal::SortEntries()
 	{
 		return;
 	}
-	for( int gap = n / 2; gap > 0; gap /= 2 )
+
+	class idSort_ConDirIndex : public idSort_Quick< int, idSort_ConDirIndex >
 	{
-		for( int i = gap; i < n; i++ )
+	public:
+		const conDirEntry_t*	items;
+		conSaveSortCol_t		col;
+		bool					asc;
+
+		idSort_ConDirIndex( const conDirEntry_t* inItems, conSaveSortCol_t inCol, bool inAsc ) :
+			items( inItems ),
+			col( inCol ),
+			asc( inAsc )
 		{
-			conDirEntry_t tmp = entries[ i ];
-			int j = i;
-			while( j >= gap )
+		}
+
+		int Compare( const int& a, const int& b ) const
+		{
+			const conDirEntry_t& ea = items[ a ];
+			const conDirEntry_t& eb = items[ b ];
+
+			if( ea.isDir != eb.isDir )
 			{
-				const conDirEntry_t& a = entries[ j - gap ];
-				bool swapNeeded = false;
-				if( a.isDir != tmp.isDir )
-				{
-					swapNeeded = !a.isDir && tmp.isDir;
-				}
-				else if( sortBySize && !a.isDir )
-				{
-					if( a.size != tmp.size )
-					{
-						swapNeeded = sortAscending ? ( a.size > tmp.size ) : ( a.size < tmp.size );
-					}
-					else
-					{
-						swapNeeded = ( idStr::Icmp( a.name.c_str(), tmp.name.c_str() ) > 0 );
-					}
-				}
-				else
-				{
-					const int cmp = idStr::Icmp( a.name.c_str(), tmp.name.c_str() );
-					swapNeeded = sortAscending ? ( cmp > 0 ) : ( cmp < 0 );
-				}
-				if( !swapNeeded )
-				{
-					break;
-				}
-				entries[ j ] = entries[ j - gap ];
-				j -= gap;
+				return ea.isDir ? -1 : 1;
 			}
-			entries[ j ] = tmp;
+
+			int primary = 0;
+			if( col == CON_SAVE_SORT_SIZE )
+			{
+				if( !ea.isDir )
+				{
+					if( ea.size < eb.size )
+					{
+						primary = -1;
+					}
+					else if( ea.size > eb.size )
+					{
+						primary = 1;
+					}
+				}
+			}
+			else if( col == CON_SAVE_SORT_MTIME )
+			{
+				if( ea.mtime < eb.mtime )
+				{
+					primary = -1;
+				}
+				else if( ea.mtime > eb.mtime )
+				{
+					primary = 1;
+				}
+			}
+			else
+			{
+				primary = idStr::Icmp( ea.name.c_str(), eb.name.c_str() );
+			}
+
+			if( primary != 0 )
+			{
+				return asc ? primary : -primary;
+			}
+
+			if( col != CON_SAVE_SORT_NAME )
+			{
+				const int tie = idStr::Icmp( ea.name.c_str(), eb.name.c_str() );
+				if( tie != 0 )
+				{
+					return tie;
+				}
+			}
+
+			return idStr::Cmp( ea.name.c_str(), eb.name.c_str() );
+		}
+	};
+
+	sortOrderScratch.SetNum( n );
+	for( int i = 0; i < n; i++ )
+	{
+		sortOrderScratch[ i ] = i;
+	}
+
+	const idSort_ConDirIndex sorter( entries.Ptr(), sortColumn, sortAscending );
+	sortOrderScratch.SortWithTemplate( sorter );
+
+	// Permute entries in-place via cycle decomposition using std::move
+	// (idStr defines SSO-aware noexcept move ctor/assignment in neo/idlib/Str.h).
+	for( int i = 0; i < n; i++ )
+	{
+		if( sortOrderScratch[ i ] == i || sortOrderScratch[ i ] < 0 )
+		{
+			continue;
+		}
+		conDirEntry_t tmp = std::move( entries[ i ] );
+		int cur = i;
+		while( true )
+		{
+			const int next = sortOrderScratch[ cur ];
+			sortOrderScratch[ cur ] = -1;
+			if( next == i || next < 0 || next >= n )
+			{
+				entries[ cur ] = std::move( tmp );
+				break;
+			}
+			entries[ cur ] = std::move( entries[ next ] );
+			cur = next;
 		}
 	}
 }
@@ -995,7 +1204,9 @@ void idConsoleSaveModal::RefreshEntries()
 		entry.name = utf8Name;
 		entry.isDir = ( ( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) != 0 );
 		entry.size = ( ( uint64 )fd.nFileSizeHigh << 32 ) | ( uint64 )fd.nFileSizeLow;
-		entry.mtime = 0;
+		const uint64 ft100ns = ( ( uint64 )fd.ftLastWriteTime.dwHighDateTime << 32 ) | ( uint64 )fd.ftLastWriteTime.dwLowDateTime;
+		static const uint64 kWinToUnixEpoch100ns = 116444736000000000ULL;
+		entry.mtime = ( ft100ns >= kWinToUnixEpoch100ns ) ? ( ID_TIME_T )( ( ft100ns - kWinToUnixEpoch100ns ) / 10000000ULL ) : ( ID_TIME_T )0;
 
 		if( ( fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ) != 0 )
 		{
@@ -1009,6 +1220,16 @@ void idConsoleSaveModal::RefreshEntries()
 			entry.size = childSt.size;
 			entry.mtime = childSt.mtime;
 		}
+
+		if( entry.isDir )
+		{
+			idStr::Copynz( entry.sizeStr, "<DIR>", ( int )sizeof( entry.sizeStr ) );
+		}
+		else
+		{
+			Con_FormatFileSize( entry.size, entry.sizeStr, sizeof( entry.sizeStr ) );
+		}
+		Con_FormatTimestamp( entry.mtime, entry.mtimeStr, sizeof( entry.mtimeStr ) );
 
 		entries.Append( entry );
 	}
@@ -1053,6 +1274,15 @@ void idConsoleSaveModal::RefreshEntries()
 		entry.isDir = S_ISDIR( st.st_mode );
 		entry.size = entry.isDir ? 0ULL : ( uint64 )st.st_size;
 		entry.mtime = ( ID_TIME_T )st.st_mtime;
+		if( entry.isDir )
+		{
+			idStr::Copynz( entry.sizeStr, "<DIR>", ( int )sizeof( entry.sizeStr ) );
+		}
+		else
+		{
+			Con_FormatFileSize( entry.size, entry.sizeStr, sizeof( entry.sizeStr ) );
+		}
+		Con_FormatTimestamp( entry.mtime, entry.mtimeStr, sizeof( entry.mtimeStr ) );
 		entries.Append( entry );
 	}
 	closedir( d );
@@ -1146,7 +1376,22 @@ bool idConsoleSaveModal::BeginSaveFlow( const idConsoleLog& sessionLog, idSysMut
 		saveError = "Please enter a filename.";
 		return false;
 	}
-	if( cleanFile.Cmp( "." ) == 0 || cleanFile.Cmp( ".." ) == 0 )
+	if( Con_IsPathSep( cleanFile[ cleanFile.Length() - 1 ] ) )
+	{
+		saveError = "Filename cannot end with a path separator.";
+		return false;
+	}
+	int lastSep = -1;
+	for( int i = cleanFile.Length() - 1; i >= 0; i-- )
+	{
+		if( Con_IsPathSep( cleanFile[ i ] ) )
+		{
+			lastSep = i;
+			break;
+		}
+	}
+	const char* leaf = ( lastSep >= 0 ) ? ( cleanFile.c_str() + lastSep + 1 ) : cleanFile.c_str();
+	if( idStr::Cmp( leaf, "." ) == 0 || idStr::Cmp( leaf, ".." ) == 0 )
 	{
 		saveError = "Invalid filename.";
 		return false;
@@ -1203,6 +1448,8 @@ bool idConsoleSaveModal::BeginSaveFlow( const idConsoleLog& sessionLog, idSysMut
 	return ExecuteSave( targetPath.c_str(), sessionLog, consoleMutex, outToastMsg, outToastIsError );
 }
 
+#if !defined( CONSOLE_SAVE_MODAL_NO_IMGUI )
+
 bool idConsoleSaveModal::Draw( const idConsoleLog& sessionLog, idSysMutex& consoleMutex, idStr& outToastMsg, bool& outToastIsError )
 {
 	static const char* const kModalPopupName = "Save Console Log###ConsoleSaveModal";
@@ -1254,13 +1501,26 @@ bool idConsoleSaveModal::Draw( const idConsoleLog& sessionLog, idSysMutex& conso
 		}
 
 		// Quick-jump bar
-		if( !savePathDir.IsEmpty() && ImGui::Button( "Save Path" ) )
+		bool anyQuickBtn = false;
+		if( !savePathDir.IsEmpty() )
 		{
-			NavigateTo( savePathDir.c_str() );
+			if( anyQuickBtn )
+			{
+				ImGui::SameLine();
+			}
+			anyQuickBtn = true;
+			if( ImGui::Button( "Save Path" ) )
+			{
+				NavigateTo( savePathDir.c_str() );
+			}
 		}
 		if( !debugLogsDir.IsEmpty() )
 		{
-			ImGui::SameLine();
+			if( anyQuickBtn )
+			{
+				ImGui::SameLine();
+			}
+			anyQuickBtn = true;
 			if( ImGui::Button( "Debug Logs" ) )
 			{
 				NavigateTo( debugLogsDir.c_str() );
@@ -1268,7 +1528,11 @@ bool idConsoleSaveModal::Draw( const idConsoleLog& sessionLog, idSysMutex& conso
 		}
 		if( !basePathDir.IsEmpty() )
 		{
-			ImGui::SameLine();
+			if( anyQuickBtn )
+			{
+				ImGui::SameLine();
+			}
+			anyQuickBtn = true;
 			if( ImGui::Button( "Base Path" ) )
 			{
 				NavigateTo( basePathDir.c_str() );
@@ -1276,7 +1540,11 @@ bool idConsoleSaveModal::Draw( const idConsoleLog& sessionLog, idSysMutex& conso
 		}
 		if( !homeDir.IsEmpty() )
 		{
-			ImGui::SameLine();
+			if( anyQuickBtn )
+			{
+				ImGui::SameLine();
+			}
+			anyQuickBtn = true;
 			if( ImGui::Button( "Home" ) )
 			{
 				NavigateTo( homeDir.c_str() );
@@ -1284,7 +1552,11 @@ bool idConsoleSaveModal::Draw( const idConsoleLog& sessionLog, idSysMutex& conso
 		}
 		if( hasDesktopDir )
 		{
-			ImGui::SameLine();
+			if( anyQuickBtn )
+			{
+				ImGui::SameLine();
+			}
+			anyQuickBtn = true;
 			if( ImGui::Button( "Desktop" ) )
 			{
 				NavigateTo( desktopDir.c_str() );
@@ -1318,13 +1590,17 @@ bool idConsoleSaveModal::Draw( const idConsoleLog& sessionLog, idSysMutex& conso
 		// Directory path input bar + Go / Up / Refresh
 		const float navBtnW = ImGui::CalcTextSize( "Go" ).x + ImGui::CalcTextSize( ".. Up" ).x + ImGui::CalcTextSize( "Refresh" ).x + 64.0f;
 		ImGui::SetNextItemWidth( Max( 120.0f, ImGui::GetContentRegionAvail().x - navBtnW ) );
-		if( ImGui::InputText( "##DirPath", dirInput, sizeof( dirInput ), ImGuiInputTextFlags_EnterReturnsTrue ) )
-		{
-			NavigateTo( dirInput );
-		}
+		const bool dirEnter = ImGui::InputText( "##DirPath", dirInput, sizeof( dirInput ), ImGuiInputTextFlags_EnterReturnsTrue );
 		if( ImGui::IsItemEdited() )
 		{
 			dirInputDirty = true;
+			confirmOverwrite = false;
+			pendingOverwritePath.Clear();
+			saveError.Clear();
+		}
+		if( dirEnter )
+		{
+			NavigateTo( dirInput );
 		}
 		ImGui::SameLine();
 		if( ImGui::Button( "Go" ) )
@@ -1339,7 +1615,14 @@ bool idConsoleSaveModal::Draw( const idConsoleLog& sessionLog, idSysMutex& conso
 		ImGui::SameLine();
 		if( ImGui::Button( "Refresh" ) )
 		{
-			RefreshEntries();
+			if( dirInputDirty )
+			{
+				NavigateTo( dirInput );
+			}
+			else
+			{
+				RefreshEntries();
+			}
 		}
 
 		// Reserve space for filename, active log summary, errors/overwrite confirm, and action buttons
@@ -1374,19 +1657,32 @@ bool idConsoleSaveModal::Draw( const idConsoleLog& sessionLog, idSysMutex& conso
 											   ImGuiTableFlags_BordersOuter | ImGuiTableFlags_BordersInnerV |
 											   ImGuiTableFlags_Sortable | ImGuiTableFlags_Resizable |
 											   ImGuiTableFlags_NoSavedSettings;
-			if( ImGui::BeginTable( "##DirEntries", 2, tableFlags, ImVec2( 0.0f, listH ) ) )
+			if( ImGui::BeginTable( "##DirEntries", 3, tableFlags, ImVec2( 0.0f, listH ) ) )
 			{
 				const float uiScale = Max( 1.0f, ImGui::GetFontSize() / 13.0f );
 				ImGui::TableSetupScrollFreeze( 0, 1 );
 				ImGui::TableSetupColumn( "Name", ImGuiTableColumnFlags_WidthStretch | ImGuiTableColumnFlags_DefaultSort );
-				ImGui::TableSetupColumn( "Size", ImGuiTableColumnFlags_WidthFixed, 110.0f * uiScale );
+				ImGui::TableSetupColumn( "Size", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending, 96.0f * uiScale );
+				ImGui::TableSetupColumn( "Modified", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending, 136.0f * uiScale );
 				ImGui::TableHeadersRow();
 
 				if( ImGuiTableSortSpecs* sortSpecs = ImGui::TableGetSortSpecs() )
 				{
 					if( sortSpecs->SpecsDirty && sortSpecs->SpecsCount > 0 )
 					{
-						sortBySize = ( sortSpecs->Specs[ 0 ].ColumnIndex == 1 );
+						const int colIdx = sortSpecs->Specs[ 0 ].ColumnIndex;
+						if( colIdx == 1 )
+						{
+							sortColumn = CON_SAVE_SORT_SIZE;
+						}
+						else if( colIdx == 2 )
+						{
+							sortColumn = CON_SAVE_SORT_MTIME;
+						}
+						else
+						{
+							sortColumn = CON_SAVE_SORT_NAME;
+						}
 						sortAscending = ( sortSpecs->Specs[ 0 ].SortDirection == ImGuiSortDirection_Ascending );
 						SortEntries();
 						sortSpecs->SpecsDirty = false;
@@ -1447,13 +1743,21 @@ bool idConsoleSaveModal::Draw( const idConsoleLog& sessionLog, idSysMutex& conso
 						ImGui::TableNextColumn();
 						if( e.isDir )
 						{
-							ImGui::TextDisabled( "<DIR>" );
+							ImGui::TextDisabled( "%s", e.sizeStr );
 						}
 						else
 						{
-							char sizeStr[ 32 ];
-							Con_FormatFileSize( e.size, sizeStr, sizeof( sizeStr ) );
-							ImGui::TextUnformatted( sizeStr );
+							ImGui::TextUnformatted( e.sizeStr );
+						}
+
+						ImGui::TableNextColumn();
+						if( e.isDir || e.mtime <= 0 || e.mtimeStr[ 0 ] == '-' )
+						{
+							ImGui::TextDisabled( "%s", e.mtimeStr );
+						}
+						else
+						{
+							ImGui::TextUnformatted( e.mtimeStr );
 						}
 					}
 				}
@@ -1478,7 +1782,14 @@ bool idConsoleSaveModal::Draw( const idConsoleLog& sessionLog, idSysMutex& conso
 		ImGui::TextUnformatted( "Filename:" );
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth( -1.0f );
-		if( ImGui::InputText( "##FileName", fileInput, sizeof( fileInput ), ImGuiInputTextFlags_EnterReturnsTrue ) )
+		const bool fileEnter = ImGui::InputText( "##FileName", fileInput, sizeof( fileInput ), ImGuiInputTextFlags_EnterReturnsTrue );
+		if( ImGui::IsItemEdited() )
+		{
+			confirmOverwrite = false;
+			pendingOverwritePath.Clear();
+			saveError.Clear();
+		}
+		if( fileEnter )
 		{
 			modalSaved = BeginSaveFlow( sessionLog, consoleMutex, outToastMsg, outToastIsError );
 		}
@@ -1544,3 +1855,5 @@ bool idConsoleSaveModal::Draw( const idConsoleLog& sessionLog, idSysMutex& conso
 
 	return modalSaved;
 }
+
+#endif /* !CONSOLE_SAVE_MODAL_NO_IMGUI */

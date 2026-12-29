@@ -204,6 +204,7 @@ public:
 	virtual declType_t			GetDeclTypeFromName( const char* typeName ) const;
 	virtual const idDecl* 		FindType( declType_t type, const char* name, bool makeDefault = true );
 	virtual const idDecl* 		DeclByIndex( declType_t type, int index, bool forceParse = true );
+	virtual const char*			GetDeclNameByIndex( declType_t type, int index ) const;
 #if defined( USE_SOUND_MIXER )
 	virtual int					CopySoundNames( idList<idStr>& names );
 #endif

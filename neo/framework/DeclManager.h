@@ -479,6 +479,11 @@ public:
 	virtual void					GetExplicitDeclRange( declType_t type, int& numExplicit, int& explicitBound ) = 0;
 	//puncho end
 
+	// Zero-allocation decl name lookup by index without calling AllocateSelf() or ParseLocal().
+	// Returns NULL if type or index is out of range.
+	// Inserted strictly BEFORE #if defined( USE_SOUND_MIXER ) per DR-586 ABI rules.
+	virtual const char*				GetDeclNameByIndex( declType_t type, int index ) const = 0;
+
 	//puncho - DLE1 (R-DLE-1): Copies the canonical name of every mounted sound shader, in index order, without
 	// allocating a decl wrapper, parsing a shader or loading a sample; returns the number copied. Mixer-only and the
 	// last virtual, so no slot of the interface moves: idlib is compiled without USE_SOUND_MIXER (its CMake directory

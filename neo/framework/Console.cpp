@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "ConsoleHistory.h"
 #include "ConsoleLog.h"
 #include "ConsoleSaveModal.h"
+#include "ConsolePopup.h"
 #include "../renderer/ResolutionScale.h"
 #include "Common_local.h"
 #include "../imgui/BFGimgui.h"
@@ -46,8 +47,6 @@ extern DeviceManager* deviceManager;
 #define	NUM_CON_TIMES			4
 #define CONSOLE_FIRSTREPEAT		200
 #define CONSOLE_REPEAT			100
-
-#define	COMMAND_HISTORY			64
 
 struct overlayText_t
 {
@@ -94,12 +93,18 @@ private:
 	size_t				GetMaxHistoryBytes() const;
 	void				SetToast( const char* msg, bool isError );
 	void				NotifyShellMouseLeave();
+	void				PublishUiSnapshot();
+	void				ExecuteInputLine();
+	void				ClearLogBuffer();
 
 	void				Resize();
 
 	void				KeyDownEvent( int key );
 
 	void				Linefeed();
+	void				LinefeedLocked( bool stampNotifyTime );
+	void				AppendLegacyTextLocked( const char* txt, uint32 len, bool stampNotifyTime, int initialColor = -1 );
+	void				RehydrateLegacyTextFromSessionLog();
 
 	void				PageUp();
 	void				PageDown();
@@ -119,7 +124,6 @@ private:
 
 	bool				SampleFPS( int& outFps, float& outCpuUsage, float& outGpuUsage );
 	float				DrawFPS( float y );
-	float				DrawMemoryUsage( float y );
 
 	void				DrawOverlayText( float& leftY, float& rightY, float& centerY );
 	void				DrawDebugGraphs();
@@ -155,12 +159,6 @@ private:
 	// for transparent notify lines
 	idVec4				color;
 
-	idEditField			historyEditLines[COMMAND_HISTORY];
-
-	int					nextHistoryLine;// the last line in the history buffer, not masked
-	int					historyLine;	// the line being displayed from history buffer
-	// will be <= nextHistoryLine
-
 	idEditField			consoleField;
 
 	idList< overlayText_t >	overlayText;
@@ -186,6 +184,8 @@ private:
 	static idCVar		con_fontScale;
 	static idCVar		con_maxHistoryMB;
 	static idCVar		con_legacyDraw;
+	static idCVar		con_completionPopup;
+	static idCVar		con_completionMaxRows;
 
 	// Structured session log, wrap cache, save modal, and ImGui console state
 	idSysMutex			consoleMutex;
@@ -215,11 +215,32 @@ private:
 
 	uint32				lastTotalVisualRows;
 	uint64				pausedAtSeq;
+	uint64				pausedAtWarnHitchCount;
 	uint64				contextMenuLineSeq;
+
+	// SMP completion/input snapshot & UI intents bridge
+	idConsoleInputController	inputController;		// main thread ONLY
+	conUiSnapshot_t				uiSnapshot;				// protected by consoleMutex
+	conUiSnapshot_t				stagingSnapshot;		// main thread scratch, avoids realloc
+	conUiSnapshot_t				drawSnapshot;			// game/render thread scratch, avoids realloc
+	conUiIntents_t				uiIntents;				// protected by consoleMutex
+	std::atomic<bool>			rowContextMenuOpen;
+	bool						lastPublishedOverstrike;
+	uint64						nextPublishSerial;
+	uint32						lastPopupScrollSerial;
+	int							lastAppliedInputCols;
+	int							lastSentInputVisibleCols = 0;
+	const ImFont*				cachedVerBannerFont = NULL;
+	float						cachedVerBannerFontSize = 0.0f;
+	float						cachedVerBannerW = 0.0f;
+	bool						legacyTextDirty = false;
+	std::atomic<bool>			imguiConsoleActive{ false };
+	idList<short>				legacyDrawRowsScratch;	// lock-free DrawSolidConsole text scratch
 
 	// Deferred main-thread actions triggered from DrawImGuiConsole() (guarded by consoleMutex)
 	bool				pendingOpenSaveModal;
 	bool				pendingOpenSaveModalWarnOnly;
+	bool				pendingInputReset;
 	bool				pendingClipboardValid;
 	idStr				pendingClipboardText;
 	bool				pendingHeightFracSave;
@@ -248,6 +269,12 @@ private:
 static idConsoleLocal localConsole;
 idConsole* console = &localConsole;
 
+static void Con_ClearUiIntents( conUiIntents_t& intents )
+{
+	intents.ResetOneShot();
+	intents.inputVisibleCols = 0;
+}
+
 idCVar idConsoleLocal::con_speed( "con_speed", "3", CVAR_SYSTEM, "speed at which the console moves up and down" );
 idCVar idConsoleLocal::con_notifyTime( "con_notifyTime", "3", CVAR_SYSTEM, "time messages are displayed onscreen when console is pulled up" );
 #ifdef DEBUG
@@ -255,10 +282,12 @@ idCVar idConsoleLocal::con_notifyTime( "con_notifyTime", "3", CVAR_SYSTEM, "time
 #else
 	idCVar idConsoleLocal::con_noPrint( "con_noPrint", "1", CVAR_BOOL | CVAR_SYSTEM | CVAR_NOCHEAT, "print on the console but not onscreen when console is pulled up" );
 #endif
-idCVar idConsoleLocal::con_heightFrac( "con_heightFrac", "0.75", CVAR_SYSTEM | CVAR_FLOAT | CVAR_ARCHIVE, "default height fraction of the dev console (0.20 - 0.95)" );
-idCVar idConsoleLocal::con_fontScale( "con_fontScale", "1.0", CVAR_SYSTEM | CVAR_FLOAT | CVAR_ARCHIVE, "font scale multiplier for the dev console (0.75 - 2.0)" );
-idCVar idConsoleLocal::con_maxHistoryMB( "con_maxHistoryMB", "64", CVAR_SYSTEM | CVAR_INTEGER | CVAR_ARCHIVE, "maximum session log history retained in MB (4 - 512)" );
+idCVar idConsoleLocal::con_heightFrac( "con_heightFrac", "0.75", CVAR_SYSTEM | CVAR_FLOAT | CVAR_ARCHIVE, "default height fraction of the dev console (0.20 - 0.95)", 0.20f, 0.95f );
+idCVar idConsoleLocal::con_fontScale( "con_fontScale", "1.0", CVAR_SYSTEM | CVAR_FLOAT | CVAR_ARCHIVE, "font scale multiplier for the dev console (0.75 - 2.0)", 0.75f, 2.0f );
+idCVar idConsoleLocal::con_maxHistoryMB( "con_maxHistoryMB", "64", CVAR_SYSTEM | CVAR_INTEGER | CVAR_ARCHIVE, "maximum session log history retained in MB (4 - 512)", 4.0f, 512.0f );
 idCVar idConsoleLocal::con_legacyDraw( "con_legacyDraw", "0", CVAR_SYSTEM | CVAR_BOOL, "use legacy virtual-screen console renderer" );
+idCVar idConsoleLocal::con_completionPopup( "con_completionPopup", "1", CVAR_SYSTEM | CVAR_BOOL | CVAR_ARCHIVE, "show live autocomplete popup while typing in the dev console" );
+idCVar idConsoleLocal::con_completionMaxRows( "con_completionMaxRows", "10", CVAR_SYSTEM | CVAR_INTEGER | CVAR_ARCHIVE, "maximum visible rows in the console completion popup (4 - 20)", 4.0f, 20.0f );
 
 /*
 =============================================================================
@@ -979,16 +1008,6 @@ void idConsoleLocal::DrawImGuiStats()
 	}
 }
 
-/*
-==================
-idConsoleLocal::DrawMemoryUsage
-==================
-*/
-float idConsoleLocal::DrawMemoryUsage( float y )
-{
-	return y;
-}
-
 //=========================================================================
 
 /*
@@ -1094,6 +1113,84 @@ uint64 idConsoleLocal::GetLastImGuiDrawMicroSec() const
 
 /*
 ==============
+idConsoleLocal::PublishUiSnapshot
+Main thread ONLY. Builds the UI snapshot outside consoleMutex and publishes under lock.
+==============
+*/
+void idConsoleLocal::PublishUiSnapshot()
+{
+	const bool overstrike = idKeyInput::GetOverstrikeMode();
+	inputController.BuildSnapshot( consoleField, overstrike, stagingSnapshot );
+	stagingSnapshot.publishSerial = ++nextPublishSerial;
+	{
+		idScopedCriticalSection lock( consoleMutex );
+		uiSnapshot.CopyFrom( stagingSnapshot );
+	}
+	lastPublishedOverstrike = overstrike;
+}
+
+/*
+==============
+idConsoleLocal::ExecuteInputLine
+Main thread ONLY. Echoes, submits, records history, resets input state, and publishes snapshot.
+==============
+*/
+void idConsoleLocal::ExecuteInputLine()
+{
+	common->Printf( "]%s\n", consoleField.GetBuffer() );
+
+	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, consoleField.GetBuffer() );	// valid command
+	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "\n" );
+
+	// copy line to history buffer
+	if( consoleField.GetBuffer()[ 0 ] != '\n' && consoleField.GetBuffer()[ 0 ] != '\0' )
+	{
+		consoleHistory.AddToHistory( consoleField.GetBuffer() );
+	}
+	else
+	{
+		consoleHistory.ResetNavigation();
+	}
+
+	consoleField.Clear();
+	inputController.Reset();
+	if( !UseImGuiConsole() && LINE_WIDTH > 0 )
+	{
+		consoleField.SetWidthInChars( LINE_WIDTH );
+		lastAppliedInputCols = LINE_WIDTH;
+	}
+	PublishUiSnapshot();
+	autoScroll = true;
+	pendingJumpBottom = true;
+
+	const bool captureToImage = false;
+	common->UpdateScreen( captureToImage );	// force an update, because the command may take some time
+}
+
+/*
+==============
+idConsoleLocal::ClearLogBuffer
+Thread-safe log ring + session view clear (does not touch main-thread inputController/consoleField).
+==============
+*/
+void idConsoleLocal::ClearLogBuffer()
+{
+	{
+		idScopedCriticalSection lock( consoleMutex );
+		for( int i = 0 ; i < CON_TEXTSIZE ; i++ )
+		{
+			text[i] = ( idStr::ColorIndex( C_COLOR_WHITE ) << 8 ) | ' ';
+		}
+		Bottom();		// go to end
+		sessionLog.ClearView();
+		legacyTextDirty = false;
+	}
+	autoScroll = true;
+	pendingJumpBottom = true;
+}
+
+/*
+==============
 idConsoleLocal::ServiceMainThreadActions
 ==============
 */
@@ -1102,27 +1199,49 @@ void idConsoleLocal::ServiceMainThreadActions()
 	// Clear per-frame draw timer at main-thread frame start so closed frames report 0.
 	lastImGuiDrawUs.store( 0, std::memory_order_relaxed );
 
-	if( !UseImGuiConsole() )
+	const bool useImGui = UseImGuiConsole();
+	imguiConsoleActive.store( useImGui, std::memory_order_relaxed );
+
+	if( con_maxHistoryMB.IsModified() )
+	{
+		con_maxHistoryMB.ClearModified();
+		const size_t maxBytes = GetMaxHistoryBytes();
+		idScopedCriticalSection lock( consoleMutex );
+		sessionLog.EnforceBudget( maxBytes );
+		if( !keyCatching || !useImGui )
+		{
+			wrapCache.Shutdown();
+		}
+	}
+
+	bool needPublish = false;
+
+	if( !useImGui )
 	{
 		if( saveModal.IsOpen() )
 		{
 			saveModal.Close();
 		}
-		if( LINE_WIDTH > 0 )
+		if( LINE_WIDTH > 0 && lastAppliedInputCols != LINE_WIDTH )
 		{
 			consoleField.SetWidthInChars( LINE_WIDTH );
+			lastAppliedInputCols = LINE_WIDTH;
+			needPublish = true;
 		}
 		pendingPageScroll = 0;
 	}
 
 	bool doOpenModal = false;
 	bool doOpenModalWarnOnly = false;
+	bool doInputReset = false;
 	bool doClipboard = false;
 	idStr clipText;
 	bool doSaveHeight = false;
 	float heightVal = 0.75f;
 	bool doSaveFontScale = false;
 	float fontScaleVal = 1.0f;
+	conUiIntents_t drained;
+	Con_ClearUiIntents( drained );
 
 	{
 		idScopedCriticalSection lock( consoleMutex );
@@ -1132,6 +1251,11 @@ void idConsoleLocal::ServiceMainThreadActions()
 			doOpenModalWarnOnly = pendingOpenSaveModalWarnOnly;
 			pendingOpenSaveModal = false;
 			pendingOpenSaveModalWarnOnly = false;
+		}
+		if( pendingInputReset )
+		{
+			doInputReset = true;
+			pendingInputReset = false;
 		}
 		if( pendingClipboardValid )
 		{
@@ -1152,6 +1276,8 @@ void idConsoleLocal::ServiceMainThreadActions()
 			fontScaleVal = pendingFontScaleValue;
 			pendingFontScaleSave = false;
 		}
+		drained = uiIntents;
+		uiIntents.ResetOneShot();
 	}
 
 	if( doClipboard )
@@ -1170,8 +1296,71 @@ void idConsoleLocal::ServiceMainThreadActions()
 	if( doOpenModal && keyCatching && UseImGuiConsole() )
 	{
 		swallowNextGraveChar = false;
+		inputController.DismissPopup();
+		needPublish = true;
 		saveModal.Open( doOpenModalWarnOnly );
 	}
+
+	if( drained.inputVisibleCols > 0 && UseImGuiConsole() )
+	{
+		const int clampedCols = idMath::ClampInt( 1, MAX_EDIT_LINE, drained.inputVisibleCols );
+		if( clampedCols != lastAppliedInputCols )
+		{
+			consoleField.SetWidthInChars( clampedCols );
+			lastAppliedInputCols = clampedCols;
+			needPublish = true;
+		}
+	}
+
+	if( doInputReset )
+	{
+		inputController.Reset();
+		needPublish = true;
+	}
+	else if( keyCatching && drained.clickInputValid )
+	{
+		inputController.Reset();
+		consoleField.ClearAutoComplete();
+		const char* liveBuf = consoleField.GetBuffer();
+		const int postClearLen = ( int )strlen( liveBuf );
+		const int snappedByte = Con_Utf8SnapToBoundary( liveBuf, postClearLen, idMath::ClampInt( 0, postClearLen, drained.clickInputByte ) );
+		consoleField.SetCursor( snappedByte );
+		needPublish = true;
+	}
+	else if( keyCatching && drained.acceptCandidateIdx >= 0 )
+	{
+		if( drained.targetPublishSerial == nextPublishSerial )
+		{
+			inputController.ApplyMouseAccept( drained.acceptCandidateIdx, consoleField, consoleHistory, con_completionPopup.GetBool() );
+			needPublish = true;
+		}
+	}
+	else if( drained.dismissPopup )
+	{
+		if( drained.targetPublishSerial == nextPublishSerial )
+		{
+			inputController.DismissPopup();
+			needPublish = true;
+		}
+	}
+
+	if( ( !UseImGuiConsole() || !con_completionPopup.GetBool() ) && inputController.GetPopupMode() == POPUP_PASSIVE )
+	{
+		inputController.DismissPopup();
+		needPublish = true;
+	}
+
+	if( keyCatching && idKeyInput::GetOverstrikeMode() != lastPublishedOverstrike )
+	{
+		needPublish = true;
+	}
+
+	if( needPublish )
+	{
+		PublishUiSnapshot();
+	}
+
+	consoleHistory.FlushIfDirty( false );
 }
 
 /*
@@ -1181,8 +1370,6 @@ idConsoleLocal::Init
 */
 void idConsoleLocal::Init()
 {
-	int		i;
-
 	keyCatching = false;
 
 	LOCALSAFE_LEFT		= 0;
@@ -1218,9 +1405,31 @@ void idConsoleLocal::Init()
 	lastImGuiDrawUs.store( 0, std::memory_order_relaxed );
 	lastTotalVisualRows = 0;
 	pausedAtSeq = 0;
+	pausedAtWarnHitchCount = 0;
 	contextMenuLineSeq = 0;
+	rowContextMenuOpen.store( false, std::memory_order_relaxed );
+	lastPublishedOverstrike = false;
+	nextPublishSerial = 0;
+	lastPopupScrollSerial = 0;
+	lastAppliedInputCols = LINE_WIDTH;
+	lastSentInputVisibleCols = 0;
+	cachedVerBannerFont = NULL;
+	cachedVerBannerFontSize = 0.0f;
+	cachedVerBannerW = 0.0f;
+	imguiConsoleActive.store( false, std::memory_order_relaxed );
+	legacyDrawRowsScratch.Clear();
+	inputController.Reset();
+	stagingSnapshot.Clear();
+	drawSnapshot.Clear();
+	{
+		idScopedCriticalSection lock( consoleMutex );
+		legacyTextDirty = false;
+		uiSnapshot.Clear();
+		Con_ClearUiIntents( uiIntents );
+	}
 	pendingOpenSaveModal = false;
 	pendingOpenSaveModalWarnOnly = false;
+	pendingInputReset = false;
 	pendingClipboardValid = false;
 	pendingClipboardText.Clear();
 	pendingHeightFracSave = false;
@@ -1241,12 +1450,7 @@ void idConsoleLocal::Init()
 
 	consoleField.Clear();
 	consoleField.SetWidthInChars( LINE_WIDTH );
-
-	for( i = 0 ; i < COMMAND_HISTORY ; i++ )
-	{
-		historyEditLines[i].Clear();
-		historyEditLines[i].SetWidthInChars( LINE_WIDTH );
-	}
+	PublishUiSnapshot();
 
 	cmdSystem->AddCommand( "clear", Con_Clear_f, CMD_FL_SYSTEM, "clears the console" );
 	cmdSystem->AddCommand( "conDump", Con_Dump_f, CMD_FL_SYSTEM, "dumps the console text to a file" );
@@ -1265,20 +1469,41 @@ void idConsoleLocal::Shutdown()
 		cmdSystem->RemoveCommand( "conDump" );
 	}
 
+	consoleHistory.Shutdown();
+
 	debugGraphs.DeleteContents( true );
 
 	saveModal.Shutdown();
+	inputController.Reset();
+	stagingSnapshot.Clear();
+	drawSnapshot.Clear();
+	rowContextMenuOpen.store( false, std::memory_order_relaxed );
+	lastPublishedOverstrike = false;
+	nextPublishSerial = 0;
+	lastPopupScrollSerial = 0;
+	pausedAtWarnHitchCount = 0;
+	lastAppliedInputCols = 0;
+	lastSentInputVisibleCols = 0;
+	cachedVerBannerFont = NULL;
+	cachedVerBannerFontSize = 0.0f;
+	cachedVerBannerW = 0.0f;
+	imguiConsoleActive.store( false, std::memory_order_relaxed );
+	legacyDrawRowsScratch.Clear();
 	{
 		idScopedCriticalSection lock( consoleMutex );
 		isShutdown = true;
+		legacyTextDirty = false;
 		pendingOpenSaveModal = false;
 		pendingOpenSaveModalWarnOnly = false;
+		pendingInputReset = false;
 		pendingClipboardValid = false;
 		pendingClipboardText.Clear();
 		pendingHeightFracSave = false;
 		pendingFontScaleSave = false;
 		draggingFontSlider = false;
 		liveFontScalePending.store( false, std::memory_order_relaxed );
+		uiSnapshot.Clear();
+		Con_ClearUiIntents( uiIntents );
 		wrapCache.Shutdown();
 		sessionLog.Shutdown();
 	}
@@ -1356,11 +1581,25 @@ void	idConsoleLocal::Open()
 
 	consoleField.ClearAutoComplete();
 	consoleField.Clear();
+	consoleHistory.ResetNavigation();
+	inputController.Reset();
+	{
+		idScopedCriticalSection lock( consoleMutex );
+		pendingInputReset = false;
+		uiIntents.ResetOneShot();
+	}
+	rowContextMenuOpen.store( false, std::memory_order_relaxed );
 	keyCatching = true;
 	compactOpen = false;
 	draggingBorder = false;
 	mouseSeen = false;
-	SetDisplayFraction( idMath::ClampFloat( 0.20f, 0.95f, con_heightFrac.GetFloat() ) );
+	const float targetFrac = idMath::ClampFloat( 0.20f, 0.95f, con_heightFrac.GetFloat() );
+	SetDisplayFraction( targetFrac );
+	if( displayFrac <= 0.0f && targetFrac > 0.0f )
+	{
+		fracTime = Sys_Milliseconds() - 16;
+	}
+	PublishUiSnapshot();
 	if( UseImGuiConsole() )
 	{
 		ImGuiHook::ResetInputLatches();
@@ -1376,8 +1615,12 @@ idConsoleLocal::Close
 */
 void	idConsoleLocal::Close()
 {
-	const bool wasImGui = keyCatching && UseImGuiConsole();
+	const bool wasCatching = keyCatching;
+	const bool wasImGui = wasCatching && UseImGuiConsole();
 	saveModal.Close();
+	consoleHistory.ResetNavigation();
+	consoleHistory.FlushIfDirty( true );
+	inputController.Reset();
 	keyCatching = false;
 	swallowNextGraveChar = false;
 	draggingBorder = false;
@@ -1385,11 +1628,15 @@ void	idConsoleLocal::Close()
 	liveFontScalePending.store( false, std::memory_order_relaxed );
 	liveFontScale = 1.0f;
 	compactOpen = false;
+	rowContextMenuOpen.store( false, std::memory_order_relaxed );
 	{
 		idScopedCriticalSection lock( consoleMutex );
 		pendingOpenSaveModal = false;
 		pendingOpenSaveModalWarnOnly = false;
+		pendingInputReset = false;
+		uiIntents.ResetOneShot();
 	}
+	PublishUiSnapshot();
 	SetDisplayFraction( 0 );
 	displayFrac = 0;	// don't scroll to that point, go immediately
 	ClearNotifyLines();
@@ -1402,6 +1649,15 @@ void	idConsoleLocal::Close()
 		}
 		ImGuiHook::ResetInputLatches();
 	}
+	if( wasCatching &&
+		commonLocal.IsMapSpawned() &&
+		!ImGuiTools::ReleaseMouseForTools() &&
+		!commonLocal.Dialog().IsDialogActive() &&
+		( session == NULL || !session->IsSystemUIShowing() ) &&
+		( game == NULL || !game->InhibitControls() ) )
+	{
+		Sys_GrabMouseCursor( true );
+	}
 }
 
 /*
@@ -1411,17 +1667,14 @@ idConsoleLocal::Clear
 */
 void idConsoleLocal::Clear()
 {
+	ClearLogBuffer();
+	inputController.Reset();
 	{
 		idScopedCriticalSection lock( consoleMutex );
-		for( int i = 0 ; i < CON_TEXTSIZE ; i++ )
-		{
-			text[i] = ( idStr::ColorIndex( C_COLOR_WHITE ) << 8 ) | ' ';
-		}
-		Bottom();		// go to end
-		sessionLog.ClearView();
+		pendingInputReset = false;
+		uiIntents.ResetOneShot();
 	}
-	autoScroll = true;
-	pendingJumpBottom = true;
+	PublishUiSnapshot();
 }
 
 /*
@@ -1512,12 +1765,6 @@ void idConsoleLocal::Resize()
 
 	consoleField.Clear();
 	consoleField.SetWidthInChars( LINE_WIDTH );
-
-	for( int i = 0 ; i < COMMAND_HISTORY ; i++ )
-	{
-		historyEditLines[i].Clear();
-		historyEditLines[i].SetWidthInChars( LINE_WIDTH );
-	}
 #endif
 }
 
@@ -1528,6 +1775,11 @@ idConsoleLocal::PageUp
 */
 void idConsoleLocal::PageUp()
 {
+	idScopedCriticalSection lock( consoleMutex );
+	if( legacyTextDirty )
+	{
+		RehydrateLegacyTextFromSessionLog();
+	}
 	display -= 2;
 	if( current - display >= TOTAL_LINES )
 	{
@@ -1542,6 +1794,11 @@ idConsoleLocal::PageDown
 */
 void idConsoleLocal::PageDown()
 {
+	idScopedCriticalSection lock( consoleMutex );
+	if( legacyTextDirty )
+	{
+		RehydrateLegacyTextFromSessionLog();
+	}
 	display += 2;
 	if( display > current )
 	{
@@ -1556,6 +1813,11 @@ idConsoleLocal::Top
 */
 void idConsoleLocal::Top()
 {
+	idScopedCriticalSection lock( consoleMutex );
+	if( legacyTextDirty )
+	{
+		RehydrateLegacyTextFromSessionLog();
+	}
 	display = 0;
 }
 
@@ -1595,77 +1857,84 @@ void idConsoleLocal::KeyDownEvent( int key )
 		return;
 	}
 
+	const bool alt = idKeyInput::IsDown( K_LALT ) || idKeyInput::IsDown( K_RALT );
+	const bool ctrl = ( idKeyInput::IsDown( K_LCTRL ) || idKeyInput::IsDown( K_RCTRL ) ) && !alt;
+	const bool shift = idKeyInput::IsDown( K_LSHIFT ) || idKeyInput::IsDown( K_RSHIFT );
+
 	// ctrl-L clears screen
-	if( key == K_L && ( idKeyInput::IsDown( K_LCTRL ) || idKeyInput::IsDown( K_RCTRL ) ) )
+	if( key == K_L && ctrl )
 	{
 		Clear();
+		return;
+	}
+
+	const bool useImGui = UseImGuiConsole();
+	const bool popupEnabled = con_completionPopup.GetBool();
+	const int maxPopupRows = idMath::ClampInt( 4, 20, con_completionMaxRows.GetInteger() );
+	const bool hadPopupOrReverse = inputController.IsPopupOpen() || inputController.IsReverseSearchActive();
+
+	const conKeyResult_t kr = inputController.HandleKeyDown( key, ctrl, shift, alt, consoleField, consoleHistory,
+															 useImGui, popupEnabled, maxPopupRows );
+	if( kr.legacyPrintCandidates )
+	{
+		inputController.PrintLegacyCandidates( 32 );
+	}
+	if( kr.executeLine )
+	{
+		ExecuteInputLine();
+		return;
+	}
+	if( kr.consumed )
+	{
+		PublishUiSnapshot();
 		return;
 	}
 
 	// enter finishes the line
 	if( key == K_ENTER || key == K_KP_ENTER )
 	{
-
-		common->Printf( "]%s\n", consoleField.GetBuffer() );
-
-		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, consoleField.GetBuffer() );	// valid command
-		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "\n" );
-
-		// copy line to history buffer
-
-		if( consoleField.GetBuffer()[ 0 ] != '\n' && consoleField.GetBuffer()[ 0 ] != '\0' )
-		{
-			consoleHistory.AddToHistory( consoleField.GetBuffer() );
-		}
-
-		consoleField.Clear();
-		if( !UseImGuiConsole() )
-		{
-			consoleField.SetWidthInChars( LINE_WIDTH );
-		}
-		autoScroll = true;
-		pendingJumpBottom = true;
-
-		const bool captureToImage = false;
-		common->UpdateScreen( captureToImage );// force an update, because the command
-		// may take some time
-		return;
-	}
-
-	// command completion
-
-	if( key == K_TAB )
-	{
-		consoleField.AutoComplete();
+		ExecuteInputLine();
 		return;
 	}
 
 	// command history (ctrl-p ctrl-n for unix style)
-
-	if( ( key == K_UPARROW ) ||
-			( key == K_P && ( idKeyInput::IsDown( K_LCTRL ) || idKeyInput::IsDown( K_RCTRL ) ) ) )
+	if( ( key == K_UPARROW ) || ( key == K_P && ctrl ) )
 	{
-		idStr hist = consoleHistory.RetrieveFromHistory( true );
-		if( !hist.IsEmpty() )
+		if( inputController.GetPopupMode() == POPUP_PASSIVE )
 		{
-			consoleField.SetBuffer( hist );
+			inputController.DismissPopup();
+		}
+		idStr hist;
+		if( consoleHistory.Navigate( true, consoleField.GetBuffer(), consoleField.GetCursor(), hist ) )
+		{
+			consoleField.SetBuffer( hist.c_str() );
+			inputController.Reset();
+			PublishUiSnapshot();
+		}
+		else if( hadPopupOrReverse )
+		{
+			PublishUiSnapshot();
 		}
 		return;
 	}
 
-	if( ( key == K_DOWNARROW ) ||
-			( key == K_N && ( idKeyInput::IsDown( K_LCTRL ) || idKeyInput::IsDown( K_RCTRL ) ) ) )
+	if( ( key == K_DOWNARROW ) || ( key == K_N && ctrl ) )
 	{
-		idStr hist = consoleHistory.RetrieveFromHistory( false );
-		if( !hist.IsEmpty() )
+		if( inputController.GetPopupMode() == POPUP_PASSIVE )
 		{
-			consoleField.SetBuffer( hist );
+			inputController.DismissPopup();
 		}
-		else // DG: if no more lines are in the history, show a blank line again
+		idStr hist;
+		if( consoleHistory.Navigate( false, consoleField.GetBuffer(), consoleField.GetCursor(), hist ) )
 		{
-			consoleField.Clear();
-		} // DG end
-
+			consoleField.SetBuffer( hist.c_str() );
+			inputController.Reset();
+			PublishUiSnapshot();
+		}
+		else if( hadPopupOrReverse )
+		{
+			PublishUiSnapshot();
+		}
 		return;
 	}
 
@@ -1702,7 +1971,7 @@ void idConsoleLocal::KeyDownEvent( int key )
 	}
 
 	// ctrl-home = top of console
-	if( key == K_HOME && ( idKeyInput::IsDown( K_LCTRL ) || idKeyInput::IsDown( K_RCTRL ) ) )
+	if( key == K_HOME && ctrl )
 	{
 		Top();
 		pendingJumpTop = true;
@@ -1712,7 +1981,7 @@ void idConsoleLocal::KeyDownEvent( int key )
 	}
 
 	// ctrl-end = bottom of console
-	if( key == K_END && ( idKeyInput::IsDown( K_LCTRL ) || idKeyInput::IsDown( K_RCTRL ) ) )
+	if( key == K_END && ctrl )
 	{
 		Bottom();
 		pendingJumpBottom = true;
@@ -1721,8 +1990,32 @@ void idConsoleLocal::KeyDownEvent( int key )
 		return;
 	}
 
+	const idStr prevBuf( consoleField.GetBuffer() );
+	const int prevCur = consoleField.GetCursor();
+
+	if( key == K_BACKSPACE || key == K_DEL ||
+		( ( key == K_INS || key == K_KP_0 ) && shift ) ||
+		( ctrl && ( key == K_V || key == K_C || key == K_H || key == K_U || key == K_K || key == K_W ) ) )
+	{
+		consoleHistory.ResetNavigation();
+	}
+
 	// pass to the normal editline routine
 	consoleField.KeyDownEvent( key );
+
+	if( prevBuf.Cmp( consoleField.GetBuffer() ) != 0 )
+	{
+		inputController.OnTextEdited( consoleField, consoleHistory, useImGui && popupEnabled );
+	}
+	else if( prevCur != consoleField.GetCursor() )
+	{
+		if( inputController.GetPopupMode() == POPUP_PASSIVE )
+		{
+			inputController.OnTextEdited( consoleField, consoleHistory, useImGui && popupEnabled );
+		}
+	}
+
+	PublishUiSnapshot();
 }
 
 /*
@@ -1764,19 +2057,21 @@ void idConsoleLocal::Scroll()
 	}
 	else
 	{
-		if( lastKeyEvent == -1 || ( lastKeyEvent + 200 ) > now )
+		if( lastKeyEvent == -1 || ( lastKeyEvent + nextKeyEvent ) > now )
 		{
 			return;
 		}
 		if( idKeyInput::IsDown( K_PGUP ) )
 		{
 			PageUp();
+			lastKeyEvent = now;
 			nextKeyEvent = CONSOLE_REPEAT;
 			return;
 		}
 		if( idKeyInput::IsDown( K_PGDN ) )
 		{
 			PageDown();
+			lastKeyEvent = now;
 			nextKeyEvent = CONSOLE_REPEAT;
 			return;
 		}
@@ -1805,32 +2100,44 @@ Scrolls the console up or down based on conspeed
 */
 void idConsoleLocal::UpdateDisplayFraction()
 {
-	if( con_speed.GetFloat() <= 0.1f )
+	if( displayFrac == finalFrac )
 	{
-		fracTime = Sys_Milliseconds();
+		return;
+	}
+
+	const int now = Sys_Milliseconds();
+	const float speed = con_speed.GetFloat();
+	if( speed <= 0.1f )
+	{
+		fracTime = now;
 		displayFrac = finalFrac;
+		return;
+	}
+
+	const int dtMs = now - fracTime;
+	if( dtMs <= 0 )
+	{
 		return;
 	}
 
 	// scroll towards the destination height
 	if( finalFrac < displayFrac )
 	{
-		displayFrac -= con_speed.GetFloat() * ( Sys_Milliseconds() - fracTime ) * 0.001f;
+		displayFrac -= speed * ( float )dtMs * 0.001f;
 		if( finalFrac > displayFrac )
 		{
 			displayFrac = finalFrac;
 		}
-		fracTime = Sys_Milliseconds();
 	}
 	else if( finalFrac > displayFrac )
 	{
-		displayFrac += con_speed.GetFloat() * ( Sys_Milliseconds() - fracTime ) * 0.001f;
+		displayFrac += speed * ( float )dtMs * 0.001f;
 		if( finalFrac < displayFrac )
 		{
 			displayFrac = finalFrac;
 		}
-		fracTime = Sys_Milliseconds();
 	}
+	fracTime = now;
 }
 
 /*
@@ -1842,11 +2149,18 @@ bool	idConsoleLocal::ProcessEvent( const sysEvent_t* event, bool forceAccept )
 {
 	const bool consoleKey = event->evType == SE_KEY && event->evValue == K_GRAVE && com_allowConsole.GetBool();
 
-	// Swallow the trailing SE_CHAR '`'/'~' paired with a console toggle key press
-	if( swallowNextGraveChar && event->evType == SE_CHAR && ( event->evValue == '`' || event->evValue == '~' ) )
+	// Swallow any single trailing SE_CHAR paired with a physical console-toggle K_GRAVE press
+	// (handles non-US layouts emitting '²', 'º', '\\', '§', '^', etc., not just '`'/'~').
+	if( swallowNextGraveChar && event->evType == SE_CHAR )
 	{
 		swallowNextGraveChar = false;
 		return true;
+	}
+
+	// Clear any dead-key stale latch once another non-console key is pressed.
+	if( swallowNextGraveChar && !consoleKey && event->evType == SE_KEY && event->evValue2 != 0 )
+	{
+		swallowNextGraveChar = false;
 	}
 
 	// we always catch the console key event unless the save modal is open for path/filename typing
@@ -1859,32 +2173,47 @@ bool	idConsoleLocal::ProcessEvent( const sysEvent_t* event, bool forceAccept )
 			return true;
 		}
 
-		swallowNextGraveChar = true;
 		consoleField.ClearAutoComplete();
 
 		// a down event will toggle the destination lines
 		if( keyCatching )
 		{
 			Close();
-			Sys_GrabMouseCursor( true );
+			swallowNextGraveChar = true;
 		}
 		else
 		{
+			swallowNextGraveChar = true;
 			consoleField.Clear();
+			consoleHistory.ResetNavigation();
+			inputController.Reset();
+			{
+				idScopedCriticalSection lock( consoleMutex );
+				pendingInputReset = false;
+				uiIntents.ResetOneShot();
+			}
+			rowContextMenuOpen.store( false, std::memory_order_relaxed );
 			keyCatching = true;
 			draggingBorder = false;
 			mouseSeen = false;
+			float targetFrac = 0.0f;
 			if( idKeyInput::IsDown( K_LSHIFT ) || idKeyInput::IsDown( K_RSHIFT ) )
 			{
 				// if the shift key is down, don't open the console as much
 				compactOpen = true;
-				SetDisplayFraction( 0.2f );
+				targetFrac = 0.2f;
 			}
 			else
 			{
 				compactOpen = false;
-				SetDisplayFraction( idMath::ClampFloat( 0.20f, 0.95f, con_heightFrac.GetFloat() ) );
+				targetFrac = idMath::ClampFloat( 0.20f, 0.95f, con_heightFrac.GetFloat() );
 			}
+			SetDisplayFraction( targetFrac );
+			if( displayFrac <= 0.0f && targetFrac > 0.0f )
+			{
+				fracTime = Sys_Milliseconds() - 16;
+			}
+			PublishUiSnapshot();
 			if( UseImGuiConsole() )
 			{
 				ImGuiHook::ResetInputLatches();
@@ -1967,13 +2296,52 @@ bool	idConsoleLocal::ProcessEvent( const sysEvent_t* event, bool forceAccept )
 		return false;
 	}
 
+	// Gate keyboard/char routing while ##ConsoleRowContext is open so typing never edits consoleField behind it
+	if( UseImGuiConsole() && rowContextMenuOpen.load( std::memory_order_relaxed ) )
+	{
+		if( event->evType == SE_CHAR )
+		{
+			return true;
+		}
+		if( event->evType == SE_KEY )
+		{
+			const bool isMouseBtn = ( event->evValue >= K_MOUSE1 && event->evValue <= K_MOUSE5 );
+			const bool isWheel = ( event->evValue == K_MWHEELUP || event->evValue == K_MWHEELDOWN );
+			if( !isMouseBtn && !isWheel )
+			{
+				if( event->evValue == K_ESCAPE )
+				{
+					ImGuiHook::InjectSysEvent( event );
+				}
+				return true;
+			}
+		}
+	}
+
 	// handle key and character events
 	if( event->evType == SE_CHAR )
 	{
 		// never send the console key as a character
 		if( event->evValue != '`' && event->evValue != '~' )
 		{
-			consoleField.CharEvent( event->evValue );
+			const bool useImGui = UseImGuiConsole();
+			const bool popupEnabled = con_completionPopup.GetBool();
+			if( !inputController.HandleCharEvent( event->evValue, consoleField, consoleHistory, useImGui, popupEnabled ) )
+			{
+				const idStr prevBuf( consoleField.GetBuffer() );
+				const int prevCur = consoleField.GetCursor();
+				consoleField.CharEvent( event->evValue );
+				if( prevBuf.Cmp( consoleField.GetBuffer() ) != 0 )
+				{
+					consoleHistory.ResetNavigation();
+					inputController.OnTextEdited( consoleField, consoleHistory, useImGui && popupEnabled );
+				}
+				else if( prevCur != consoleField.GetCursor() && inputController.GetPopupMode() == POPUP_PASSIVE )
+				{
+					inputController.OnTextEdited( consoleField, consoleHistory, useImGui && popupEnabled );
+				}
+			}
+			PublishUiSnapshot();
 		}
 		return true;
 	}
@@ -2030,15 +2398,16 @@ PRINTING
 
 /*
 ===============
-Linefeed
+LinefeedLocked
+Must be called while holding consoleMutex.
 ===============
 */
-void idConsoleLocal::Linefeed()
+void idConsoleLocal::LinefeedLocked( bool stampNotifyTime )
 {
 	int		i;
 
 	// mark time for transparent overlay
-	if( current >= 0 )
+	if( stampNotifyTime && current >= 0 )
 	{
 		times[current % NUM_CON_TIMES] = Sys_Milliseconds();
 	}
@@ -2052,8 +2421,181 @@ void idConsoleLocal::Linefeed()
 	for( i = 0; i < LINE_WIDTH; i++ )
 	{
 		int offset = ( ( unsigned int )current % TOTAL_LINES ) * LINE_WIDTH + i;
-		text[offset] = ( idStr::ColorIndex( C_COLOR_WHITE ) << 8 ) | ' ';
+		text[offset] = ( short )( ( idStr::ColorIndex( C_COLOR_WHITE ) << 8 ) | ' ' );
 	}
+}
+
+/*
+===============
+Linefeed
+===============
+*/
+void idConsoleLocal::Linefeed()
+{
+	LinefeedLocked( true );
+}
+
+/*
+================
+AppendLegacyTextLocked
+Must be called while holding consoleMutex. Strictly bounded to [txt, txt + len).
+================
+*/
+void idConsoleLocal::AppendLegacyTextLocked( const char* txt, uint32 len, bool stampNotifyTime, int initialColor )
+{
+	if( txt == NULL || len == 0 || TOTAL_LINES <= 0 || LINE_WIDTH <= 0 )
+	{
+		return;
+	}
+
+	int curColor = ( initialColor >= 0 ) ? ( initialColor & 15 ) : idStr::ColorIndex( C_COLOR_WHITE );
+	uint32 i = 0;
+
+	while( i < len )
+	{
+		const int c = ( unsigned char )txt[ i ];
+		if( c == 0 )
+		{
+			break;
+		}
+
+		if( i + 1 < len && txt[ i ] == C_COLOR_ESCAPE && txt[ i + 1 ] != '\0' && txt[ i + 1 ] != ' ' )
+		{
+			if( txt[ i + 1 ] == C_COLOR_DEFAULT )
+			{
+				curColor = idStr::ColorIndex( C_COLOR_WHITE );
+			}
+			else
+			{
+				curColor = idStr::ColorIndex( txt[ i + 1 ] );
+			}
+			i += 2;
+			continue;
+		}
+
+		int y = ( int )( ( unsigned int )current % ( unsigned int )TOTAL_LINES );
+
+		// if we are about to print a new word, check to see
+		// if we should wrap to the new line
+		if( c > ' ' && ( x == 0 || ( text[ y * LINE_WIDTH + x - 1 ] & 0xff ) <= ' ' ) )
+		{
+			// count word length
+			int l;
+			for( l = 0; l < LINE_WIDTH && ( i + ( uint32 )l ) < len; l++ )
+			{
+				if( ( unsigned char )txt[ i + ( uint32 )l ] <= ' ' )
+				{
+					break;
+				}
+			}
+
+			// word wrap
+			if( l != LINE_WIDTH && ( x + l >= LINE_WIDTH ) )
+			{
+				LinefeedLocked( stampNotifyTime );
+				y = ( int )( ( unsigned int )current % ( unsigned int )TOTAL_LINES );
+			}
+		}
+
+		i++;
+
+		switch( c )
+		{
+			case '\n':
+				LinefeedLocked( stampNotifyTime );
+				break;
+			case '\t':
+				do
+				{
+					text[ y * LINE_WIDTH + x ] = ( short )( ( curColor << 8 ) | ' ' );
+					x++;
+					if( x >= LINE_WIDTH )
+					{
+						LinefeedLocked( stampNotifyTime );
+						x = 0;
+						y = ( int )( ( unsigned int )current % ( unsigned int )TOTAL_LINES );
+					}
+				}
+				while( x & 3 );
+				break;
+			case '\r':
+				x = 0;
+				break;
+			default:	// display character and advance
+				text[ y * LINE_WIDTH + x ] = ( short )( ( curColor << 8 ) | c );
+				x++;
+				if( x >= LINE_WIDTH )
+				{
+					LinefeedLocked( stampNotifyTime );
+					x = 0;
+				}
+				break;
+		}
+	}
+
+	// mark time for transparent overlay
+	if( stampNotifyTime && current >= 0 )
+	{
+		times[ current % NUM_CON_TIMES ] = Sys_Milliseconds();
+	}
+}
+
+/*
+================
+RehydrateLegacyTextFromSessionLog
+Must be called while holding consoleMutex. Rebuilds legacy text[] ring from sessionLog.
+================
+*/
+void idConsoleLocal::RehydrateLegacyTextFromSessionLog()
+{
+	if( !legacyTextDirty || TOTAL_LINES <= 0 || LINE_WIDTH <= 0 )
+	{
+		legacyTextDirty = false;
+		return;
+	}
+
+	const short blankCell = ( short )( ( idStr::ColorIndex( C_COLOR_WHITE ) << 8 ) | ' ' );
+	for( int i = 0; i < CON_TEXTSIZE; i++ )
+	{
+		text[ i ] = blankCell;
+	}
+	memset( times, 0, sizeof( times ) );
+	current = 0;
+	display = 0;
+	x = 0;
+
+	const uint64 startSeq = Max( sessionLog.GetViewStartSeq(), sessionLog.GetBaseSeq() );
+	const uint64 endSeq = sessionLog.GetNextSeq();
+	const uint64 firstSeq = ( endSeq > startSeq && ( endSeq - startSeq ) > ( uint64 )TOTAL_LINES )
+							? ( endSeq - ( uint64 )TOTAL_LINES )
+							: startSeq;
+
+	for( uint64 seq = firstSeq; seq < endSeq; seq++ )
+	{
+		conLogLine_t meta;
+		const char* textPtr = NULL;
+		if( sessionLog.GetLineBySeq( seq, meta, textPtr ) )
+		{
+			if( meta.len > 0 && textPtr != NULL )
+			{
+				AppendLegacyTextLocked( textPtr, meta.len, false, ( int )meta.initialColor );
+			}
+			LinefeedLocked( false );
+		}
+	}
+
+	if( sessionLog.HasPendingLine() )
+	{
+		const conLogLine_t pendingMeta = sessionLog.GetPendingLineMeta();
+		const char* pendingText = sessionLog.GetPendingLineText();
+		if( pendingMeta.len > 0 && pendingText != NULL )
+		{
+			AppendLegacyTextLocked( pendingText, pendingMeta.len, false, ( int )pendingMeta.initialColor );
+		}
+	}
+
+	display = current;
+	legacyTextDirty = false;
 }
 
 
@@ -2066,10 +2608,6 @@ Handles cursor positioning, line wrapping, etc
 */
 void idConsoleLocal::Print( const char* txt )
 {
-	int		y;
-	int		c, l;
-	int		color;
-
 	if( txt == NULL || txt[ 0 ] == '\0' )
 	{
 		return;
@@ -2078,9 +2616,20 @@ void idConsoleLocal::Print( const char* txt )
 	const size_t maxBytes = GetMaxHistoryBytes();
 	idScopedCriticalSection lock( consoleMutex );
 
-	if( !isShutdown && ( common == NULL || !common->IsRenderBridge() ) )
+	const bool canAppendSession = !isShutdown && ( common == NULL || !common->IsRenderBridge() );
+	const bool bypassLegacy = canAppendSession && imguiConsoleActive.load( std::memory_order_relaxed ) && con_noPrint.GetBool();
+
+	// Rehydrate prior bypassed sessionLog lines BEFORE appending txt so txt is never duplicated in text[].
+	if( !bypassLegacy && TOTAL_LINES > 0 && legacyTextDirty )
+	{
+		RehydrateLegacyTextFromSessionLog();
+	}
+
+	bool appendedToSession = false;
+	if( canAppendSession )
 	{
 		sessionLog.AppendText( txt, maxBytes );
+		appendedToSession = true;
 	}
 
 	if( TOTAL_LINES == 0 )
@@ -2089,87 +2638,13 @@ void idConsoleLocal::Print( const char* txt )
 		return;
 	}
 
-	color = idStr::ColorIndex( C_COLOR_WHITE );
-
-	while( ( c = *( const unsigned char* )txt ) != 0 )
+	if( appendedToSession && bypassLegacy )
 	{
-		if( idStr::IsColor( txt ) )
-		{
-			if( *( txt + 1 ) == C_COLOR_DEFAULT )
-			{
-				color = idStr::ColorIndex( C_COLOR_WHITE );
-			}
-			else
-			{
-				color = idStr::ColorIndex( *( txt + 1 ) );
-			}
-			txt += 2;
-			continue;
-		}
-
-		y = current % TOTAL_LINES;
-
-		// if we are about to print a new word, check to see
-		// if we should wrap to the new line
-		if( c > ' ' && ( x == 0 || text[y * LINE_WIDTH + x - 1] <= ' ' ) )
-		{
-			// count word length
-			for( l = 0 ; l < LINE_WIDTH ; l++ )
-			{
-				if( txt[l] <= ' ' )
-				{
-					break;
-				}
-			}
-
-			// word wrap
-			if( l != LINE_WIDTH && ( x + l >= LINE_WIDTH ) )
-			{
-				Linefeed();
-			}
-		}
-
-		txt++;
-
-		switch( c )
-		{
-			case '\n':
-				Linefeed();
-				break;
-			case '\t':
-				do
-				{
-					text[y * LINE_WIDTH + x] = ( color << 8 ) | ' ';
-					x++;
-					if( x >= LINE_WIDTH )
-					{
-						Linefeed();
-						x = 0;
-					}
-				}
-				while( x & 3 );
-				break;
-			case '\r':
-				x = 0;
-				break;
-			default:	// display character and advance
-				text[y * LINE_WIDTH + x] = ( color << 8 ) | c;
-				x++;
-				if( x >= LINE_WIDTH )
-				{
-					Linefeed();
-					x = 0;
-				}
-				break;
-		}
+		legacyTextDirty = true;
+		return;
 	}
 
-
-	// mark time for transparent overlay
-	if( current >= 0 )
-	{
-		times[current % NUM_CON_TIMES] = Sys_Milliseconds();
-	}
+	AppendLegacyTextLocked( txt, ( uint32 )strlen( txt ), true );
 }
 
 
@@ -2186,32 +2661,176 @@ DRAWING
 ================
 DrawInput
 
-Draw the editline after a ] prompt
+Draw the editline after a ] prompt (or reverse-i-search prompt) using the SMP UI snapshot
 ================
 */
 void idConsoleLocal::DrawInput()
 {
-	int y, autoCompleteLength;
-
-	y = vislines - ( SMALLCHAR_HEIGHT * 2 );
-
-	if( consoleField.GetAutoCompleteLength() != 0 )
 	{
-		autoCompleteLength = strlen( consoleField.GetBuffer() ) - consoleField.GetAutoCompleteLength();
-
-		if( autoCompleteLength > 0 )
+		idScopedCriticalSection lock( consoleMutex );
+		if( drawSnapshot.publishSerial != uiSnapshot.publishSerial )
 		{
-			renderSystem->DrawFilled( idVec4( 0.8f, 0.2f, 0.2f, 0.45f ),
-									  LOCALSAFE_LEFT + 2 * SMALLCHAR_WIDTH + consoleField.GetAutoCompleteLength() * SMALLCHAR_WIDTH,
-									  y + 2, autoCompleteLength * SMALLCHAR_WIDTH, SMALLCHAR_HEIGHT - 2 );
+			drawSnapshot.CopyFrom( uiSnapshot );
 		}
+	}
+	const conUiSnapshot_t& snap = drawSnapshot;
+
+	const int y = vislines - ( SMALLCHAR_HEIGHT * 2 );
+	const int baseX = LOCALSAFE_LEFT + 1 * SMALLCHAR_WIDTH;
+	const int maxLineCols = Max( 1, ( renderSystem->GetVirtualWidth() - LOCALSAFE_LEFT - 2 * SMALLCHAR_WIDTH ) / SMALLCHAR_WIDTH );
+
+	if( snap.reverseSearchActive )
+	{
+		idStr line;
+		if( snap.reverseSearchFailed )
+		{
+			line = "(failed bck-i-search)'";
+		}
+		else
+		{
+			line = "(bck-i-search)'";
+		}
+		line.Append( snap.reverseSearchQuery );
+		line.Append( "': " );
+
+		const idStr& matched = snap.reverseSearchMatchedLine;
+		const int mLen = matched.Length();
+		const int mStart = idMath::ClampInt( 0, mLen, snap.reverseSearchMatchStart );
+		const int mSpan = idMath::ClampInt( 0, mLen - mStart, snap.reverseSearchMatchLen );
+
+		if( mSpan > 0 )
+		{
+			if( mStart > 0 )
+			{
+				line.Append( matched.c_str(), mStart );
+			}
+			line.Append( "^3" );
+			line.Append( matched.c_str() + mStart, mSpan );
+			line.Append( "^7" );
+			if( mStart + mSpan < mLen )
+			{
+				line.Append( matched.c_str() + mStart + mSpan, mLen - ( mStart + mSpan ) );
+			}
+		}
+		else if( mLen > 0 )
+		{
+			line.Append( matched );
+		}
+
+		idStr clipped;
+		int visCols = 0;
+		const char* s = line.c_str();
+		const int sLen = line.Length();
+		for( int i = 0; i < sLen && visCols < maxLineCols; )
+		{
+			if( i + 1 < sLen && idStr::IsColor( s + i ) )
+			{
+				clipped.Append( s + i, 2 );
+				i += 2;
+				continue;
+			}
+			clipped.Append( s[ i ] );
+			visCols++;
+			i++;
+		}
+
+		renderSystem->DrawSmallStringExt( baseX, y, clipped.c_str(), colorWhite, false );
+		renderSystem->SetColor( colorWhite );
+		return;
 	}
 
 	renderSystem->SetColor( idStr::ColorForIndex( C_COLOR_WHITE ) );
+	renderSystem->DrawSmallChar( baseX, y, ']' );
 
-	renderSystem->DrawSmallChar( LOCALSAFE_LEFT + 1 * SMALLCHAR_WIDTH, y, ']' );
+	const int textX = LOCALSAFE_LEFT + 2 * SMALLCHAR_WIDTH;
+	const int screenTextCols = Max( 1, ( renderSystem->GetVirtualWidth() - LOCALSAFE_LEFT - 3 * SMALLCHAR_WIDTH ) / SMALLCHAR_WIDTH );
+	const int widthCols = ( LINE_WIDTH > 0 ) ? Min( LINE_WIDTH, screenTextCols ) : screenTextCols;
 
-	consoleField.Draw( LOCALSAFE_LEFT + 2 * SMALLCHAR_WIDTH, y, renderSystem->GetVirtualWidth() - 3 * SMALLCHAR_WIDTH, true );
+	const char* buf = snap.inputBuffer.c_str();
+	const int bufLen = snap.inputBuffer.Length();
+	const int cursorByte = idMath::ClampInt( 0, bufLen, snap.cursorByte );
+
+	int prestep = 0;
+	if( bufLen > widthCols )
+	{
+		prestep = idMath::ClampInt( 0, bufLen, snap.scrollCols );
+		if( cursorByte < prestep )
+		{
+			prestep = cursorByte;
+		}
+		else if( cursorByte >= prestep + widthCols )
+		{
+			prestep = cursorByte - widthCols + 1;
+		}
+		if( prestep + widthCols > bufLen + 1 )
+		{
+			prestep = Max( 0, bufLen + 1 - widthCols );
+		}
+		while( prestep > 0 && prestep < bufLen && ( ( ( unsigned char )buf[ prestep ] & 0xC0 ) == 0x80 ) )
+		{
+			prestep--;
+		}
+		if( prestep > 0 && prestep < bufLen && idStr::IsColor( buf + prestep - 1 ) )
+		{
+			prestep++;
+		}
+	}
+
+	char visibleStr[ MAX_EDIT_LINE ];
+	int drawBytes = 0;
+	int drawCols = 0;
+	int cursorVisCol = 0;
+	bool cursorColSet = false;
+	for( int i = prestep; i < bufLen && drawCols < widthCols && drawBytes < MAX_EDIT_LINE - 1; )
+	{
+		if( i >= cursorByte && !cursorColSet )
+		{
+			cursorVisCol = drawCols;
+			cursorColSet = true;
+		}
+		if( i + 1 < bufLen && idStr::IsColor( buf + i ) )
+		{
+			if( drawBytes + 2 < MAX_EDIT_LINE )
+			{
+				visibleStr[ drawBytes++ ] = buf[ i ];
+				visibleStr[ drawBytes++ ] = buf[ i + 1 ];
+			}
+			i += 2;
+			continue;
+		}
+		visibleStr[ drawBytes++ ] = buf[ i ];
+		i++;
+		drawCols++;
+	}
+	if( !cursorColSet )
+	{
+		cursorVisCol = drawCols;
+	}
+	visibleStr[ drawBytes ] = '\0';
+
+	renderSystem->DrawSmallStringExt( textX, y, visibleStr, colorWhite, false );
+
+	// Dim inline ghost suffix when passive popup has a completion tail at end of line
+	if( snap.popupMode == POPUP_PASSIVE && !snap.inlineGhostSuffix.IsEmpty() && cursorByte == bufLen )
+	{
+		const int remCols = widthCols - drawCols;
+		if( remCols > 0 )
+		{
+			idStr ghostSlice;
+			const int copyLen = Min( snap.inlineGhostSuffix.Length(), remCols );
+			ghostSlice.Append( snap.inlineGhostSuffix.c_str(), copyLen );
+			const idVec4 ghostColor( 0.55f, 0.55f, 0.52f, 0.70f );
+			renderSystem->DrawSmallStringExt( textX + drawCols * SMALLCHAR_WIDTH, y, ghostSlice.c_str(), ghostColor, true );
+		}
+	}
+
+	// Blinking cursor using snapshot overstrikeMode
+	if( ( ( Sys_Milliseconds() / 450 ) & 1 ) == 0 )
+	{
+		const int cursorChar = snap.overstrikeMode ? 11 : 10;
+		renderSystem->SetColor( idStr::ColorForIndex( C_COLOR_WHITE ) );
+		renderSystem->DrawSmallChar( textX + cursorVisCol * SMALLCHAR_WIDTH, y, cursorChar );
+	}
 }
 
 
@@ -2241,6 +2860,10 @@ void idConsoleLocal::DrawNotify()
 
 	{
 		idScopedCriticalSection lock( consoleMutex );
+		if( legacyTextDirty )
+		{
+			RehydrateLegacyTextFromSessionLog();
+		}
 		for( i = current - NUM_CON_TIMES + 1; i <= current; i++ )
 		{
 			if( i < 0 )
@@ -2307,10 +2930,9 @@ Draws the console with the solid background
 */
 void idConsoleLocal::DrawSolidConsole( float frac )
 {
-	int				i, x;
+	int				i, col;
 	float			y;
 	int				rows;
-	short*			text_p;
 	int				row;
 	int				lines;
 	int				currentColor;
@@ -2353,90 +2975,128 @@ void idConsoleLocal::DrawSolidConsole( float frac )
 
 #define VERSION_LINE_SPACE (SMALLCHAR_HEIGHT + 4)
 
-	for( x = 0; x < i; x++ )
+	for( col = 0; col < i; col++ )
 	{
-		renderSystem->DrawSmallChar( LOCALSAFE_WIDTH - ( i - x ) * SMALLCHAR_WIDTH,
-									 ( lines - ( SMALLCHAR_HEIGHT + SMALLCHAR_HEIGHT / 4 ) ) - VERSION_LINE_SPACE - VERSION_LINE_SPACE, version[x] );
+		renderSystem->DrawSmallChar( LOCALSAFE_WIDTH - ( i - col ) * SMALLCHAR_WIDTH,
+									 ( lines - ( SMALLCHAR_HEIGHT + SMALLCHAR_HEIGHT / 4 ) ) - VERSION_LINE_SPACE - VERSION_LINE_SPACE, version[col] );
 
 	}
 // jmarshall
 	idStr branchVersion = va( "Branch %s", ENGINE_BRANCH );
 	i = branchVersion.Length();
 
-	for( x = 0; x < i; x++ )
+	for( col = 0; col < i; col++ )
 	{
-		renderSystem->DrawSmallChar( LOCALSAFE_WIDTH - ( i - x ) * SMALLCHAR_WIDTH,
-									 ( lines - ( SMALLCHAR_HEIGHT + SMALLCHAR_HEIGHT / 2 ) ) - ( VERSION_LINE_SPACE - 2 ), branchVersion[x] );
+		renderSystem->DrawSmallChar( LOCALSAFE_WIDTH - ( i - col ) * SMALLCHAR_WIDTH,
+									 ( lines - ( SMALLCHAR_HEIGHT + SMALLCHAR_HEIGHT / 2 ) ) - ( VERSION_LINE_SPACE - 2 ), branchVersion[col] );
 
 	}
 
 	idStr builddate = va( "%s %s", ID__DATE__, ID__TIME__ );
 	i = builddate.Length();
 
-	for( x = 0; x < i; x++ )
+	for( col = 0; col < i; col++ )
 	{
-		renderSystem->DrawSmallChar( LOCALSAFE_WIDTH - ( i - x ) * SMALLCHAR_WIDTH,
-									 ( lines - ( SMALLCHAR_HEIGHT + SMALLCHAR_HEIGHT / 2 ) ), builddate[x] );
+		renderSystem->DrawSmallChar( LOCALSAFE_WIDTH - ( i - col ) * SMALLCHAR_WIDTH,
+									 ( lines - ( SMALLCHAR_HEIGHT + SMALLCHAR_HEIGHT / 2 ) ), builddate[col] );
 
 	}
 // jmarshall end
 
 	// draw the text
 	vislines = lines;
-	rows = ( lines - SMALLCHAR_WIDTH ) / SMALLCHAR_WIDTH;		// rows of text to draw
+	rows = ( lines - SMALLCHAR_HEIGHT ) / SMALLCHAR_HEIGHT;		// rows of text to draw
 
 	y = lines - ( SMALLCHAR_HEIGHT * 3 );
 
+	// Snapshot visible ring-buffer rows under consoleMutex so rendering is lock-free and SMP-safe
+	int snapCurrent = 0;
+	int snapDisplay = 0;
+	int snapX = 0;
+	int snapRowCount = 0;
+	const int snapLineWidth = LINE_WIDTH;
+	const int snapTotalLines = TOTAL_LINES;
+
+	if( rows > 0 && snapLineWidth > 0 && snapTotalLines > 0 )
+	{
+		imguiConsoleActive.store( false, std::memory_order_relaxed );
+
+		// Pre-allocate scratch outside consoleMutex so worker Print() never blocks on heap allocs.
+		legacyDrawRowsScratch.SetNum( rows * snapLineWidth );
+
+		idScopedCriticalSection lock( consoleMutex );
+		if( legacyTextDirty )
+		{
+			RehydrateLegacyTextFromSessionLog();
+		}
+		snapCurrent = current;
+		snapDisplay = display;
+		snapX = x;
+
+		int availRows = rows;
+		if( snapDisplay != snapCurrent )
+		{
+			availRows--;
+		}
+		if( availRows < 0 )
+		{
+			availRows = 0;
+		}
+
+		row = snapDisplay;
+		if( snapX == 0 )
+		{
+			row--;
+		}
+
+		for( i = 0; i < availRows; i++, row-- )
+		{
+			if( row < 0 || ( snapCurrent - row ) >= snapTotalLines )
+			{
+				break;
+			}
+			const short* srcRow = text + ( row % snapTotalLines ) * snapLineWidth;
+			memcpy( legacyDrawRowsScratch.Ptr() + snapRowCount * snapLineWidth, srcRow, ( size_t )snapLineWidth * sizeof( short ) );
+			snapRowCount++;
+		}
+	}
+
 	// draw from the bottom up
-	if( display != current )
+	if( snapDisplay != snapCurrent )
 	{
 		// draw arrows to show the buffer is backscrolled
 		renderSystem->SetColor( idStr::ColorForIndex( C_COLOR_WHITE ) );
-		for( x = 0; x < LINE_WIDTH; x += 4 )
+		for( col = 0; col < snapLineWidth; col += 4 )
 		{
-			renderSystem->DrawSmallChar( LOCALSAFE_LEFT + ( x + 1 )*SMALLCHAR_WIDTH, idMath::Ftoi( y ), '^' );
+			renderSystem->DrawSmallChar( LOCALSAFE_LEFT + ( col + 1 ) * SMALLCHAR_WIDTH, idMath::Ftoi( y ), '^' );
 		}
 		y -= SMALLCHAR_HEIGHT;
-		rows--;
-	}
-
-	row = display;
-
-	if( x == 0 )
-	{
-		row--;
 	}
 
 	currentColor = idStr::ColorIndex( C_COLOR_WHITE );
 	renderSystem->SetColor( idStr::ColorForIndex( currentColor ) );
 
-	for( i = 0; i < rows; i++, y -= SMALLCHAR_HEIGHT, row-- )
+	for( i = 0; i < snapRowCount; i++, y -= SMALLCHAR_HEIGHT )
 	{
-		if( row < 0 )
+		if( y + SMALLCHAR_HEIGHT <= 0.0f )
 		{
 			break;
 		}
-		if( current - row >= TOTAL_LINES )
-		{
-			// past scrollback wrap point
-			continue;
-		}
+		const short* text_p = legacyDrawRowsScratch.Ptr() + i * snapLineWidth;
 
-		text_p = text + ( row % TOTAL_LINES ) * LINE_WIDTH;
-
-		for( x = 0; x < LINE_WIDTH; x++ )
+		for( col = 0; col < snapLineWidth; col++ )
 		{
-			if( ( text_p[x] & 0xff ) == ' ' )
+			if( ( text_p[col] & 0xff ) == ' ' )
 			{
 				continue;
 			}
 
-			if( idStr::ColorIndex( text_p[x] >> 8 ) != currentColor )
+			if( idStr::ColorIndex( text_p[col] >> 8 ) != currentColor )
 			{
-				currentColor = idStr::ColorIndex( text_p[x] >> 8 );
+				currentColor = idStr::ColorIndex( text_p[col] >> 8 );
 				renderSystem->SetColor( idStr::ColorForIndex( currentColor ) );
 			}
-			renderSystem->DrawSmallChar( LOCALSAFE_LEFT + ( x + 1 )*SMALLCHAR_WIDTH, idMath::Ftoi( y ), text_p[x] & 0xff );
+			renderSystem->DrawSmallChar( LOCALSAFE_LEFT + ( col + 1 ) * SMALLCHAR_WIDTH, idMath::Ftoi( y ), text_p[col] & 0xff );
 		}
 	}
 
@@ -2477,6 +3137,17 @@ static ImU32 Con_ImGuiColorForIndex( uint8 colorIdx )
 	return kPalette[ colorIdx & 15 ];
 }
 
+static float Con_CalcConsoleCharWidth( const ImFont* font, float fontScale )
+{
+	if( font == NULL )
+	{
+		return Max( 4.0f, ImGui::CalcTextSize( "M" ).x );
+	}
+	const float winScale = ImGui::GetCurrentWindow()->FontWindowScale;
+	const float effSize = Max( 1.0f, ImGui::GetIO().FontGlobalScale * font->FontSize * fontScale ) * winScale;
+	return Max( 4.0f, font->CalcTextSizeA( effSize, FLT_MAX, 0.0f, "M" ).x );
+}
+
 /*
 ================
 idConsoleLocal::DrawImGuiConsole
@@ -2488,11 +3159,28 @@ void idConsoleLocal::DrawImGuiConsole()
 
 	UpdateDisplayFraction();
 
-	if( displayFrac <= 0.0f || !UseImGuiConsole() )
+	const bool useImGui = UseImGuiConsole();
+	if( displayFrac <= 0.0f || !useImGui )
 	{
+		lastSentInputVisibleCols = 0;
+		if( !useImGui )
+		{
+			imguiConsoleActive.store( false, std::memory_order_relaxed );
+			if( clippedRows.Allocated() > 0 )
+			{
+				clippedRows.Clear();
+			}
+			if( clippedChars.Allocated() > 0 )
+			{
+				clippedChars.Clear();
+			}
+		}
+		rowContextMenuOpen.store( false, std::memory_order_relaxed );
 		lastImGuiDrawUs.store( 0, std::memory_order_relaxed );
 		return;
 	}
+
+	imguiConsoleActive.store( true, std::memory_order_relaxed );
 
 	ImGuiIO& io = ImGui::GetIO();
 	const float displayW = Max( 1.0f, io.DisplaySize.x );
@@ -2527,6 +3215,10 @@ void idConsoleLocal::DrawImGuiConsole()
 	if( ctxGen != lastImGuiContextGen )
 	{
 		lastImGuiContextGen = ctxGen;
+		cachedVerBannerFont = NULL;
+		cachedVerBannerFontSize = 0.0f;
+		cachedVerBannerW = 0.0f;
+		lastSentInputVisibleCols = 0;
 		if( autoScroll )
 		{
 			pendingJumpBottom = true;
@@ -2603,6 +3295,41 @@ void idConsoleLocal::DrawImGuiConsole()
 									  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
 									  ImGuiWindowFlags_NoNav;
 
+	const int nowMs = Sys_Milliseconds();
+	bool drewConsoleBody = false;
+	bool rowMenuOpen = false;
+	ImFont* logFont = NULL;
+	float logFontScale = 1.0f;
+	float popupAnchorX = 0.0f;
+
+	conImGuiInputDrawParams_t inputParams;
+	inputParams.inputPosX = 0.0f;
+	inputParams.inputPosY = 0.0f;
+	inputParams.inputAvailW = 0.0f;
+	inputParams.inputBarH = 0.0f;
+	inputParams.consoleH = consoleH;
+	inputParams.displayW = displayW;
+	inputParams.displayH = displayH;
+	inputParams.charW = 7.0f;
+	inputParams.nowMs = nowMs;
+	inputParams.maxPopupRows = idMath::ClampInt( 4, 20, con_completionMaxRows.GetInteger() );
+	inputParams.keyCatching = keyCatching;
+	inputParams.saveModalOpen = saveModal.IsOpen();
+	inputParams.contextMenuOpen = false;
+
+	conUiIntents_t frameIntents;
+	Con_ClearUiIntents( frameIntents );
+
+	bool frameInputReset = false;
+	bool frameOpenSaveModal = false;
+	bool frameOpenSaveModalWarnOnly = false;
+	bool frameFontScaleSave = false;
+	float frameFontScaleValue = 1.0f;
+	bool frameHeightFracSave = false;
+	float frameHeightFracValue = 0.75f;
+	bool frameCopyLineValid = false;
+	idStr frameCopyLineText;
+
 	if( ImGui::Begin( "##DevConsole", NULL, winFlags ) )
 	{
 		if( !saveModal.IsOpen() && !ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) )
@@ -2610,18 +3337,46 @@ void idConsoleLocal::DrawImGuiConsole()
 			ImGui::BringWindowToDisplayFront( ImGui::GetCurrentWindow() );
 		}
 
-		// Quick integer count snapshot under consoleMutex
+		// Pre-compute log column metrics without mutating logFont->Scale (header bar stays at baseFont->Scale == 1.0f)
+		const float logAvailW = Max( 80.0f, ImGui::GetContentRegionAvail().x );
+		bool useLiveForLog = draggingFontSlider || liveFontScalePending.load( std::memory_order_relaxed );
+		float activeFontScale = useLiveForLog ? liveFontScale : idMath::ClampFloat( 0.75f, 2.0f, con_fontScale.GetFloat() );
+		float desiredPx = idMath::ClampFloat( 10.0f, 52.0f, basePx * activeFontScale );
+		bool useLargeTier = ( desiredPx >= 19.5f );
+		float tierPx = useLargeTier ? 26.0f : 13.0f;
+		logFontScale = desiredPx / tierPx;
+		if( idMath::Fabs( desiredPx - tierPx ) < 1.0f )
+		{
+			logFontScale = 1.0f;
+		}
+		logFont = ImGuiHook::GetConsoleFont( useLargeTier );
+		const float preCharW = Con_CalcConsoleCharWidth( logFont, logFontScale );
+		const uint32 preMaxCols = ( uint32 )idMath::ClampInt( 16, 4096, ( int )floorf( ( logAvailW - scrollBarW - 22.0f ) / preCharW ) );
+
+		// Counts + UI input snapshot + wrapCache update in ONE consoleMutex acquisition
 		uint64 viewAllCount = 0;
 		uint64 viewWarnHitchCount = 0;
 		uint64 viewErrCount = 0;
 		uint64 currentNextSeq = 0;
+		uint32 totalRows = 0;
+		uint32 maxRowVisLen = 0;
+		uint32 droppedFrontRows = 0;
 		{
 			idScopedCriticalSection lock( consoleMutex );
 			viewAllCount = sessionLog.GetViewAllCount();
 			viewWarnHitchCount = sessionLog.GetViewWarnHitchCount();
 			viewErrCount = sessionLog.GetViewErrorCount();
 			currentNextSeq = sessionLog.GetNextSeq();
+			if( drawSnapshot.publishSerial != uiSnapshot.publishSerial )
+			{
+				drawSnapshot.CopyFrom( uiSnapshot );
+			}
+			wrapCache.Update( sessionLog, preMaxCols, filterWarnHitchOnly, wordWrap, &droppedFrontRows );
+			totalRows = wrapCache.GetRowCount();
+			maxRowVisLen = wrapCache.GetMaxVisLen();
 		}
+
+		bool headerMutatedWrap = false;
 
 		// ================================================================
 		// Header Bar (latched style states + stable ### IDs)
@@ -2645,6 +3400,9 @@ void idConsoleLocal::DrawImGuiConsole()
 				filterWarnHitchOnly = false;
 				autoScroll = true;
 				pendingJumpBottom = true;
+				pausedAtSeq = currentNextSeq;
+				pausedAtWarnHitchCount = viewWarnHitchCount;
+				headerMutatedWrap = true;
 			}
 		}
 		if( allActive )
@@ -2684,6 +3442,9 @@ void idConsoleLocal::DrawImGuiConsole()
 				filterWarnHitchOnly = true;
 				autoScroll = true;
 				pendingJumpBottom = true;
+				pausedAtSeq = currentNextSeq;
+				pausedAtWarnHitchCount = viewWarnHitchCount;
+				headerMutatedWrap = true;
 			}
 		}
 		if( warnBtnColors > 0 )
@@ -2702,6 +3463,7 @@ void idConsoleLocal::DrawImGuiConsole()
 		if( ImGui::Button( "Wrap##ConWrap" ) )
 		{
 			wordWrap = !wordWrap;
+			headerMutatedWrap = true;
 		}
 		if( wrapWasOn )
 		{
@@ -2711,15 +3473,23 @@ void idConsoleLocal::DrawImGuiConsole()
 		ImGui::SameLine();
 		if( ImGui::Button( "Clear##ConClear" ) )
 		{
-			Clear();
+			ClearLogBuffer();
+			viewAllCount = 0;
+			viewWarnHitchCount = 0;
+			viewErrCount = 0;
+			pausedAtSeq = currentNextSeq;
+			pausedAtWarnHitchCount = 0;
+			frameIntents.dismissPopup = true;
+			frameIntents.targetPublishSerial = drawSnapshot.publishSerial;
+			frameInputReset = true;
+			headerMutatedWrap = true;
 		}
 
 		ImGui::SameLine();
 		if( ImGui::Button( "Save Log...##ConSave" ) )
 		{
-			idScopedCriticalSection lock( consoleMutex );
-			pendingOpenSaveModal = true;
-			pendingOpenSaveModalWarnOnly = filterWarnHitchOnly;
+			frameOpenSaveModal = true;
+			frameOpenSaveModalWarnOnly = filterWarnHitchOnly;
 		}
 		if( ImGui::IsItemHovered() )
 		{
@@ -2740,29 +3510,43 @@ void idConsoleLocal::DrawImGuiConsole()
 		{
 			liveFontScale = idMath::ClampFloat( 0.75f, 2.0f, sliderPct * 0.01f );
 			draggingFontSlider = true;
+			headerMutatedWrap = true;
 		}
 		if( ImGui::IsItemDeactivatedAfterEdit() )
 		{
 			draggingFontSlider = false;
 			liveFontScalePending.store( true, std::memory_order_relaxed );
-			idScopedCriticalSection lock( consoleMutex );
-			pendingFontScaleSave = true;
-			pendingFontScaleValue = liveFontScale;
+			frameFontScaleSave = true;
+			frameFontScaleValue = liveFontScale;
 		}
 		else if( draggingFontSlider && !ImGui::IsItemActive() )
 		{
 			draggingFontSlider = false;
+			headerMutatedWrap = true;
 		}
 		if( ImGui::IsItemHovered() )
 		{
 			ImGui::SetTooltip( "Console text size (con_fontScale): 75%% - 200%%" );
 		}
 
-		// Right-aligned gold version string
-		char verBanner[ 256 ];
-		snprintf( verBanner, sizeof( verBanner ), "%s %s | Branch %s | %s %s",
-				  ENGINE_VERSION, BUILD_STRING, ENGINE_BRANCH, ID__DATE__, ID__TIME__ );
-		const float verW = ImGui::CalcTextSize( verBanner ).x;
+		// Right-aligned gold version string (formatted once and width-cached per ImFont* + fontSize)
+		static char verBanner[ 256 ];
+		static bool verBannerInit = false;
+		if( !verBannerInit )
+		{
+			snprintf( verBanner, sizeof( verBanner ), "%s %s | Branch %s | %s %s",
+					  ENGINE_VERSION, BUILD_STRING, ENGINE_BRANCH, ID__DATE__, ID__TIME__ );
+			verBannerInit = true;
+		}
+		const ImFont* curBannerFont = ImGui::GetFont();
+		const float curBannerFontSize = ImGui::GetFontSize();
+		if( curBannerFont != cachedVerBannerFont || curBannerFontSize != cachedVerBannerFontSize )
+		{
+			cachedVerBannerW = ImGui::CalcTextSize( verBanner ).x;
+			cachedVerBannerFont = curBannerFont;
+			cachedVerBannerFontSize = curBannerFontSize;
+		}
+		const float verW = cachedVerBannerW;
 		const float rightEdge = ImGui::GetWindowContentRegionMax().x;
 		const float curAfterBtns = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
 		if( rightEdge - verW > curAfterBtns + 16.0f )
@@ -2775,17 +3559,20 @@ void idConsoleLocal::DrawImGuiConsole()
 		ImGui::Separator();
 
 		// Push scaled crisp 13px / 26px ProggyClean font for log body & command input bar
-		const bool useLiveForLog = draggingFontSlider || liveFontScalePending.load( std::memory_order_relaxed );
-		const float activeFontScale = useLiveForLog ? liveFontScale : idMath::ClampFloat( 0.75f, 2.0f, con_fontScale.GetFloat() );
-		const float desiredPx = idMath::ClampFloat( 10.0f, 52.0f, basePx * activeFontScale );
-		const bool useLargeTier = ( desiredPx >= 19.5f );
-		const float tierPx = useLargeTier ? 26.0f : 13.0f;
-		float logFontScale = desiredPx / tierPx;
-		if( idMath::Fabs( desiredPx - tierPx ) < 1.0f )
+		if( headerMutatedWrap )
 		{
-			logFontScale = 1.0f;
+			useLiveForLog = draggingFontSlider || liveFontScalePending.load( std::memory_order_relaxed );
+			activeFontScale = useLiveForLog ? liveFontScale : idMath::ClampFloat( 0.75f, 2.0f, con_fontScale.GetFloat() );
+			desiredPx = idMath::ClampFloat( 10.0f, 52.0f, basePx * activeFontScale );
+			useLargeTier = ( desiredPx >= 19.5f );
+			tierPx = useLargeTier ? 26.0f : 13.0f;
+			logFontScale = desiredPx / tierPx;
+			if( idMath::Fabs( desiredPx - tierPx ) < 1.0f )
+			{
+				logFontScale = 1.0f;
+			}
+			logFont = ImGuiHook::GetConsoleFont( useLargeTier );
 		}
-		ImFont* logFont = ImGuiHook::GetConsoleFont( useLargeTier );
 		float prevLogFontScale = 1.0f;
 		if( logFont != NULL )
 		{
@@ -2797,23 +3584,22 @@ void idConsoleLocal::DrawImGuiConsole()
 		// ================================================================
 		// Virtualized Log Child (exact lineH pitch, 8,000-glyph bottom-up budget)
 		// ================================================================
-		const float charW = Max( 4.0f, ImGui::CalcTextSize( "M" ).x );
+		const float charW = Con_CalcConsoleCharWidth( logFont, logFontScale );
 		const float itemSpacingY = ImGui::GetStyle().ItemSpacing.y;
 		const float lineH = floorf( Max( 8.0f, ImGui::GetTextLineHeightWithSpacing() ) );
 		const float dummyH = Max( 1.0f, lineH - itemSpacingY );
 		const float inputBarH = ImGui::GetFrameHeight() + 6.0f;
 		const float footerReserve = inputBarH + 10.0f;
-		const float logAvailW = Max( 80.0f, ImGui::GetContentRegionAvail().x );
 		const float logAvailH = Max( 24.0f, ImGui::GetContentRegionAvail().y - footerReserve );
 
 		const uint32 maxCols = ( uint32 )idMath::ClampInt( 16, 4096, ( int )floorf( ( logAvailW - scrollBarW - 22.0f ) / charW ) );
 
-		uint32 totalRows = 0;
-		uint32 maxRowVisLen = 0;
-		uint32 droppedFrontRows = 0;
+		if( headerMutatedWrap || maxCols != preMaxCols )
 		{
+			uint32 extraDropped = 0;
 			idScopedCriticalSection lock( consoleMutex );
-			wrapCache.Update( sessionLog, maxCols, filterWarnHitchOnly, wordWrap, &droppedFrontRows );
+			wrapCache.Update( sessionLog, maxCols, filterWarnHitchOnly, wordWrap, &extraDropped );
+			droppedFrontRows += extraDropped;
 			totalRows = wrapCache.GetRowCount();
 			maxRowVisLen = wrapCache.GetMaxVisLen();
 		}
@@ -2827,6 +3613,9 @@ void idConsoleLocal::DrawImGuiConsole()
 		const ImGuiWindowFlags logChildFlags = ImGuiWindowFlags_AlwaysVerticalScrollbar |
 											   ( wordWrap ? 0 : ImGuiWindowFlags_HorizontalScrollbar ) |
 											   ImGuiWindowFlags_NoNav;
+
+		bool showJumpBtn = false;
+		ImVec2 jumpBtnPos( 0.0f, 0.0f );
 
 		if( ImGui::BeginChild( "##ConsoleLogChild", ImVec2( 0.0f, logAvailH ), false, logChildFlags ) )
 		{
@@ -2848,6 +3637,7 @@ void idConsoleLocal::DrawImGuiConsole()
 				ImGui::SetScrollY( 0.0f );
 				autoScroll = false;
 				pausedAtSeq = currentNextSeq;
+				pausedAtWarnHitchCount = viewWarnHitchCount;
 				pendingJumpTop = false;
 			}
 			else if( pendingJumpBottom )
@@ -2855,6 +3645,7 @@ void idConsoleLocal::DrawImGuiConsole()
 				ImGui::SetScrollY( maxScrollY );
 				autoScroll = true;
 				pausedAtSeq = currentNextSeq;
+				pausedAtWarnHitchCount = viewWarnHitchCount;
 				pendingJumpBottom = false;
 			}
 			else if( pendingPageScroll != 0 )
@@ -2863,9 +3654,10 @@ void idConsoleLocal::DrawImGuiConsole()
 				const float targetY = idMath::ClampFloat( 0.0f, Max( 0.0f, maxScrollY ), curScrollY + pageStep * ( float )pendingPageScroll );
 				ImGui::SetScrollY( targetY );
 				const bool atBottom = ( pendingPageScroll > 0 && targetY >= maxScrollY - lineH * 0.5f );
-				if( !atBottom && autoScroll )
+				if( ( !atBottom && autoScroll ) || atBottom )
 				{
 					pausedAtSeq = currentNextSeq;
+					pausedAtWarnHitchCount = viewWarnHitchCount;
 				}
 				autoScroll = atBottom;
 				pendingPageScroll = 0;
@@ -2878,28 +3670,33 @@ void idConsoleLocal::DrawImGuiConsole()
 					if( autoScroll )
 					{
 						pausedAtSeq = currentNextSeq;
+						pausedAtWarnHitchCount = viewWarnHitchCount;
 					}
 					autoScroll = false;
 				}
 				else if( !autoScroll && curScrollY >= maxScrollY - lineH * 0.5f )
 				{
 					autoScroll = true;
+					pausedAtSeq = currentNextSeq;
+					pausedAtWarnHitchCount = viewWarnHitchCount;
 				}
 				else if( autoScroll && draggingScrollbar && curScrollY < maxScrollY - lineH * 0.5f )
 				{
 					autoScroll = false;
 					pausedAtSeq = currentNextSeq;
+					pausedAtWarnHitchCount = viewWarnHitchCount;
 				}
 			}
 
 			// Compute Jump-to-Bottom button rect ahead of row hit-testing so right-clicks on it are suppressed
-			const bool showJumpBtn = ( !autoScroll && maxScrollY > lineH );
+			showJumpBtn = ( !autoScroll && maxScrollY > lineH );
 			char jumpLabel[ 64 ];
-			ImVec2 jumpBtnPos( 0.0f, 0.0f );
 			ImVec2 jumpBtnSize( 0.0f, 0.0f );
 			if( showJumpBtn )
 			{
-				const uint64 newCount = ( currentNextSeq > pausedAtSeq ) ? ( currentNextSeq - pausedAtSeq ) : 0;
+				const uint64 newCount = filterWarnHitchOnly
+										? ( ( viewWarnHitchCount > pausedAtWarnHitchCount ) ? ( viewWarnHitchCount - pausedAtWarnHitchCount ) : 0 )
+										: ( ( currentNextSeq > pausedAtSeq ) ? ( currentNextSeq - pausedAtSeq ) : 0 );
 				if( newCount > 0 )
 				{
 					snprintf( jumpLabel, sizeof( jumpLabel ), "v Jump to Bottom (%llu new)###ConJumpBot", ( unsigned long long )newCount );
@@ -2947,32 +3744,24 @@ void idConsoleLocal::DrawImGuiConsole()
 					continue;
 				}
 
-				// Two-pass single-allocation snapshot under consoleMutex
+				// Single-pass snapshot into capacity-reusing scratch buffers under consoleMutex
+				const int maxClippedRows = ( int )( endIdx - startIdx );
+				if( clippedRows.NumAllocated() < maxClippedRows )
+				{
+					clippedRows.SetGranularity( 64 );
+					clippedRows.Resize( ( maxClippedRows + 63 ) & ~63 );
+				}
 				clippedRows.SetNum( 0 );
+				clippedChars.SetNum( 0 );
+				if( clippedChars.Allocated() == 0 )
+				{
+					clippedChars.SetGranularity( 4096 );
+					clippedChars.Resize( 8192 );
+				}
 				{
 					idScopedCriticalSection lock( consoleMutex );
 					const uint32 lockedTotal = wrapCache.GetRowCount();
 					const uint32 clampedEnd = Min( endIdx, lockedTotal );
-
-					uint32 totalSliceBytes = 0;
-					for( uint32 rIdx = startIdx; rIdx < clampedEnd; rIdx++ )
-					{
-						const conVisualRow_t& vr = wrapCache.GetRow( rIdx );
-						conLogLine_t lineMeta;
-						const char* lineText = NULL;
-						if( !sessionLog.GetLineBySeq( vr.lineSeq, lineMeta, lineText ) )
-						{
-							continue;
-						}
-						if( vr.byteOffset < lineMeta.len && vr.byteLen > 0 )
-						{
-							const uint32 avail = lineMeta.len - vr.byteOffset;
-							totalSliceBytes += Min( ( uint32 )vr.byteLen, avail );
-						}
-					}
-
-					clippedChars.SetNum( ( int )totalSliceBytes );
-					uint32 writeCursor = 0;
 
 					for( uint32 rIdx = startIdx; rIdx < clampedEnd; rIdx++ )
 					{
@@ -2986,23 +3775,28 @@ void idConsoleLocal::DrawImGuiConsole()
 
 						clippedRowScratch_t sr;
 						sr.lineSeq = vr.lineSeq;
-						sr.textOffset = writeCursor;
+						sr.textOffset = 0;
 						sr.textLen = 0;
 						sr.flags = lineMeta.flags;
 						sr.startColor = vr.startColor;
 						sr.isContinuation = vr.isContinuation;
 						sr.screenPos = ImVec2( 0.0f, 0.0f );
 
-						if( vr.byteOffset < lineMeta.len && vr.byteLen > 0 )
+						if( vr.byteOffset < lineMeta.len && vr.byteLen > 0 && lineText != NULL )
 						{
 							const uint32 avail = lineMeta.len - vr.byteOffset;
 							const uint32 copyLen = Min( ( uint32 )vr.byteLen, avail );
-							if( writeCursor + copyLen <= totalSliceBytes )
+							const int prevSize = clippedChars.Num();
+							const int neededSize = prevSize + ( int )copyLen;
+							if( neededSize > clippedChars.NumAllocated() )
 							{
-								memcpy( clippedChars.Ptr() + writeCursor, lineText + vr.byteOffset, copyLen );
-								writeCursor += copyLen;
-								sr.textLen = ( uint16 )copyLen;
+								const int grown = Max( neededSize, Max( 8192, clippedChars.NumAllocated() * 2 ) );
+								clippedChars.Resize( grown );
 							}
+							clippedChars.SetNum( neededSize );
+							memcpy( clippedChars.Ptr() + prevSize, lineText + vr.byteOffset, copyLen );
+							sr.textOffset = ( uint32 )prevSize;
+							sr.textLen = ( uint16 )copyLen;
 						}
 						clippedRows.Append( sr );
 					}
@@ -3124,8 +3918,11 @@ void idConsoleLocal::DrawImGuiConsole()
 							const char* segStart = rowText + spanStart;
 							const char* segEnd = rowText + i;
 							drawList->AddText( activeFont, activeFontSize, ImVec2( penX, textY ), Con_ImGuiColorForIndex( curColor ), segStart, segEnd );
-							penX += activeFont->CalcTextSizeA( activeFontSize, FLT_MAX, 0.0f, segStart, segEnd ).x;
 							glyphsDrawn += spanGlyphs;
+							if( budgetTruncated || ( i < rowLen && visCol < visColEnd ) )
+							{
+								penX += activeFont->CalcTextSizeA( activeFontSize, FLT_MAX, 0.0f, segStart, segEnd ).x;
+							}
 						}
 
 						if( budgetTruncated )
@@ -3138,6 +3935,13 @@ void idConsoleLocal::DrawImGuiConsole()
 				}
 			}
 
+			// Reclaim transient high-water-mark clippedChars allocations outside consoleMutex.
+			if( clippedChars.NumAllocated() > 65536 && clippedChars.Num() < ( clippedChars.NumAllocated() / 4 ) )
+			{
+				clippedChars.SetNum( 0 );
+				clippedChars.Resize( 65536 );
+			}
+
 			if( openRowContextMenu )
 			{
 				ImGui::OpenPopup( "##ConsoleRowContext" );
@@ -3147,22 +3951,36 @@ void idConsoleLocal::DrawImGuiConsole()
 			{
 				if( ImGui::MenuItem( "Copy Line" ) )
 				{
-					char copyBuf[ CON_MAX_SINGLE_LINE + 1 ];
-					copyBuf[ 0 ] = '\0';
+					char rawBuf[ CON_MAX_SINGLE_LINE + 1 ];
+					uint32 rawLen = 0;
+					bool foundLine = false;
 					{
 						idScopedCriticalSection lock( consoleMutex );
 						conLogLine_t lineMeta;
 						const char* lineText = NULL;
 						if( sessionLog.GetLineBySeq( contextMenuLineSeq, lineMeta, lineText ) )
 						{
-							Con_StripLineColors( lineText, lineMeta.len, copyBuf, ( uint32 )sizeof( copyBuf ) );
-							pendingClipboardText = copyBuf;
-							pendingClipboardValid = true;
+							foundLine = true;
+							if( lineMeta.len > 0 && lineText != NULL )
+							{
+								rawLen = Min( lineMeta.len, CON_MAX_SINGLE_LINE );
+								memcpy( rawBuf, lineText, rawLen );
+							}
 						}
+					}
+					if( foundLine )
+					{
+						rawBuf[ rawLen ] = '\0';
+						char copyBuf[ CON_MAX_SINGLE_LINE + 1 ];
+						Con_StripLineColors( rawBuf, rawLen, copyBuf, ( uint32 )sizeof( copyBuf ) );
+						frameCopyLineText = copyBuf;
+						frameCopyLineValid = true;
 					}
 				}
 				ImGui::EndPopup();
 			}
+			const bool childRowMenuOpen = ImGui::IsPopupOpen( "##ConsoleRowContext" );
+			rowMenuOpen = childRowMenuOpen;
 
 			if( autoScroll )
 			{
@@ -3171,6 +3989,7 @@ void idConsoleLocal::DrawImGuiConsole()
 					ImGui::SetScrollHereY( 1.0f );
 				}
 				pausedAtSeq = currentNextSeq;
+				pausedAtWarnHitchCount = viewWarnHitchCount;
 			}
 			lastTotalVisualRows = totalRows;
 
@@ -3187,6 +4006,8 @@ void idConsoleLocal::DrawImGuiConsole()
 				{
 					autoScroll = true;
 					pendingJumpBottom = true;
+					pausedAtSeq = currentNextSeq;
+					pausedAtWarnHitchCount = viewWarnHitchCount;
 				}
 				ImGui::PopStyleColor( 3 );
 				childWin->DC.CursorPos = savedCursorPos;
@@ -3195,16 +4016,18 @@ void idConsoleLocal::DrawImGuiConsole()
 		}
 		ImGui::EndChild();
 
-		// Transient 4-second save toast on ForegroundDrawList (when save modal is closed)
-		const int nowMs = Sys_Milliseconds();
+		// Transient 4-second save toast on ForegroundDrawList (lifted above Jump-to-Bottom button when shown)
 		if( !saveModal.IsOpen() && !toastMsg.IsEmpty() && nowMs < toastExpireMs )
 		{
 			const float toastPadX = 10.0f;
 			const float toastPadY = 5.0f;
 			const ImVec2 txtSz = ImGui::CalcTextSize( toastMsg.c_str() );
-			const ImVec2 toastMin( logChildPos.x + 10.0f, logChildPos.y + logAvailH - txtSz.y - toastPadY * 2.0f - 8.0f );
+			const float toastH = txtSz.y + toastPadY * 2.0f;
+			const float toastBottomY = showJumpBtn ? ( jumpBtnPos.y - 6.0f ) : ( logChildPos.y + logAvailH - 8.0f );
+			const float toastTopY = Max( logChildPos.y + 4.0f, toastBottomY - toastH );
+			const ImVec2 toastMin( logChildPos.x + 10.0f, toastTopY );
 			const ImVec2 toastMax( Min( logChildPos.x + logAvailW - scrollBarW - 10.0f, toastMin.x + txtSz.x + toastPadX * 2.0f ),
-								   toastMin.y + txtSz.y + toastPadY * 2.0f );
+								   toastTopY + toastH );
 			ImDrawList* fgDl = ImGui::GetForegroundDrawList();
 			const ImU32 bgCol = toastIsError ? IM_COL32( 110, 26, 24, 235 ) : IM_COL32( 36, 46, 30, 235 );
 			const ImU32 borderCol = toastIsError ? IM_COL32( 235, 86, 80, 240 ) : IM_COL32( 174, 161, 92, 240 );
@@ -3217,105 +4040,27 @@ void idConsoleLocal::DrawImGuiConsole()
 		}
 
 		// ================================================================
-		// Command Input Bar (drives idEditField consoleField directly)
+		// Command Input Bar (strictly snapshot-driven; zero direct consoleField access)
 		// ================================================================
 		const float inputAvailW = Max( 80.0f, ImGui::GetContentRegionAvail().x );
 		const ImVec2 inputPos = ImGui::GetCursorScreenPos();
-		const ImVec2 inputMax( inputPos.x + inputAvailW, inputPos.y + inputBarH );
-		ImDrawList* dl = ImGui::GetWindowDrawList();
 
-		dl->AddRectFilled( inputPos, inputMax, IM_COL32( 16, 18, 22, 235 ), 2.0f );
-		dl->AddRect( inputPos, inputMax, IM_COL32( 173, 161, 92, 130 ), 2.0f, 0, 1.0f );
+		inputParams.inputPosX = inputPos.x;
+		inputParams.inputPosY = inputPos.y;
+		inputParams.inputAvailW = inputAvailW;
+		inputParams.inputBarH = inputBarH;
+		inputParams.consoleH = consoleH;
+		inputParams.displayW = displayW;
+		inputParams.displayH = displayH;
+		inputParams.charW = charW;
+		inputParams.nowMs = nowMs;
+		inputParams.maxPopupRows = idMath::ClampInt( 4, 20, con_completionMaxRows.GetInteger() );
+		inputParams.keyCatching = keyCatching;
+		inputParams.saveModalOpen = saveModal.IsOpen();
+		inputParams.contextMenuOpen = rowMenuOpen;
 
-		const int visibleCols = idMath::ClampInt( 32, MAX_EDIT_LINE - 1, ( int )floorf( ( inputAvailW - charW * 3.0f ) / charW ) );
-		consoleField.SetWidthInChars( visibleCols );
-
-		const char* editBuf = consoleField.GetBuffer();
-		const int editLen = ( int )strlen( editBuf );
-		const int cursorIdx = idMath::ClampInt( 0, editLen, consoleField.GetCursor() );
-		int prestep = consoleField.GetScroll();
-		if( prestep < 0 )
-		{
-			prestep = 0;
-		}
-		if( editLen <= visibleCols )
-		{
-			prestep = 0;
-		}
-		else
-		{
-			if( cursorIdx < prestep )
-			{
-				prestep = cursorIdx;
-			}
-			else if( cursorIdx >= prestep + visibleCols )
-			{
-				prestep = cursorIdx - visibleCols + 1;
-			}
-			if( prestep + visibleCols > editLen + 1 )
-			{
-				prestep = Max( 0, editLen + 1 - visibleCols );
-			}
-		}
-
-		const float promptX = inputPos.x + 6.0f;
-		const float textStartX = promptX + charW * 1.4f;
-		const float inputTextY = inputPos.y + ( inputBarH - ImGui::GetFontSize() ) * 0.5f;
-
-		dl->PushClipRect( inputPos, inputMax, true );
-
-		// Classic red autocomplete highlight (0.8, 0.2, 0.2, 0.45)
-		const int acLen = consoleField.GetAutoCompleteLength();
-		if( acLen > 0 && acLen < editLen )
-		{
-			const int visStart = Max( acLen, prestep );
-			const int visEnd = Min( editLen, prestep + visibleCols );
-			if( visEnd > visStart )
-			{
-				const float hlX0 = textStartX + ( float )( visStart - prestep ) * charW;
-				const float hlX1 = textStartX + ( float )( visEnd - prestep ) * charW;
-				dl->AddRectFilled( ImVec2( hlX0, inputPos.y + 2.0f ), ImVec2( hlX1, inputMax.y - 2.0f ), IM_COL32( 204, 51, 51, 115 ) );
-			}
-		}
-
-		// Gold ']' prompt
-		dl->AddText( ImGui::GetFont(), ImGui::GetFontSize(), ImVec2( promptX, inputTextY ), IM_COL32( 173, 161, 92, 255 ), "]" );
-
-		// Visible input text slice
-		const int drawCount = Min( visibleCols, Max( 0, editLen - prestep ) );
-		if( drawCount > 0 )
-		{
-			dl->AddText( ImGui::GetFont(), ImGui::GetFontSize(), ImVec2( textStartX, inputTextY ),
-						 IM_COL32( 242, 242, 238, 255 ), editBuf + prestep, editBuf + prestep + drawCount );
-		}
-
-		// Blinking cursor ('_' insert / block overstrike via idKeyInput::GetOverstrikeMode())
-		if( keyCatching && !saveModal.IsOpen() && ( ( ( nowMs / 450 ) & 1 ) == 0 ) )
-		{
-			const float curX = textStartX + ( float )( cursorIdx - prestep ) * charW;
-			if( idKeyInput::GetOverstrikeMode() )
-			{
-				dl->AddRectFilled( ImVec2( curX, inputTextY ), ImVec2( curX + charW, inputTextY + ImGui::GetFontSize() ), IM_COL32( 230, 209, 115, 160 ) );
-			}
-			else
-			{
-				const float underY = inputTextY + ImGui::GetFontSize() - 2.0f;
-				dl->AddRectFilled( ImVec2( curX, underY ), ImVec2( curX + charW, underY + 2.0f ), IM_COL32( 230, 209, 115, 255 ) );
-			}
-		}
-
-		dl->PopClipRect();
-
-		// Click-to-place cursor in input bar (ClearAutoComplete BEFORE clamping against new buffer length!)
-		ImGui::SetCursorScreenPos( inputPos );
-		if( ImGui::InvisibleButton( "##ConsoleInputClick", ImVec2( inputAvailW, inputBarH ) ) )
-		{
-			const int clickedOffset = ( int )floorf( ( io.MousePos.x - textStartX + charW * 0.5f ) / charW );
-			consoleField.ClearAutoComplete();
-			const int postClearLen = ( int )strlen( consoleField.GetBuffer() );
-			const int targetCursor = idMath::ClampInt( 0, postClearLen, prestep + Max( 0, clickedOffset ) );
-			consoleField.SetCursor( targetCursor );
-		}
+		Con_DrawImGuiInputBar( drawSnapshot, inputParams, frameIntents, popupAnchorX );
+		drewConsoleBody = true;
 
 		// Restore base font scale BEFORE PopFont so PopFont restores baseFont at 1.0f cleanly
 		if( logFont != NULL )
@@ -3327,6 +4072,7 @@ void idConsoleLocal::DrawImGuiConsole()
 		// ================================================================
 		// Signature 2px colorGold Bottom Border + 6px Invisible Resize Handle
 		// ================================================================
+		ImDrawList* dl = ImGui::GetWindowDrawList();
 		ImGui::SetCursorPos( ImVec2( 0.0f, Max( 0.0f, consoleH - 6.0f ) ) );
 		ImGui::InvisibleButton( "##ConsoleResizeHandle", ImVec2( displayW, 6.0f ) );
 		const bool handleHovered = ImGui::IsItemHovered();
@@ -3341,15 +4087,15 @@ void idConsoleLocal::DrawImGuiConsole()
 			const float newFrac = idMath::ClampFloat( 0.20f, 0.95f, io.MousePos.y / displayH );
 			displayFrac = newFrac;
 			finalFrac = newFrac;
+			fracTime = nowMs;
 		}
 		else if( draggingBorder )
 		{
 			draggingBorder = false;
 			if( !compactOpen )
 			{
-				idScopedCriticalSection lock( consoleMutex );
-				pendingHeightFracValue = displayFrac;
-				pendingHeightFracSave = true;
+				frameHeightFracValue = displayFrac;
+				frameHeightFracSave = true;
 			}
 		}
 
@@ -3371,12 +4117,101 @@ void idConsoleLocal::DrawImGuiConsole()
 	}
 	ImGui::End();
 
+	// ================================================================
+	// Completion Popup Overlay (drawn AFTER ##DevConsole inside obsidian+gold style scope
+	// so it floats cleanly above BOTH ##DevConsole and ##DevConsoleBackdrop)
+	// ================================================================
+	if( drewConsoleBody )
+	{
+		float prevPopupFontScale = 1.0f;
+		if( logFont != NULL )
+		{
+			prevPopupFontScale = logFont->Scale;
+			logFont->Scale = logFontScale;
+			ImGui::PushFont( logFont );
+		}
+
+		Con_DrawImGuiCompletionPopup( drawSnapshot, inputParams, popupAnchorX, lastPopupScrollSerial, frameIntents );
+
+		if( logFont != NULL )
+		{
+			logFont->Scale = prevPopupFontScale;
+			ImGui::PopFont();
+		}
+	}
+
 	ImGui::PopStyleVar( pushedVars );
 	ImGui::PopStyleColor( pushedColors );
 	if( baseFont != NULL )
 	{
 		baseFont->Scale = prevBaseFontScale;
 		ImGui::PopFont();
+	}
+
+	// Publish context-menu open gate and flush per-frame intents / deferred actions only when needed
+	rowContextMenuOpen.store( rowMenuOpen, std::memory_order_relaxed );
+	const bool colsChanged = ( frameIntents.inputVisibleCols > 0 &&
+							   ( frameInputReset || frameIntents.inputVisibleCols != lastSentInputVisibleCols ) );
+	if( frameIntents.clickInputValid || frameIntents.acceptCandidateIdx >= 0 || frameIntents.dismissPopup ||
+		colsChanged || frameInputReset || frameOpenSaveModal || frameFontScaleSave || frameHeightFracSave || frameCopyLineValid )
+	{
+		idScopedCriticalSection lock( consoleMutex );
+		if( frameIntents.clickInputValid )
+		{
+			uiIntents.clickInputValid = true;
+			uiIntents.clickInputByte = frameIntents.clickInputByte;
+			uiIntents.targetPublishSerial = frameIntents.targetPublishSerial;
+			uiIntents.acceptCandidateIdx = -1;
+			uiIntents.dismissPopup = false;
+		}
+		else if( frameIntents.acceptCandidateIdx >= 0 )
+		{
+			uiIntents.acceptCandidateIdx = frameIntents.acceptCandidateIdx;
+			uiIntents.targetPublishSerial = frameIntents.targetPublishSerial;
+			uiIntents.clickInputValid = false;
+			uiIntents.dismissPopup = false;
+		}
+		else if( frameIntents.dismissPopup )
+		{
+			uiIntents.dismissPopup = true;
+			uiIntents.targetPublishSerial = frameIntents.targetPublishSerial;
+			uiIntents.clickInputValid = false;
+			uiIntents.acceptCandidateIdx = -1;
+		}
+
+		if( colsChanged )
+		{
+			uiIntents.inputVisibleCols = frameIntents.inputVisibleCols;
+		}
+
+		if( frameInputReset )
+		{
+			pendingInputReset = true;
+		}
+		if( frameOpenSaveModal )
+		{
+			pendingOpenSaveModal = true;
+			pendingOpenSaveModalWarnOnly = frameOpenSaveModalWarnOnly;
+		}
+		if( frameFontScaleSave )
+		{
+			pendingFontScaleSave = true;
+			pendingFontScaleValue = frameFontScaleValue;
+		}
+		if( frameHeightFracSave )
+		{
+			pendingHeightFracSave = true;
+			pendingHeightFracValue = frameHeightFracValue;
+		}
+		if( frameCopyLineValid )
+		{
+			pendingClipboardText = frameCopyLineText;
+			pendingClipboardValid = true;
+		}
+	}
+	if( colsChanged )
+	{
+		lastSentInputVisibleCols = frameIntents.inputVisibleCols;
 	}
 
 	const uint64 drawEndUs = Sys_Microseconds();
@@ -3409,6 +4244,10 @@ void idConsoleLocal::Draw( bool forceFullScreen )
 
 	if( UseImGuiConsole() && !forceFullScreen )
 	{
+		if( legacyDrawRowsScratch.Allocated() > 0 )
+		{
+			legacyDrawRowsScratch.Clear();
+		}
 		if( displayFrac <= 0.0f && !con_noPrint.GetBool() )
 		{
 			DrawNotify();
@@ -3442,10 +4281,6 @@ void idConsoleLocal::Draw( bool forceFullScreen )
 	if( com_showFPS.GetBool() )
 	{
 		righty = DrawFPS( righty );
-	}
-	if( com_showMemoryUsage.GetBool() )
-	{
-		righty = DrawMemoryUsage( righty );
 	}
 
 	DrawOverlayText( lefty, righty, centery );

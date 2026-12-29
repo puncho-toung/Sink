@@ -712,6 +712,16 @@ int Sys_ListFiles( const char* directory, const char* extension, idStrList& list
 
 	list.Clear();
 
+	if( directory == NULL || directory[0] == '\0' )
+	{
+		return -1;
+	}
+
+	if( extension == NULL )
+	{
+		extension = "";
+	}
+
 	debug = cvarSystem->GetCVarBool( "fs_debug" );
 	// DG: we use fnmatch for shell-style pattern matching
 	// so the pattern should at least contain "*" to match everything,
@@ -740,31 +750,16 @@ int Sys_ListFiles( const char* directory, const char* extension, idStrList& list
 		return -1;
 	}
 
-	// DG: use readdir_r instead of readdir for thread safety
-	// the following lines are from the readdir_r manpage.. fscking ugly.
-	//int nameMax = pathconf( directory, _PC_NAME_MAX );
-	//if( nameMax == -1 )
-	//{
-	//	nameMax = 255;
-	//}
-	//int direntLen = offsetof( struct dirent, d_name ) + nameMax + 1;
+#ifdef FNM_CASEFOLD
+	const int fnmFlags = FNM_CASEFOLD;
+#else
+	const int fnmFlags = 0;
+#endif
 
-	//struct dirent* entry = ( struct dirent* )Mem_Alloc( direntLen, TAG_CRAP );
-
-	//if( entry == NULL )
-	//{
-	//	common->Warning( "Sys_ListFiles: Mem_Alloc for entry failed!" );
-	//	closedir( fdir );
-	//	return 0;
-	//}
-
-	//while( readdir_r( fdir, entry, &d ) == 0 && d != NULL )
 	// SRS - readdir_r() is deprecated on linux, readdir() is thread safe with different dir streams
 	while( ( d = readdir( fdir ) ) != NULL )
 	{
-		// DG end
-		idStr::snPrintf( search, sizeof( search ), "%s/%s", directory, d->d_name );
-		if( stat( search, &st ) == -1 )
+		if( strcmp( d->d_name, "." ) == 0 || strcmp( d->d_name, ".." ) == 0 )
 		{
 			continue;
 		}
@@ -773,15 +768,21 @@ int Sys_ListFiles( const char* directory, const char* extension, idStrList& list
 			// DG: the original code didn't work because d3 bfg abuses the extension
 			// to match whole filenames and patterns in the savegame-code, not just file extensions...
 			// so just use fnmatch() which supports matching shell wildcard patterns ("*.foo" etc)
-			// if we should ever need case insensitivity, use FNM_CASEFOLD as third flag
-			if( fnmatch( pattern.c_str(), d->d_name, 0 ) != 0 )
+			if( fnmatch( pattern.c_str(), d->d_name, fnmFlags ) != 0 )
 			{
 				continue;
 			}
-			// DG end
 		}
-		if( ( dironly && !( st.st_mode & S_IFDIR ) ) ||
-				( !dironly && ( st.st_mode & S_IFDIR ) ) )
+		if( idStr::snPrintf( search, sizeof( search ), "%s/%s", directory, d->d_name ) < 0 )
+		{
+			continue;
+		}
+		if( stat( search, &st ) == -1 )
+		{
+			continue;
+		}
+		if( ( dironly && !S_ISDIR( st.st_mode ) ) ||
+				( !dironly && S_ISDIR( st.st_mode ) ) )
 		{
 			continue;
 		}
@@ -790,7 +791,6 @@ int Sys_ListFiles( const char* directory, const char* extension, idStrList& list
 	}
 
 	closedir( fdir );
-	//Mem_Free( entry );
 
 	if( debug )
 	{
@@ -1415,12 +1415,28 @@ char* Posix_ConsoleInput()
 				case 1:
 					input_field.SetCursor( 0 );
 					break;
+				case 3:
+					input_field.Clear();
+					break;
 				case 5:
 					input_field.SetCursor( strlen( input_field.GetBuffer() ) );
 					break;
+				case 21:
+				{
+					input_field.ClearAutoComplete();
+					const int cur = input_field.GetCursor();
+					if( cur > 0 )
+					{
+						char* b = input_field.GetBuffer();
+						const int l = ( int )strlen( b );
+						memmove( b, b + cur, l + 1 - cur );
+						input_field.SetCursor( 0 );
+					}
+					break;
+				}
 				case 127:
 				case 8:
-					input_field.CharEvent( K_BACKSPACE );
+					input_field.KeyDownEvent( K_BACKSPACE );
 					break;
 				case '\n':
 					idStr::Copynz( input_ret, input_field.GetBuffer(), sizeof( input_ret ) );
@@ -1636,16 +1652,66 @@ char* Posix_ConsoleInput()
 					break;
 				}
 				default:
-					if( key >= ' ' )
+				{
+					const unsigned char b0 = ( unsigned char )key;
+					if( b0 >= 0x20 && b0 < 0x7F )
 					{
-						input_field.CharEvent( key );
+						input_field.CharEvent( ( int )b0 );
 						break;
 					}
-					Sys_Printf( "dropping sequence: '%d' ", key );
+					if( b0 >= 0xC2 && b0 <= 0xF4 )
+					{
+						int needed = 0;
+						int cp = 0;
+						if( b0 <= 0xDF )
+						{
+							needed = 1;
+							cp = b0 & 0x1F;
+						}
+						else if( b0 <= 0xEF )
+						{
+							needed = 2;
+							cp = b0 & 0x0F;
+						}
+						else
+						{
+							needed = 3;
+							cp = b0 & 0x07;
+						}
+						bool validUtf8 = true;
+						unsigned char cont[3] = { 0, 0, 0 };
+						for( int u = 0; u < needed; u++ )
+						{
+							char nextByte = 0;
+							if( read( STDIN_FILENO, &nextByte, 1 ) <= 0 || ( ( ( unsigned char )nextByte ) & 0xC0 ) != 0x80 )
+							{
+								validUtf8 = false;
+								break;
+							}
+							cont[u] = ( unsigned char )nextByte;
+							cp = ( cp << 6 ) | ( cont[u] & 0x3F );
+						}
+						if( validUtf8 )
+						{
+							// Reject overlong encodings and UTF-16 surrogates
+							if( ( needed == 2 && ( ( b0 == 0xE0 && cont[0] < 0xA0 ) || ( b0 == 0xED && cont[0] >= 0xA0 ) ) ) ||
+								( needed == 3 && ( ( b0 == 0xF0 && cont[0] < 0x90 ) || ( b0 == 0xF4 && cont[0] > 0x8F ) ) ) )
+							{
+								validUtf8 = false;
+							}
+						}
+						if( validUtf8 )
+						{
+							input_field.CharEvent( cp );
+						}
+						break;
+					}
+					Sys_Printf( "dropping sequence: '%d' ", ( int )b0 );
 					tty_FlushIn();
 					assert( hidden );
 					tty_Show();
 					return NULL;
+				}
 			}
 		}
 		if( hidden )

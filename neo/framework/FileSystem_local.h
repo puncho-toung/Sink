@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __FILESYSTEM_LOCAL_H__
 #define __FILESYSTEM_LOCAL_H__
 
+#include <atomic>
+
 #include "Prefetch.h"
 #include "File_Smf.h"
 
@@ -172,6 +174,10 @@ public:
 	virtual bool			GetPackSortKey( const char* fileName, uint32& outPackId, uint64& outOffset, int layer = -1 );
 	virtual int				ReadFilePrefix( const char* relativePath, void* dst, int maxBytes, int layer = -1 );
 	virtual bool			ReloadSmfPack( const char* packFileName, const char* gameDir = NULL );
+	virtual uint32			GetSearchPathGeneration() const
+	{
+		return searchPathGeneration.load( std::memory_order_acquire );
+	}
 
 	virtual void			StartPreload( const idStrList& _preload );
 	virtual void			StopPreload();
@@ -281,8 +287,14 @@ private:
 	bool	doom2004Found = false;
 	bool	doom2019Found = false;
 	uint32	nextPackId = 1;
+	std::atomic<uint32>		searchPathGeneration{ 1u };
 
 private:
+
+	void					BumpSearchPathGeneration()
+	{
+		searchPathGeneration.fetch_add( 1u, std::memory_order_release );
+	}
 
 #if ENABLE_LEGACY_RESOURCES
 	// .resource file creation

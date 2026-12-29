@@ -1996,6 +1996,7 @@ void idFileSystemLocal::ClearLayerSets()
 		layerDirs[i].Clear();
 		layerDirHash[i].Clear();
 	}
+	BumpSearchPathGeneration();
 }
 
 /*
@@ -2013,6 +2014,7 @@ void idFileSystemLocal::FreeLayerSets()
 		layerDirs[i].Clear();
 		layerDirHash[i].Free();
 	}
+	BumpSearchPathGeneration();
 }
 
 /*

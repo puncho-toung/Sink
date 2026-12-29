@@ -47,8 +47,6 @@ idCommandLink* CommandLinks( idCommandLink* cl )
 }
 
 
-idCommandLink* commandLinks = NULL;
-
 idCommandLink::idCommandLink( const char* cmdName, cmdFunction_t function,
 							  const char* description, argCompletion_t argCompletion )
 {
@@ -58,5 +56,21 @@ idCommandLink::idCommandLink( const char* cmdName, cmdFunction_t function,
 	function_ = function;
 	description_ = description;
 	argCompletion_ = argCompletion;
+	completerEx_ = NULL;
+	flags_ = CMD_FL_SYSTEM;
+}
+
+idCommandLink::idCommandLink( const char* cmdName, cmdFunction_t function, int flags,
+							  const char* description, argCompletion_t argCompletion,
+							  cmdArgCompleter_t completerEx )
+{
+	next = CommandLinks();
+	CommandLinks( this );
+	cmdName_ = cmdName;
+	function_ = function;
+	description_ = description;
+	argCompletion_ = argCompletion;
+	completerEx_ = completerEx;
+	flags_ = ( flags != 0 ) ? flags : CMD_FL_SYSTEM;
 }
 

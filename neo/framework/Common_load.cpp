@@ -39,6 +39,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Prefetch.h"
 #include "../renderer/Image.h"
 #include <atomic>
+#include <time.h>
 #if defined( USE_SOUND_MIXER )
 #include "../tools/imgui/soundeditor/SoundEditor.h"	//puncho - DLE2g (R-DLE-4): the held save and its replay
 #endif
@@ -2618,10 +2619,77 @@ void idCommonLocal::OnDeleteCompleted( idSaveLoadParms& parms )
 
 /*
 ===============
+SaveGame_Complete_f
+===============
+*/
+static void SaveGame_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.argIndex != 1 )
+	{
+		return;
+	}
+	if( session == NULL || session->GetSaveGameManager().IsWorking() )
+	{
+		return;
+	}
+
+	const saveGameDetailsList_t& sgdl = session->GetSaveGameManager().GetEnumeratedSavegames();
+	idStr badgeStr;
+	idStr descStr;
+	char timeBuf[32];
+
+	for( int i = 0; i < sgdl.Num(); i++ )
+	{
+		const idSaveGameDetails& details = sgdl[i];
+		if( details.slotName.IsEmpty() )
+		{
+			continue;
+		}
+
+		if( details.damaged )
+		{
+			badgeStr = "[CORRUPT]";
+		}
+		else
+		{
+			badgeStr = details.GetMapName();
+			if( badgeStr.IsEmpty() )
+			{
+				badgeStr = "[SAVE]";
+			}
+		}
+
+		descStr = details.GetLocation();
+		const time_t t = details.date;
+		if( t > 0 )
+		{
+			struct tm tmBuf;
+			memset( &tmBuf, 0, sizeof( tmBuf ) );
+#if defined( _WIN32 )
+			const bool validTime = ( localtime_s( &tmBuf, &t ) == 0 );
+#else
+			const bool validTime = ( localtime_r( &t, &tmBuf ) != NULL );
+#endif
+			if( validTime && strftime( timeBuf, sizeof( timeBuf ), "%Y-%m-%d %H:%M", &tmBuf ) > 0 )
+			{
+				if( !descStr.IsEmpty() )
+				{
+					descStr.Append( " | " );
+				}
+				descStr.Append( timeBuf );
+			}
+		}
+
+		out.AddCandidate( details.slotName.c_str(), badgeStr.c_str(), descStr.IsEmpty() ? NULL : descStr.c_str(), CMD_CAND_NONE );
+	}
+}
+
+/*
+===============
 LoadGame_f
 ===============
 */
-CONSOLE_COMMAND_SHIP( loadGame, "loads a game", idCmdSystem::ArgCompletion_SaveGame )
+CONSOLE_COMMAND_SHIP_EX( loadGame, CMD_FL_SYSTEM, "loads a game", SaveGame_Complete_f )
 {
 	console->Close();
 	commonLocal.LoadGame( ( args.Argc() > 1 ) ? args.Argv( 1 ) : "quick" );
@@ -2632,7 +2700,7 @@ CONSOLE_COMMAND_SHIP( loadGame, "loads a game", idCmdSystem::ArgCompletion_SaveG
 SaveGame_f
 ===============
 */
-CONSOLE_COMMAND_SHIP( saveGame, "saves a game", NULL )
+CONSOLE_COMMAND_SHIP_EX( saveGame, CMD_FL_SYSTEM, "saves a game", SaveGame_Complete_f )
 {
 	const char* savename = ( args.Argc() > 1 ) ? args.Argv( 1 ) : "quick";
 	if( commonLocal.SaveGame( savename ) )

@@ -29,6 +29,18 @@ If you have questions concerning this license or the applicable additional terms
 #include "precompiled.h"
 #pragma hdrstop
 
+static ID_INLINE bool CmdArgs_PtrInBuffer( const char* ptr, const char* base, size_t size, size_t& outOffset )
+{
+	const uintptr_t p = ( uintptr_t )ptr;
+	const uintptr_t b = ( uintptr_t )base;
+	if( ptr == NULL || p < b || ( p - b ) >= size )
+	{
+		return false;
+	}
+	outOffset = ( size_t )( p - b );
+	return true;
+}
+
 /*
 ============
 idCmdArgs::operator=
@@ -36,13 +48,37 @@ idCmdArgs::operator=
 */
 void idCmdArgs::operator=( const idCmdArgs& args )
 {
-	int i;
-
-	argc = args.argc;
-	memcpy( tokenized, args.tokenized, MAX_COMMAND_STRING );
-	for( i = 0; i < argc; i++ )
+	if( this == &args )
 	{
-		argv[ i ] = tokenized + ( args.argv[ i ] - args.tokenized );
+		return;
+	}
+
+	if( args.argc < 0 )
+	{
+		argc = 0;
+	}
+	else if( args.argc > MAX_COMMAND_ARGS )
+	{
+		argc = MAX_COMMAND_ARGS;
+	}
+	else
+	{
+		argc = args.argc;
+	}
+
+	memcpy( tokenized, args.tokenized, MAX_COMMAND_STRING );
+	tokenized[MAX_COMMAND_STRING - 1] = '\0';
+	for( int i = 0; i < argc; i++ )
+	{
+		size_t offset = 0;
+		if( CmdArgs_PtrInBuffer( args.argv[i], args.tokenized, MAX_COMMAND_STRING, offset ) )
+		{
+			argv[i] = tokenized + offset;
+		}
+		else
+		{
+			argv[i] = tokenized + ( MAX_COMMAND_STRING - 1 );
+		}
 	}
 }
 
@@ -53,64 +89,108 @@ idCmdArgs::Args
 */
 const char* idCmdArgs::Args( int start, int end, bool escapeArgs ) const
 {
-	static char cmd_args[MAX_COMMAND_STRING];
-	int		i;
+	thread_local static char cmd_args[MAX_COMMAND_STRING];
 
-	assert( argc < MAX_COMMAND_ARGS );
-	if( end < 0 )
+	assert( argc >= 0 && argc <= MAX_COMMAND_ARGS );
+	const int safeArgc = ( argc < 0 ) ? 0 : ( ( argc > MAX_COMMAND_ARGS ) ? MAX_COMMAND_ARGS : argc );
+
+	if( start < 0 )
 	{
-		end = argc - 1;
+		start = 0;
 	}
-	else if( end >= argc )
+	if( end < 0 || end >= safeArgc )
 	{
-		end = argc - 1;
+		end = safeArgc - 1;
 	}
+
 	cmd_args[0] = '\0';
+	if( start > end )
+	{
+		return cmd_args;
+	}
+
+	int outLen = 0;
+	const int maxOut = MAX_COMMAND_STRING - 1;
+	// Reserve 1 byte for closing '"' when escapeArgs is true so quotes stay balanced on saturation.
+	const int maxContent = escapeArgs ? ( maxOut - 1 ) : maxOut;
+
+	auto appendChar = [&]( char c ) -> bool
+	{
+		if( outLen < maxContent )
+		{
+			cmd_args[outLen++] = c;
+			return true;
+		}
+		return false;
+	};
+
+	auto appendStr = [&]( const char* s )
+	{
+		if( s == NULL )
+		{
+			return;
+		}
+		while( *s != '\0' && outLen < maxContent )
+		{
+			cmd_args[outLen++] = *s++;
+		}
+	};
+
 	if( escapeArgs )
 	{
-		strcat( cmd_args, "\"" );
+		appendChar( '"' );
 	}
-	for( i = start; i <= end; i++ )
+	for( int i = start; i <= end && outLen < maxContent; i++ )
 	{
 		if( i > start )
 		{
 			if( escapeArgs )
 			{
-				strcat( cmd_args, "\" \"" );
+				if( outLen + 3 > maxContent )
+				{
+					break;
+				}
+				cmd_args[outLen++] = '"';
+				cmd_args[outLen++] = ' ';
+				cmd_args[outLen++] = '"';
 			}
 			else
 			{
-				strcat( cmd_args, " " );
+				appendChar( ' ' );
 			}
 		}
-		if( escapeArgs && strchr( argv[i], '\\' ) )
+
+		const char* arg = ( argv[i] != NULL ) ? argv[i] : "";
+		if( escapeArgs )
 		{
-			char* p = argv[i];
-			while( *p != '\0' )
+			for( const char* p = arg; *p != '\0' && outLen < maxContent; p++ )
 			{
 				if( *p == '\\' )
 				{
-					strcat( cmd_args, "\\\\" );
+					if( outLen + 2 > maxContent )
+					{
+						break;
+					}
+					cmd_args[outLen++] = '\\';
+					cmd_args[outLen++] = '\\';
 				}
 				else
 				{
-					int l = strlen( cmd_args );
-					cmd_args[ l ] = *p;
-					cmd_args[ l + 1 ] = '\0';
+					cmd_args[outLen++] = *p;
 				}
-				p++;
 			}
 		}
 		else
 		{
-			strcat( cmd_args, argv[i] );
+			appendStr( arg );
 		}
 	}
-	if( escapeArgs )
+	if( escapeArgs && outLen < maxOut )
 	{
-		strcat( cmd_args, "\"" );
+		cmd_args[outLen++] = '"';
 	}
 
+	cmd_args[outLen] = '\0';
 	return cmd_args;
 }
 
@@ -210,21 +290,76 @@ idCmdArgs::AppendArg
 */
 void idCmdArgs::AppendArg( const char* text )
 {
-	if( argc >= MAX_COMMAND_ARGS )
+	if( argc < 0 || argc >= MAX_COMMAND_ARGS )
 	{
 		return;
 	}
-	if( !argc )
+	if( text == NULL )
 	{
-		argc = 1;
-		argv[ 0 ] = tokenized;
-		idStr::Copynz( tokenized, text, sizeof( tokenized ) );
+		text = "";
 	}
-	else
+	size_t used = 0;
+	if( argc > 0 )
 	{
-		argv[ argc ] = argv[ argc - 1 ] + strlen( argv[ argc - 1 ] ) + 1;
-		idStr::Copynz( argv[ argc ], text, sizeof( tokenized ) - ( argv[ argc ] - tokenized ) );
+		size_t prevOffset = 0;
+		if( !CmdArgs_PtrInBuffer( argv[argc - 1], tokenized, MAX_COMMAND_STRING, prevOffset ) )
+		{
+			return;
+		}
+		const size_t maxPrevLen = MAX_COMMAND_STRING - prevOffset;
+		size_t prevLen = 0;
+		while( prevLen < maxPrevLen && argv[argc - 1][prevLen] != '\0' )
+		{
+			prevLen++;
+		}
+		if( prevLen >= maxPrevLen )
+		{
+			return;
+		}
+		used = prevOffset + prevLen + 1;
+	}
+	if( used >= MAX_COMMAND_STRING )
+	{
+		return;
+	}
+	const size_t avail = MAX_COMMAND_STRING - used;
+	const size_t textLen = strlen( text );
+	if( textLen + 1 > avail )
+	{
+		return;
+	}
+	char* dst = tokenized + used;
+	memcpy( dst, text, textLen + 1 );
+	argv[argc] = dst;
+	argc++;
+}
+
+/*
+============
+idCmdArgs::SetArgs
+============
+*/
+void idCmdArgs::SetArgs( int count, const char* const* values )
+{
+	Clear();
+	if( count <= 0 || values == NULL )
+	{
+		return;
+	}
+
+	size_t totalLen = 0;
+	for( int i = 0; i < count && argc < MAX_COMMAND_ARGS; i++ )
+	{
+		const char* src = ( values[i] != NULL ) ? values[i] : "";
+		const size_t srcLen = strlen( src );
+		if( totalLen >= MAX_COMMAND_STRING || srcLen + 1 > ( MAX_COMMAND_STRING - totalLen ) )
+		{
+			break;
+		}
+		memcpy( tokenized + totalLen, src, srcLen + 1 );
+		argv[argc] = tokenized + totalLen;
 		argc++;
+		totalLen += srcLen + 1;
 	}
 }
 
@@ -235,7 +370,10 @@ idCmdArgs::GetArgs
 */
 const char* const* idCmdArgs::GetArgs( int* _argc )
 {
-	*_argc = argc;
+	if( _argc != NULL )
+	{
+		*_argc = argc;
+	}
 	return ( const char** )&argv[0];
 }
 

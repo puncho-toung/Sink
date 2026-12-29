@@ -1219,6 +1219,7 @@ idFile* idFileSystemLocal::OpenFileWrite( const char* relativePath, const char* 
 	{
 		AddLayerPath( writeLayer, relativePath );
 	}
+	BumpSearchPathGeneration();
 
 	return f;
 }
@@ -1734,6 +1735,7 @@ idFile* idFileSystemLocal::OpenFileAppend( const char* relativePath, bool sync, 
 	{
 		AddLayerPath( writeLayer, relativePath );
 	}
+	BumpSearchPathGeneration();
 
 	return f;
 }

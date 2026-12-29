@@ -843,6 +843,26 @@ const idDecl* idDeclManagerLocal::DeclByIndex( declType_t type, int index, bool 
 	return decl->self;
 }
 
+/*
+===================
+idDeclManagerLocal::GetDeclNameByIndex
+===================
+*/
+const char* idDeclManagerLocal::GetDeclNameByIndex( declType_t type, int index ) const
+{
+	const int typeIndex = ( int )type;
+	if( typeIndex < 0 || typeIndex >= DECL_MAX_TYPES || typeIndex >= declTypes.Num() || declTypes[ typeIndex ] == NULL )
+	{
+		return NULL;
+	}
+	if( index < 0 || index >= linearLists[ typeIndex ].Num() )
+	{
+		return NULL;
+	}
+	const idDeclLocal* decl = linearLists[ typeIndex ][ index ];
+	return ( decl != NULL ) ? decl->name.c_str() : NULL;
+}
+
 #if defined( USE_SOUND_MIXER )
 /*
 ===================

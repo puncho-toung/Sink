@@ -320,6 +320,10 @@ public:
 	virtual bool			GetPackSortKey( const char* fileName, uint32& outPackId, uint64& outOffset, int layer = -1 ) = 0;
 	virtual int				ReadFilePrefix( const char* relativePath, void* dst, int maxBytes, int layer = -1 ) = 0;
 	virtual bool			ReloadSmfPack( const char* packFileName, const char* gameDir = NULL ) = 0;
+	// Monotonic generation counter incremented whenever search paths, mounted packs,
+	// layer sets, or write-layer files change, so directory listing caches can invalidate in O(1).
+	// Inserted strictly BEFORE #if defined( USE_SOUND_MIXER ) per DR-586 ABI rules.
+	virtual uint32			GetSearchPathGeneration() const = 0;
 #if defined( USE_SOUND_MIXER )
 	//puncho start - DLE5 (R-DLE-7, AXDLEB-3): exact-path calls for the sound editor's verified saves; the last virtuals of
 	// the class and mixer only (DR-586: idlib and rbdmap compile this interface without the define, so no earlier slot

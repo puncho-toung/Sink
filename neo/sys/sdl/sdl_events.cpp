@@ -416,18 +416,6 @@ sysEvent_t Sys_GetEvent()
 	}
 	// DG end
 
-	static int32 uniChar = 0;
-
-	if( uniChar )
-	{
-		res.evType = SE_CHAR;
-		res.evValue = uniChar;
-
-		uniChar = 0;
-
-		return res;
-	}
-
 	// loop until there is an event we care about (will return then) or no more events
 	while( SDL_PollEvent( &ev ) )
 	{
@@ -559,7 +547,6 @@ sysEvent_t Sys_GetEvent()
 				if( ev.key.keysym.scancode == SDL_SCANCODE_GRAVE )
 				{
 					key = K_GRAVE;
-					uniChar = K_BACKSPACE; // bad hack to get empty console inputline..
 				} // DG end, the original code is in the else case
 				else
 				{
@@ -582,11 +569,6 @@ sysEvent_t Sys_GetEvent()
 				res.evValue2 = ev.key.state == SDL_PRESSED ? 1 : 0;
 
 				kbd_polls.Append( kbd_poll_t( key, ev.key.state == SDL_PRESSED ) );
-
-				if( key == K_BACKSPACE && ev.key.state == SDL_PRESSED )
-				{
-					uniChar = key;
-				}
 
 				return res;
 			}

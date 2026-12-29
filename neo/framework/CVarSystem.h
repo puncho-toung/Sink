@@ -154,11 +154,11 @@ public:
 	}
 	const char** 			GetValueStrings() const
 	{
-		return valueStrings;
+		return internalVar->valueStrings;
 	}
 	argCompletion_t			GetValueCompletion() const
 	{
-		return valueCompletion;
+		return internalVar->valueCompletion;
 	}
 
 	bool					IsModified() const
@@ -281,6 +281,19 @@ ID_INLINE idCVar::idCVar( const char* name, const char* value, int flags, const 
 ===============================================================================
 */
 
+struct cvarInfo_t
+{
+	const char*		name;
+	const char*		value;
+	const char*		resetValue;
+	const char*		description;
+	int				flags;
+	float			valueMin;
+	float			valueMax;
+	const char**	valueStrings;
+	bool			hasValueCompletion;
+};
+
 class idCVarSystem
 {
 public:
@@ -334,6 +347,12 @@ public:
 	// Moves CVars to and from dictionaries.
 	virtual void			MoveCVarsToDict( int flags, idDict& dict, bool onlyModified = false ) const = 0;
 	virtual void			SetCVarsFromDict( const idDict& dict ) = 0;
+
+	virtual int				GetNumCVars() const = 0;
+	virtual const idCVar*	GetCVarBySortedIndex( int sortedIndex ) const = 0;
+	virtual bool			FindCVarInfo( const char* name, cvarInfo_t& out ) const = 0;
+	virtual bool			GetCVarInfoBySortedIndex( int sortedIndex, cvarInfo_t& out ) const = 0;
+	virtual bool			CompleteCVarValue( const char* name, const cmdCompletionContext_t& ctx, idCmdCompletionList& out ) = 0;
 };
 
 extern idCVarSystem* 		cvarSystem;

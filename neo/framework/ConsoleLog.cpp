@@ -28,6 +28,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 #include "ConsoleLog.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 
 static const uint64 CON_PENDING_CHUNK_SENTINEL = ~( uint64 )0;
@@ -41,6 +42,82 @@ Bounds-safe equivalent of idStr::IsColor for a non-NUL-assumed slice [pos, len).
 static ID_INLINE bool Con_IsColorSlice( const char* s, uint32 pos, uint32 len )
 {
 	return ( pos + 1 < len && s[ pos ] == C_COLOR_ESCAPE && s[ pos + 1 ] != '\0' && s[ pos + 1 ] != ' ' );
+}
+
+/*
+================
+Con_IsColorPtr
+Bounds-safe equivalent of idStr::IsColor for a pointer slice [p, end).
+================
+*/
+static ID_INLINE bool Con_IsColorPtr( const char* p, const char* end )
+{
+	return ( ( end - p ) >= 2 ) && p[ 0 ] == C_COLOR_ESCAPE && p[ 1 ] != '\0' && p[ 1 ] != ' ';
+}
+
+/*
+================
+Con_HasPrefixN
+Strictly end-bounded case-sensitive prefix check (never reads at or past end).
+================
+*/
+static ID_INLINE bool Con_HasPrefixN( const char* p, const char* end, const char* lit, size_t litLen )
+{
+	if( ( size_t )( end - p ) < litLen )
+	{
+		return false;
+	}
+	return ( memcmp( p, lit, litLen ) == 0 );
+}
+
+/*
+================
+Con_HasPrefixI
+Strictly end-bounded case-insensitive prefix check (never reads at or past end).
+================
+*/
+static ID_INLINE bool Con_HasPrefixI( const char* p, const char* end, const char* lowerLit, size_t litLen )
+{
+	if( ( size_t )( end - p ) < litLen )
+	{
+		return false;
+	}
+	for( size_t i = 0; i < litLen; i++ )
+	{
+		if( idStr::ToLower( ( unsigned char )p[ i ] ) != ( unsigned char )lowerLit[ i ] )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+/*
+================
+Con_FindSubstrBounded
+Strictly end-bounded substring search within [hay, end).
+================
+*/
+static const char* Con_FindSubstrBounded( const char* hay, const char* end, const char* needle, size_t needleLen )
+{
+	if( needleLen == 0 )
+	{
+		return hay;
+	}
+	const size_t hayLen = ( size_t )( end - hay );
+	if( hayLen < needleLen )
+	{
+		return NULL;
+	}
+	const size_t maxStart = hayLen - needleLen;
+	for( size_t i = 0; i <= maxStart; i++ )
+	{
+		if( hay[ i ] == needle[ 0 ] && memcmp( hay + i, needle, needleLen ) == 0 )
+		{
+			return hay + i;
+		}
+	}
+	return NULL;
 }
 
 /*
@@ -119,7 +196,8 @@ idConsoleLog::idConsoleLog() :
 	pendingInitialColor( ( uint8 )idStr::ColorIndex( C_COLOR_WHITE ) ),
 	activeColor( ( uint8 )idStr::ColorIndex( C_COLOR_WHITE ) ),
 	pendingCR( false ),
-	pendingMultiLineFlags( CON_FLAG_NONE )
+	pendingMultiLineFlags( CON_FLAG_NONE ),
+	pendingFlags( CON_FLAG_NONE )
 {
 	pendingBuf[ 0 ] = '\0';
 }
@@ -166,6 +244,7 @@ void idConsoleLog::Shutdown()
 	activeColor = ( uint8 )idStr::ColorIndex( C_COLOR_WHITE );
 	pendingCR = false;
 	pendingMultiLineFlags = CON_FLAG_NONE;
+	pendingFlags = CON_FLAG_NONE;
 }
 
 size_t idConsoleLog::GetTotalAllocatedBytes() const
@@ -209,26 +288,27 @@ uint8 idConsoleLog::ClassifyLine( const char* line, uint32 len, uint8& outMultiL
 		return CON_FLAG_NONE;
 	}
 
+	const char* const end = line + len;
 	uint8 flags = CON_FLAG_NONE;
 
 	// Skip leading Doom ^X color codes
 	const char* p = line;
-	while( idStr::IsColor( p ) )
+	while( Con_IsColorPtr( p, end ) )
 	{
 		p += 2;
 	}
 
-	if( p[ 0 ] == ']' )
+	if( p < end && p[ 0 ] == ']' )
 	{
 		flags |= CON_FLAG_COMMAND;
 	}
 
 	// Skip optional com_timestampPrints prefix: '[' + spaces/digits/'.' (at least one digit) + ']'
-	if( p[ 0 ] == '[' )
+	if( p < end && p[ 0 ] == '[' )
 	{
 		const char* q = p + 1;
 		bool hasDigit = false;
-		while( *q == ' ' || ( *q >= '0' && *q <= '9' ) || *q == '.' )
+		while( q < end && ( *q == ' ' || ( *q >= '0' && *q <= '9' ) || *q == '.' ) )
 		{
 			if( *q >= '0' && *q <= '9' )
 			{
@@ -236,14 +316,14 @@ uint8 idConsoleLog::ClassifyLine( const char* line, uint32 len, uint8& outMultiL
 			}
 			q++;
 		}
-		if( hasDigit && *q == ']' )
+		if( hasDigit && q < end && *q == ']' )
 		{
 			p = q + 1;
-			while( idStr::IsColor( p ) )
+			while( Con_IsColorPtr( p, end ) )
 			{
 				p += 2;
 			}
-			if( p[ 0 ] == ']' )
+			if( p < end && p[ 0 ] == ']' )
 			{
 				flags |= CON_FLAG_COMMAND;
 			}
@@ -251,9 +331,9 @@ uint8 idConsoleLog::ClassifyLine( const char* line, uint32 len, uint8& outMultiL
 	}
 
 	// Skip leading spaces/tabs and any interleaved color codes
-	while( *p == ' ' || *p == '\t' || idStr::IsColor( p ) )
+	while( p < end && ( *p == ' ' || *p == '\t' || Con_IsColorPtr( p, end ) ) )
 	{
-		if( idStr::IsColor( p ) )
+		if( Con_IsColorPtr( p, end ) )
 		{
 			p += 2;
 		}
@@ -263,72 +343,138 @@ uint8 idConsoleLog::ClassifyLine( const char* line, uint32 len, uint8& outMultiL
 		}
 	}
 
-	if( idStr::Icmpn( p, "WARNING:", 8 ) == 0 )
+	if( p >= end )
 	{
-		flags |= CON_FLAG_WARNING;
-		outMultiLineCarryFlags |= CON_FLAG_WARNING;
+		return flags;
+	}
 
-		const char* afterWarn = p + 8;
-		while( *afterWarn == ' ' || *afterWarn == '\t' || idStr::IsColor( afterWarn ) )
-		{
-			if( idStr::IsColor( afterWarn ) )
+	switch( idStr::ToLower( ( unsigned char )*p ) )
+	{
+		case 'w':
+			if( Con_HasPrefixI( p, end, "warning:", 8 ) )
 			{
-				afterWarn += 2;
+				flags |= CON_FLAG_WARNING;
+				outMultiLineCarryFlags |= CON_FLAG_WARNING;
+
+				const char* afterWarn = p + 8;
+				while( afterWarn < end && ( *afterWarn == ' ' || *afterWarn == '\t' || Con_IsColorPtr( afterWarn, end ) ) )
+				{
+					if( Con_IsColorPtr( afterWarn, end ) )
+					{
+						afterWarn += 2;
+					}
+					else
+					{
+						afterWarn++;
+					}
+				}
+				if( Con_HasPrefixN( afterWarn, end, "RENDER WATCHDOG:", 16 ) )
+				{
+					flags |= CON_FLAG_HITCH;
+					outMultiLineCarryFlags |= CON_FLAG_HITCH;
+				}
 			}
-			else
+			break;
+
+		case 'e':
+			if( Con_HasPrefixI( p, end, "error:", 6 ) )
 			{
-				afterWarn++;
+				flags |= CON_FLAG_ERROR;
+				outMultiLineCarryFlags |= CON_FLAG_ERROR;
 			}
-		}
-		if( idStr::Cmpn( afterWarn, "RENDER WATCHDOG:", 16 ) == 0 )
-		{
-			flags |= CON_FLAG_HITCH;
-			outMultiLineCarryFlags |= CON_FLAG_HITCH;
-		}
-	}
+			break;
 
-	if( idStr::Icmpn( p, "ERROR:", 6 ) == 0 ||
-		idStr::Icmpn( p, "FATAL:", 6 ) == 0 ||
-		idStr::Icmpn( p, "FATAL ERROR:", 12 ) == 0 )
-	{
-		flags |= CON_FLAG_ERROR;
-		outMultiLineCarryFlags |= CON_FLAG_ERROR;
-	}
+		case 'f':
+			if( Con_HasPrefixI( p, end, "fatal", 5 ) )
+			{
+				const char* afterFatal = p + 5;
+				if( ( afterFatal < end && *afterFatal == ':' ) ||
+					Con_HasPrefixI( afterFatal, end, " error:", 7 ) )
+				{
+					flags |= CON_FLAG_ERROR;
+					outMultiLineCarryFlags |= CON_FLAG_ERROR;
+				}
+			}
+			break;
 
-	if( idStr::Cmpn( p, "HITCH frame=", 12 ) == 0 )
-	{
-		flags |= CON_FLAG_HITCH;
-	}
-	else if( idStr::Cmpn( p, "RENDER WATCHDOG:", 16 ) == 0 )
-	{
-		flags |= CON_FLAG_HITCH;
-		outMultiLineCarryFlags |= CON_FLAG_HITCH;
-	}
-	else if( idStr::Cmpn( p, "TRANSITION_READY ", 17 ) == 0 )
-	{
-		const char* hitchStr = strstr( p, "hitch_ms=" );
-		if( hitchStr != NULL )
-		{
-			char* endPtr = NULL;
-			const double hitchMs = strtod( hitchStr + 9, &endPtr );
-			if( endPtr != ( hitchStr + 9 ) && hitchMs > 25.0 )
+		case 'h':
+			if( Con_HasPrefixN( p, end, "HITCH frame=", 12 ) )
 			{
 				flags |= CON_FLAG_HITCH;
 			}
-		}
-	}
-	else if( idStr::Cmpn( p, "mixer fence:", 12 ) == 0 )
-	{
-		const char* waitStr = strstr( p, "waitUs=" );
-		if( waitStr != NULL )
-		{
-			char* endPtr = NULL;
-			const unsigned long long waitUs = strtoull( waitStr + 7, &endPtr, 10 );
-			if( endPtr != ( waitStr + 7 ) && waitUs >= 250000ULL )
+			break;
+
+		case 'r':
+			if( Con_HasPrefixN( p, end, "RENDER WATCHDOG:", 16 ) )
 			{
 				flags |= CON_FLAG_HITCH;
+				outMultiLineCarryFlags |= CON_FLAG_HITCH;
 			}
-		}
+			break;
+
+		case 't':
+			if( Con_HasPrefixN( p, end, "TRANSITION_READY ", 17 ) )
+			{
+				const char* hitchStr = Con_FindSubstrBounded( p, end, "hitch_ms=", 9 );
+				if( hitchStr != NULL )
+				{
+					const char* numStart = hitchStr + 9;
+					char numBuf[ 64 ];
+					size_t n = 0;
+					while( numStart + n < end && n < sizeof( numBuf ) - 1 )
+					{
+						const char c = numStart[ n ];
+						if( c == ' ' || c == '\t' || c == '\r' || c == '\n' )
+						{
+							break;
+						}
+						numBuf[ n++ ] = c;
+					}
+					numBuf[ n ] = '\0';
+					char* endPtr = NULL;
+					const double hitchMs = strtod( numBuf, &endPtr );
+					if( endPtr != numBuf && hitchMs > 25.0 )
+					{
+						flags |= CON_FLAG_HITCH;
+					}
+				}
+			}
+			break;
+
+		case 'm':
+			if( Con_HasPrefixN( p, end, "mixer fence:", 12 ) )
+			{
+				const char* waitStr = Con_FindSubstrBounded( p, end, "waitUs=", 7 );
+				if( waitStr != NULL )
+				{
+					const char* numStart = waitStr + 7;
+					char numBuf[ 64 ];
+					size_t n = 0;
+					while( numStart + n < end && n < sizeof( numBuf ) - 1 )
+					{
+						const char c = numStart[ n ];
+						if( c == ' ' || c == '\t' || c == '\r' || c == '\n' )
+						{
+							break;
+						}
+						numBuf[ n++ ] = c;
+					}
+					numBuf[ n ] = '\0';
+					if( n > 0 && numBuf[ 0 ] >= '0' && numBuf[ 0 ] <= '9' )
+					{
+						char* endPtr = NULL;
+						const unsigned long long waitUs = strtoull( numBuf, &endPtr, 10 );
+						if( endPtr != numBuf && waitUs >= 250000ULL )
+						{
+							flags |= CON_FLAG_HITCH;
+						}
+					}
+				}
+			}
+			break;
+
+		default:
+			break;
 	}
 
 	return flags;
@@ -434,6 +580,96 @@ void idConsoleLog::EvictOldestChunk()
 
 /*
 ================
+idConsoleLog::EvictFrontLinesToCap
+================
+*/
+bool idConsoleLog::EvictFrontLinesToCap( uint32 maxLines )
+{
+	if( lines.Num() <= maxLines )
+	{
+		return false;
+	}
+
+	while( lines.Num() > maxLines )
+	{
+		const conLogLine_t& evicted = lines.Front();
+		const uint8 flags = evicted.flags;
+		if( ( flags & CON_FLAG_WARNING ) != 0 && totalWarnings > 0 )
+		{
+			totalWarnings--;
+		}
+		if( ( flags & CON_FLAG_ERROR ) != 0 )
+		{
+			if( totalErrors > 0 )
+			{
+				totalErrors--;
+			}
+			if( evicted.seq >= viewStartSeq && viewErrorCount > 0 )
+			{
+				viewErrorCount--;
+			}
+		}
+		if( ( flags & CON_FLAG_HITCH ) != 0 && totalHitches > 0 )
+		{
+			totalHitches--;
+		}
+		if( chunks.Num() > 0 && evicted.chunkId == chunks.Front().chunkId && chunks.Front().lineCount > 0 )
+		{
+			chunks.Front().lineCount--;
+		}
+		lines.PopFront();
+		baseSeq++;
+		evictedLines++;
+	}
+
+	while( warnHitchSeqs.Num() > 0 && warnHitchSeqs.Front() < baseSeq )
+	{
+		warnHitchSeqs.PopFront();
+	}
+
+	if( viewStartSeq < baseSeq )
+	{
+		viewStartSeq = baseSeq;
+	}
+
+	// Keep front chunk maxVisLen / maxWarnVisLen exact after front-line trimming.
+	if( chunks.Num() > 0 )
+	{
+		conLogChunk_t& frontChunk = chunks.Front();
+		if( frontChunk.lineCount == 0 )
+		{
+			frontChunk.used = 0;
+			frontChunk.maxVisLen = 0;
+			frontChunk.maxWarnVisLen = 0;
+		}
+		else
+		{
+			uint32 maxAll = 0;
+			uint32 maxWarn = 0;
+			for( uint32 i = 0; i < lines.Num() && lines[ i ].chunkId == frontChunk.chunkId; i++ )
+			{
+				const conLogLine_t& ln = lines[ i ];
+				if( ln.visLen > maxAll )
+				{
+					maxAll = ln.visLen;
+				}
+				if( ( ln.flags & CON_FLAG_WARN_HITCH_MASK ) != 0 && ln.visLen > maxWarn )
+				{
+					maxWarn = ln.visLen;
+				}
+			}
+			frontChunk.maxVisLen = maxAll;
+			frontChunk.maxWarnVisLen = maxWarn;
+		}
+	}
+
+	RecomputeViewWarnStartIdx();
+	evictionGeneration++;
+	return true;
+}
+
+/*
+================
 idConsoleLog::EnsureChunkSpace
 ================
 */
@@ -478,6 +714,8 @@ bool idConsoleLog::EnsureChunkSpace( uint32 neededBytes, size_t maxBytes )
 	chunk.used = 0;
 	chunk.capacity = newCap;
 	chunk.lineCount = 0;
+	chunk.maxVisLen = 0;
+	chunk.maxWarnVisLen = 0;
 	chunk.chunkId = nextChunkId++;
 	if( !chunks.PushBack( chunk, 16 ) )
 	{
@@ -494,14 +732,14 @@ bool idConsoleLog::EnsureChunkSpace( uint32 neededBytes, size_t maxBytes )
 idConsoleLog::CommitPendingLine
 ================
 */
-void idConsoleLog::CommitPendingLine( size_t maxBytes )
+void idConsoleLog::CommitPendingLine( size_t maxBytes, bool clearInheritedCarry )
 {
 	pendingBuf[ pendingLen ] = '\0';
 
 	uint8 carryFlags = CON_FLAG_NONE;
 	uint8 flags = ClassifyLine( pendingBuf, pendingLen, carryFlags );
 	flags |= pendingMultiLineFlags;
-	pendingMultiLineFlags |= carryFlags;
+	pendingMultiLineFlags = clearInheritedCarry ? carryFlags : ( pendingMultiLineFlags | carryFlags );
 
 	const uint32 needed = pendingLen + 1;
 	if( !EnsureChunkSpace( needed, maxBytes ) )
@@ -510,6 +748,7 @@ void idConsoleLog::CommitPendingLine( size_t maxBytes )
 		pendingVisLen = 0;
 		pendingBuf[ 0 ] = '\0';
 		pendingInitialColor = activeColor;
+		pendingFlags = CON_FLAG_NONE;
 		return;
 	}
 
@@ -532,12 +771,21 @@ void idConsoleLog::CommitPendingLine( size_t maxBytes )
 		pendingVisLen = 0;
 		pendingBuf[ 0 ] = '\0';
 		pendingInitialColor = activeColor;
+		pendingFlags = CON_FLAG_NONE;
 		return;
 	}
 
 	memcpy( chunk.data + offset, pendingBuf, needed );
 	chunk.used += needed;
 	chunk.lineCount++;
+	if( pendingVisLen > chunk.maxVisLen )
+	{
+		chunk.maxVisLen = pendingVisLen;
+	}
+	if( ( flags & CON_FLAG_WARN_HITCH_MASK ) != 0 && pendingVisLen > chunk.maxWarnVisLen )
+	{
+		chunk.maxWarnVisLen = pendingVisLen;
+	}
 
 	if( ( flags & CON_FLAG_WARNING ) != 0 )
 	{
@@ -564,6 +812,7 @@ void idConsoleLog::CommitPendingLine( size_t maxBytes )
 	pendingVisLen = 0;
 	pendingBuf[ 0 ] = '\0';
 	pendingInitialColor = activeColor;
+	pendingFlags = CON_FLAG_NONE;
 }
 
 /*
@@ -578,11 +827,14 @@ void idConsoleLog::AppendText( const char* txt, size_t maxBytes )
 		return;
 	}
 
-	activeColor = ( uint8 )idStr::ColorIndex( C_COLOR_WHITE );
-	pendingMultiLineFlags = CON_FLAG_NONE;
+	bool hadPendingCROnEntry = pendingCR;
+	bool inheritedMultiLineFlags = ( pendingLen > 0 && pendingMultiLineFlags != CON_FLAG_NONE );
+	bool inheritedActiveColor = ( pendingLen > 0 );
 	if( pendingLen == 0 )
 	{
+		activeColor = ( uint8 )idStr::ColorIndex( C_COLOR_WHITE );
 		pendingInitialColor = activeColor;
+		pendingMultiLineFlags = CON_FLAG_NONE;
 	}
 
 	const char* p = txt;
@@ -593,7 +845,14 @@ void idConsoleLog::AppendText( const char* txt, size_t maxBytes )
 			if( *p == '\n' )
 			{
 				pendingCR = false;
-				CommitPendingLine( maxBytes );
+				if( inheritedActiveColor )
+				{
+					activeColor = ( uint8 )idStr::ColorIndex( C_COLOR_WHITE );
+					inheritedActiveColor = false;
+				}
+				CommitPendingLine( maxBytes, inheritedMultiLineFlags );
+				inheritedMultiLineFlags = false;
+				hadPendingCROnEntry = false;
 				p++;
 				continue;
 			}
@@ -609,11 +868,20 @@ void idConsoleLog::AppendText( const char* txt, size_t maxBytes )
 				pendingLen = 0;
 				pendingVisLen = 0;
 				pendingBuf[ 0 ] = '\0';
+				if( hadPendingCROnEntry )
+				{
+					activeColor = ( uint8 )idStr::ColorIndex( C_COLOR_WHITE );
+					pendingMultiLineFlags = CON_FLAG_NONE;
+					inheritedMultiLineFlags = false;
+					inheritedActiveColor = false;
+					hadPendingCROnEntry = false;
+				}
 				pendingInitialColor = activeColor;
+				pendingFlags = CON_FLAG_NONE;
 			}
 		}
 
-		if( idStr::IsColor( p ) )
+		if( *p == C_COLOR_ESCAPE && idStr::IsColor( p ) )
 		{
 			if( pendingLen + 2 > CON_MAX_SINGLE_LINE )
 			{
@@ -626,6 +894,7 @@ void idConsoleLog::AppendText( const char* txt, size_t maxBytes )
 			pendingBuf[ pendingLen++ ] = p[ 0 ];
 			pendingBuf[ pendingLen++ ] = p[ 1 ];
 			activeColor = Con_ColorFromEscapeChar( p[ 1 ] );
+			inheritedActiveColor = false;
 			p += 2;
 			continue;
 		}
@@ -639,7 +908,14 @@ void idConsoleLog::AppendText( const char* txt, size_t maxBytes )
 		}
 		if( ch == '\n' )
 		{
-			CommitPendingLine( maxBytes );
+			if( inheritedActiveColor )
+			{
+				activeColor = ( uint8 )idStr::ColorIndex( C_COLOR_WHITE );
+				inheritedActiveColor = false;
+			}
+			CommitPendingLine( maxBytes, inheritedMultiLineFlags );
+			inheritedMultiLineFlags = false;
+			hadPendingCROnEntry = false;
 			p++;
 			continue;
 		}
@@ -677,12 +953,44 @@ void idConsoleLog::AppendText( const char* txt, size_t maxBytes )
 		{
 			pendingInitialColor = activeColor;
 		}
-		pendingBuf[ pendingLen++ ] = *p;
-		pendingVisLen++;
-		p++;
+
+		const uint32 avail = CON_MAX_SINGLE_LINE - pendingLen;
+		const char* const runStart = p;
+		uint32 runLen = 0;
+		while( runLen < avail )
+		{
+			const unsigned char rc = ( unsigned char )runStart[ runLen ];
+			if( rc < 32 || rc == ( unsigned char )C_COLOR_ESCAPE )
+			{
+				break;
+			}
+			runLen++;
+		}
+		if( runLen > 0 )
+		{
+			memcpy( pendingBuf + pendingLen, runStart, runLen );
+			pendingLen += runLen;
+			pendingVisLen += runLen;
+			p += runLen;
+		}
+		else
+		{
+			// Literal '^' that was not a valid color escape (e.g. "^ " or trailing "^").
+			pendingBuf[ pendingLen++ ] = *p++;
+			pendingVisLen++;
+		}
 	}
 
 	pendingBuf[ pendingLen ] = '\0';
+	if( pendingLen > 0 )
+	{
+		uint8 dummyCarry = CON_FLAG_NONE;
+		pendingFlags = ClassifyLine( pendingBuf, pendingLen, dummyCarry ) | pendingMultiLineFlags;
+	}
+	else
+	{
+		pendingFlags = CON_FLAG_NONE;
+	}
 }
 
 /*
@@ -695,6 +1003,105 @@ void idConsoleLog::ClearView()
 	viewStartSeq = nextSeq;
 	viewWarnStartIdx = warnHitchSeqs.Num();
 	viewErrorCount = 0;
+	pendingLen = 0;
+	pendingVisLen = 0;
+	pendingBuf[ 0 ] = '\0';
+	pendingCR = false;
+	pendingMultiLineFlags = CON_FLAG_NONE;
+	activeColor = ( uint8 )idStr::ColorIndex( C_COLOR_WHITE );
+	pendingInitialColor = activeColor;
+	pendingFlags = CON_FLAG_NONE;
+}
+
+/*
+================
+idConsoleLog::EnforceBudget
+================
+*/
+bool idConsoleLog::EnforceBudget( size_t maxBytes )
+{
+	size_t maxChunkBytes = 0;
+	uint32 maxLines = 4096;
+	ComputeBudgets( maxBytes, maxChunkBytes, maxLines );
+
+	bool evictedAny = false;
+	while( chunks.Num() > 1 && ( totalChunkBytes > maxChunkBytes || lines.Num() > maxLines ) )
+	{
+		EvictOldestChunk();
+		evictedAny = true;
+	}
+	if( lines.Num() > maxLines )
+	{
+		if( EvictFrontLinesToCap( maxLines ) )
+		{
+			evictedAny = true;
+		}
+	}
+
+	lines.ShrinkToFit( 4096 );
+	warnHitchSeqs.ShrinkToFit( 256 );
+	chunks.ShrinkToFit( 16 );
+	return evictedAny;
+}
+
+/*
+================
+idConsoleLog::GetMaxCommittedVisLen
+================
+*/
+uint32 idConsoleLog::GetMaxCommittedVisLen( uint64 fromSeq, bool warnHitchOnly ) const
+{
+	if( chunks.Num() == 0 || lines.Num() == 0 || fromSeq >= nextSeq )
+	{
+		return 0;
+	}
+
+	uint32 best = 0;
+	if( fromSeq <= baseSeq )
+	{
+		for( uint32 c = 0; c < chunks.Num(); c++ )
+		{
+			const uint32 chunkMax = warnHitchOnly ? chunks[ c ].maxWarnVisLen : chunks[ c ].maxVisLen;
+			if( chunkMax > best )
+			{
+				best = chunkMax;
+			}
+		}
+		return best;
+	}
+
+	const uint64 rel64 = fromSeq - baseSeq;
+	if( rel64 >= ( uint64 )lines.Num() )
+	{
+		return 0;
+	}
+	const uint32 rel = ( uint32 )rel64;
+	const uint64 startChunkId = lines[ rel ].chunkId;
+
+	for( uint32 i = rel; i < lines.Num() && lines[ i ].chunkId == startChunkId; i++ )
+	{
+		const conLogLine_t& ln = lines[ i ];
+		if( warnHitchOnly && ( ln.flags & CON_FLAG_WARN_HITCH_MASK ) == 0 )
+		{
+			continue;
+		}
+		if( ln.visLen > best )
+		{
+			best = ln.visLen;
+		}
+	}
+	for( uint32 c = 0; c < chunks.Num(); c++ )
+	{
+		if( chunks[ c ].chunkId > startChunkId )
+		{
+			const uint32 chunkMax = warnHitchOnly ? chunks[ c ].maxWarnVisLen : chunks[ c ].maxVisLen;
+			if( chunkMax > best )
+			{
+				best = chunkMax;
+			}
+		}
+	}
+	return best;
 }
 
 /*
@@ -710,8 +1117,7 @@ conLogLine_t idConsoleLog::GetPendingLineMeta() const
 	line.offset = 0;
 	line.len = pendingLen;
 	line.visLen = pendingVisLen;
-	uint8 dummyCarry = CON_FLAG_NONE;
-	line.flags = ClassifyLine( pendingBuf, pendingLen, dummyCarry ) | pendingMultiLineFlags;
+	line.flags = pendingFlags;
 	line.initialColor = pendingInitialColor;
 	line.pad = 0;
 	return line;
@@ -725,13 +1131,9 @@ idConsoleLog::GetViewErrorCount
 uint64 idConsoleLog::GetViewErrorCount() const
 {
 	uint64 count = viewErrorCount;
-	if( pendingLen > 0 )
+	if( pendingLen > 0 && ( pendingFlags & CON_FLAG_ERROR ) != 0 )
 	{
-		const conLogLine_t pend = GetPendingLineMeta();
-		if( ( pend.flags & CON_FLAG_ERROR ) != 0 )
-		{
-			count++;
-		}
+		count++;
 	}
 	return count;
 }
@@ -755,13 +1157,9 @@ idConsoleLog::GetViewWarnHitchCount
 uint64 idConsoleLog::GetViewWarnHitchCount() const
 {
 	const uint64 committed = ( warnHitchSeqs.Num() >= viewWarnStartIdx ) ? ( uint64 )( warnHitchSeqs.Num() - viewWarnStartIdx ) : 0;
-	if( pendingLen > 0 )
+	if( pendingLen > 0 && ( pendingFlags & CON_FLAG_WARN_HITCH_MASK ) != 0 )
 	{
-		const conLogLine_t pend = GetPendingLineMeta();
-		if( ( pend.flags & CON_FLAG_WARN_HITCH_MASK ) != 0 )
-		{
-			return committed + 1ULL;
-		}
+		return committed + 1ULL;
 	}
 	return committed;
 }
@@ -785,13 +1183,9 @@ idConsoleLog::GetSessionWarnHitchCount
 uint64 idConsoleLog::GetSessionWarnHitchCount() const
 {
 	const uint64 committed = ( uint64 )warnHitchSeqs.Num();
-	if( pendingLen > 0 )
+	if( pendingLen > 0 && ( pendingFlags & CON_FLAG_WARN_HITCH_MASK ) != 0 )
 	{
-		const conLogLine_t pend = GetPendingLineMeta();
-		if( ( pend.flags & CON_FLAG_WARN_HITCH_MASK ) != 0 )
-		{
-			return committed + 1ULL;
-		}
+		return committed + 1ULL;
 	}
 	return committed;
 }
@@ -871,7 +1265,9 @@ bool idConsoleLog::BuildStrippedExportBuffer( bool warnHitchOnly, bool crlfLineE
 	outLineCount = 0;
 
 	const size_t eolBytes = crlfLineEndings ? 2 : 1;
-	const uint32 startLineIdx = ( viewOnly && viewStartSeq > baseSeq ) ? ( uint32 )( viewStartSeq - baseSeq ) : 0;
+	const uint32 startLineIdx = ( viewOnly && viewStartSeq > baseSeq )
+								? ( ( ( viewStartSeq - baseSeq ) < ( uint64 )lines.Num() ) ? ( uint32 )( viewStartSeq - baseSeq ) : lines.Num() )
+								: 0;
 	const uint32 startWarnIdx = viewOnly ? viewWarnStartIdx : 0;
 
 	// Pass 1: exact upper-bound byte size (raw len + eol per line) for single allocation.
@@ -881,12 +1277,22 @@ bool idConsoleLog::BuildStrippedExportBuffer( bool warnHitchOnly, bool crlfLineE
 	{
 		for( uint32 i = startLineIdx; i < lines.Num(); i++ )
 		{
-			maxNeeded += ( size_t )lines[ i ].len + eolBytes;
+			const size_t add = ( size_t )lines[ i ].len + eolBytes;
+			if( add < eolBytes || add > SIZE_MAX - maxNeeded )
+			{
+				return false;
+			}
+			maxNeeded += add;
 			count++;
 		}
 		if( pendingLen > 0 )
 		{
-			maxNeeded += ( size_t )pendingLen + eolBytes;
+			const size_t add = ( size_t )pendingLen + eolBytes;
+			if( add < eolBytes || add > SIZE_MAX - maxNeeded )
+			{
+				return false;
+			}
+			maxNeeded += add;
 			count++;
 		}
 	}
@@ -898,18 +1304,24 @@ bool idConsoleLog::BuildStrippedExportBuffer( bool warnHitchOnly, bool crlfLineE
 			const char* text = NULL;
 			if( GetLineBySeq( warnHitchSeqs[ i ], line, text ) )
 			{
-				maxNeeded += ( size_t )line.len + eolBytes;
+				const size_t add = ( size_t )line.len + eolBytes;
+				if( add < eolBytes || add > SIZE_MAX - maxNeeded )
+				{
+					return false;
+				}
+				maxNeeded += add;
 				count++;
 			}
 		}
-		if( pendingLen > 0 )
+		if( pendingLen > 0 && ( pendingFlags & CON_FLAG_WARN_HITCH_MASK ) != 0 )
 		{
-			const conLogLine_t pend = GetPendingLineMeta();
-			if( ( pend.flags & CON_FLAG_WARN_HITCH_MASK ) != 0 )
+			const size_t add = ( size_t )pendingLen + eolBytes;
+			if( add < eolBytes || add > SIZE_MAX - maxNeeded )
 			{
-				maxNeeded += ( size_t )pend.len + eolBytes;
-				count++;
+				return false;
 			}
+			maxNeeded += add;
+			count++;
 		}
 	}
 
@@ -920,29 +1332,42 @@ bool idConsoleLog::BuildStrippedExportBuffer( bool warnHitchOnly, bool crlfLineE
 	}
 
 	size_t writePos = 0;
-	if( !warnHitchOnly )
+	auto appendExportLine = [&]( const char* text, uint32 len )
 	{
-		for( uint32 i = startLineIdx; i < lines.Num(); i++ )
+		if( text == NULL )
 		{
-			const conLogLine_t& line = lines[ i ];
-			const char* text = GetLineText( line );
-			const uint32 written = Con_StripLineColors( text, line.len, buf + writePos, ( uint32 )( maxNeeded - writePos ) );
+			text = "";
+		}
+		// maxNeeded starts at 1 for the trailing NUL, so (maxNeeded - writePos) > eolBytes
+		// always leaves at least 1 byte for Con_StripLineColors' NUL (later overwritten by EOL)
+		// and guarantees space for EOL + the final buf[writePos] = '\0'.
+		if( len > 0 && writePos < maxNeeded && ( maxNeeded - writePos ) > eolBytes )
+		{
+			const size_t stripCap64 = ( maxNeeded - writePos ) - eolBytes;
+			const uint32 stripCap = ( stripCap64 > ( size_t )UINT32_MAX ) ? UINT32_MAX : ( uint32 )stripCap64;
+			const uint32 written = Con_StripLineColors( text, len, buf + writePos, stripCap );
 			writePos += written;
+		}
+		if( writePos < maxNeeded && ( maxNeeded - writePos ) > eolBytes )
+		{
 			if( crlfLineEndings )
 			{
 				buf[ writePos++ ] = '\r';
 			}
 			buf[ writePos++ ] = '\n';
 		}
+	};
+
+	if( !warnHitchOnly )
+	{
+		for( uint32 i = startLineIdx; i < lines.Num(); i++ )
+		{
+			const conLogLine_t& line = lines[ i ];
+			appendExportLine( GetLineText( line ), line.len );
+		}
 		if( pendingLen > 0 )
 		{
-			const uint32 written = Con_StripLineColors( pendingBuf, pendingLen, buf + writePos, ( uint32 )( maxNeeded - writePos ) );
-			writePos += written;
-			if( crlfLineEndings )
-			{
-				buf[ writePos++ ] = '\r';
-			}
-			buf[ writePos++ ] = '\n';
+			appendExportLine( pendingBuf, pendingLen );
 		}
 	}
 	else
@@ -953,28 +1378,12 @@ bool idConsoleLog::BuildStrippedExportBuffer( bool warnHitchOnly, bool crlfLineE
 			const char* text = NULL;
 			if( GetLineBySeq( warnHitchSeqs[ i ], line, text ) )
 			{
-				const uint32 written = Con_StripLineColors( text, line.len, buf + writePos, ( uint32 )( maxNeeded - writePos ) );
-				writePos += written;
-				if( crlfLineEndings )
-				{
-					buf[ writePos++ ] = '\r';
-				}
-				buf[ writePos++ ] = '\n';
+				appendExportLine( text, line.len );
 			}
 		}
-		if( pendingLen > 0 )
+		if( pendingLen > 0 && ( pendingFlags & CON_FLAG_WARN_HITCH_MASK ) != 0 )
 		{
-			const conLogLine_t pend = GetPendingLineMeta();
-			if( ( pend.flags & CON_FLAG_WARN_HITCH_MASK ) != 0 )
-			{
-				const uint32 written = Con_StripLineColors( pendingBuf, pendingLen, buf + writePos, ( uint32 )( maxNeeded - writePos ) );
-				writePos += written;
-				if( crlfLineEndings )
-				{
-					buf[ writePos++ ] = '\r';
-				}
-				buf[ writePos++ ] = '\n';
-			}
+			appendExportLine( pendingBuf, pendingLen );
 		}
 	}
 
@@ -999,6 +1408,7 @@ idConsoleWrapCache::idConsoleWrapCache() :
 	rowCap( 0 ),
 	firstRow( 0 ),
 	committedRowCount( 0 ),
+	committedMaxVisLen( 0 ),
 	maxVisLen( 0 ),
 	fullRebuildCount( 0 ),
 	cachedMaxCols( 0 ),
@@ -1031,6 +1441,7 @@ void idConsoleWrapCache::Shutdown()
 	rowCap = 0;
 	firstRow = 0;
 	committedRowCount = 0;
+	committedMaxVisLen = 0;
 	maxVisLen = 0;
 	fullRebuildCount = 0;
 	cachedMaxCols = 0;
@@ -1057,6 +1468,44 @@ void idConsoleWrapCache::CompactFront()
 	}
 	rowCount = live;
 	committedRowCount = liveCommitted;
+	firstRow = 0;
+}
+
+void idConsoleWrapCache::ShrinkIfOversized()
+{
+	const uint32 live = ( rowCount > firstRow ) ? ( rowCount - firstRow ) : 0;
+	if( rows == NULL || rowCap <= 16384u || live >= ( rowCap / 4u ) )
+	{
+		return;
+	}
+	const uint32 minNeed = ( live + 256u > 4096u ) ? ( live + 256u ) : 4096u;
+	uint32 targetCap = 4096u;
+	while( targetCap < minNeed && targetCap < rowCap )
+	{
+		if( targetCap >= ( 1u << 30 ) )
+		{
+			return;
+		}
+		targetCap <<= 1;
+	}
+	if( targetCap >= rowCap )
+	{
+		return;
+	}
+	conVisualRow_t* newRows = ( conVisualRow_t* )Mem_Alloc( ( size_t )targetCap * sizeof( conVisualRow_t ), TAG_SYSTEM );
+	if( newRows == NULL )
+	{
+		return;
+	}
+	if( live > 0 )
+	{
+		memcpy( newRows, rows + firstRow, ( size_t )live * sizeof( conVisualRow_t ) );
+	}
+	Mem_Free( rows );
+	rows = newRows;
+	rowCap = targetCap;
+	rowCount = live;
+	committedRowCount = live;
 	firstRow = 0;
 }
 
@@ -1214,6 +1663,7 @@ void idConsoleWrapCache::Update( const idConsoleLog& log, uint32 maxCols, bool w
 		rowCount = 0;
 		firstRow = 0;
 		committedRowCount = 0;
+		committedMaxVisLen = 0;
 		maxVisLen = 0;
 		cachedMaxCols = safeMaxCols;
 		cachedWarnHitchOnly = warnHitchOnly;
@@ -1229,13 +1679,19 @@ void idConsoleWrapCache::Update( const idConsoleLog& log, uint32 maxCols, bool w
 	{
 		// Drop any previous trailing virtual rows for uncommitted pendingBuf.
 		rowCount = committedRowCount;
+		maxVisLen = committedMaxVisLen;
 
 		// O(dropped) front eviction / forward ClearView without rebuilding surviving rows.
 		if( cachedEvictionGen != evictGen || cachedViewStartSeq < viewStart )
 		{
 			uint32 dropped = 0;
+			uint32 maxDroppedByteLen = 0;
 			while( firstRow < committedRowCount && rows[ firstRow ].lineSeq < activeStartSeq )
 			{
+				if( rows[ firstRow ].byteLen > maxDroppedByteLen )
+				{
+					maxDroppedByteLen = rows[ firstRow ].byteLen;
+				}
 				firstRow++;
 				dropped++;
 			}
@@ -1248,11 +1704,20 @@ void idConsoleWrapCache::Update( const idConsoleLog& log, uint32 maxCols, bool w
 				rowCount = 0;
 				firstRow = 0;
 				committedRowCount = 0;
+				committedMaxVisLen = 0;
 				maxVisLen = 0;
 			}
-			else if( firstRow >= ( rowCount / 2 ) && firstRow >= 4096 )
+			else
 			{
-				CompactFront();
+				if( firstRow >= ( rowCount / 2 ) && firstRow >= 4096 )
+				{
+					CompactFront();
+				}
+				if( dropped > 0 && ( wordWrap || maxDroppedByteLen >= committedMaxVisLen ) )
+				{
+					committedMaxVisLen = log.GetMaxCommittedVisLen( activeStartSeq, warnHitchOnly );
+					maxVisLen = committedMaxVisLen;
+				}
 			}
 
 			if( lastCommittedSeq < activeStartSeq )
@@ -1305,6 +1770,8 @@ void idConsoleWrapCache::Update( const idConsoleLog& log, uint32 maxCols, bool w
 	}
 
 	committedRowCount = rowCount;
+	committedMaxVisLen = maxVisLen;
+	ShrinkIfOversized();
 
 	// Append optional trailing virtual line for uncommitted pendingBuf
 	if( log.HasPendingLine() )

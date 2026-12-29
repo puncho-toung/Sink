@@ -56,6 +56,7 @@ public:
 	void					Update( const idCVar* cvar );
 	bool					UpdateValue( const char* newValue );	//puncho - R1.2: numeric refusal leaves the current value intact
 	void					UpdateCheat();
+	bool					CanModifyFromConsole( bool printReason, bool allowInit ) const;
 	void					Set( const char* newValue, bool force, bool fromServer );
 	void					Reset();
 
@@ -445,6 +446,56 @@ void idInternalCVar::UpdateCheat()
 
 /*
 ============
+idInternalCVar::CanModifyFromConsole
+============
+*/
+bool idInternalCVar::CanModifyFromConsole( bool printReason, bool allowInit ) const
+{
+	if( common != NULL && common->IsMultiplayer() )
+	{
+#ifndef ID_TYPEINFO
+		if( ( flags & CVAR_NETWORKSYNC ) && common->IsClient() )
+		{
+			if( printReason )
+			{
+				common->Printf( "%s is a synced over the network and cannot be changed on a multiplayer client.\n", nameString.c_str() );
+			}
+			return false;
+		}
+#endif
+		if( ( flags & CVAR_CHEAT ) && !net_allowCheats.GetBool() )
+		{
+			if( printReason )
+			{
+				common->Printf( "%s cannot be changed in multiplayer.\n", nameString.c_str() );
+			}
+			return false;
+		}
+	}
+
+	if( flags & CVAR_ROM )
+	{
+		if( printReason && common != NULL )
+		{
+			common->Printf( "%s is read only.\n", nameString.c_str() );
+		}
+		return false;
+	}
+
+	if( ( flags & CVAR_INIT ) && !allowInit )
+	{
+		if( printReason && common != NULL )
+		{
+			common->Printf( "%s is write protected and can only be set from the cmdline (or autoexec.cfg).\n", nameString.c_str() );
+		}
+		return false;
+	}
+
+	return true;
+}
+
+/*
+============
 idInternalCVar::Set
 ============
 */
@@ -622,6 +673,12 @@ public:
 	virtual void			MoveCVarsToDict( int flags, idDict& dict, bool onlyModified ) const;
 	virtual void			SetCVarsFromDict( const idDict& dict );
 
+	virtual int				GetNumCVars() const;
+	virtual const idCVar*	GetCVarBySortedIndex( int sortedIndex ) const;
+	virtual bool			FindCVarInfo( const char* name, cvarInfo_t& out ) const;
+	virtual bool			GetCVarInfoBySortedIndex( int sortedIndex, cvarInfo_t& out ) const;
+	virtual bool			CompleteCVarValue( const char* name, const cmdCompletionContext_t& ctx, idCmdCompletionList& out );
+
 	void					RegisterInternal( idCVar* cvar );
 	idInternalCVar* 		FindInternal( const char* name ) const;
 	void					SetInternal( const char* name, const char* value, int flags );
@@ -631,6 +688,10 @@ private:
 	idList<idInternalCVar*, TAG_CVAR>	cvars;
 	idHashIndex				cvarHash;
 	int						modifiedFlags;
+	mutable idList<int, TAG_CVAR>		sortedCVarIndices;
+	mutable bool			sortedDirty;
+
+	void					EnsureSorted() const;
 
 private:
 	static void				Toggle_f( const idCmdArgs& args );
@@ -640,10 +701,126 @@ private:
 	static void				List_f( const idCmdArgs& args );
 	static void				Restart_f( const idCmdArgs& args );
 	static void				CvarAdd_f( const idCmdArgs& args );
+	static void				CVarSetOrToggle_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out );
+	static void				CVarReset_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out );
+	static void				CVarAdd_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out );
 };
 
 idCVarSystemLocal			localCVarSystem;
 idCVarSystem* 				cvarSystem = &localCVarSystem;
+
+class idSort_CVarIndex : public idSort_Quick< int, idSort_CVarIndex >
+{
+public:
+	explicit idSort_CVarIndex( const idList<idInternalCVar*, TAG_CVAR>& list ) : cvars( list ) {}
+
+	int Compare( const int& a, const int& b ) const
+	{
+		const char* nameA = cvars[a]->GetName();
+		const char* nameB = cvars[b]->GetName();
+		const int icmp = idStr::Icmp( nameA, nameB );
+		if( icmp != 0 )
+		{
+			return icmp;
+		}
+		return idStr::Cmp( nameA, nameB );
+	}
+
+private:
+	const idList<idInternalCVar*, TAG_CVAR>& cvars;
+};
+
+struct cvarLegacyCompletionState_t
+{
+	idCmdCompletionList*	out;
+	const char*				cvarName;
+	int						cvarNameLen;
+};
+
+static thread_local cvarLegacyCompletionState_t s_cvarLegacyCompletion = { NULL, NULL, 0 };
+
+class idScopedCVarLegacyCompletion
+{
+public:
+	idScopedCVarLegacyCompletion( idCmdCompletionList* outList, const char* name )
+		: prev( s_cvarLegacyCompletion )
+	{
+		s_cvarLegacyCompletion.out = outList;
+		s_cvarLegacyCompletion.cvarName = name;
+		s_cvarLegacyCompletion.cvarNameLen = ( name != NULL ) ? idStr::Length( name ) : 0;
+	}
+
+	~idScopedCVarLegacyCompletion()
+	{
+		s_cvarLegacyCompletion = prev;
+	}
+
+	idScopedCVarLegacyCompletion( const idScopedCVarLegacyCompletion& ) = delete;
+	idScopedCVarLegacyCompletion& operator=( const idScopedCVarLegacyCompletion& ) = delete;
+
+private:
+	cvarLegacyCompletionState_t	prev;
+};
+
+static void CVarLegacyCompletionCallback( const char* s )
+{
+	if( s == NULL || s_cvarLegacyCompletion.out == NULL )
+	{
+		return;
+	}
+
+	const char* candidate = s;
+	const int nameLen = s_cvarLegacyCompletion.cvarNameLen;
+	if( nameLen > 0 && s_cvarLegacyCompletion.cvarName != NULL )
+	{
+		if( idStr::Icmpn( candidate, s_cvarLegacyCompletion.cvarName, nameLen ) == 0 && candidate[nameLen] == ' ' )
+		{
+			candidate += nameLen + 1;
+		}
+	}
+
+	if( candidate[0] == '\0' )
+	{
+		return;
+	}
+
+	const int candLen = idStr::Length( candidate );
+	const uint8 flags = ( candLen > 0 && candidate[candLen - 1] == '/' )
+		? ( uint8 )( CMD_CAND_DIRECTORY | CMD_CAND_NO_SPACE )
+		: ( uint8 )CMD_CAND_NONE;
+
+	s_cvarLegacyCompletion.out->AddCandidate( candidate, NULL, NULL, flags );
+}
+
+static const char* CVarValueBadge( bool isCurrent, bool isDefault )
+{
+	if( isCurrent && isDefault )
+	{
+		return "[current, default]";
+	}
+	if( isCurrent )
+	{
+		return "[current]";
+	}
+	if( isDefault )
+	{
+		return "[default]";
+	}
+	return NULL;
+}
+
+static void FillCVarInfo( const idInternalCVar* cvar, cvarInfo_t& out )
+{
+	out.name = cvar->GetName();
+	out.value = cvar->GetString();
+	out.resetValue = cvar->GetDefaultString();
+	out.description = cvar->GetDescription();
+	out.flags = cvar->GetFlags();
+	out.valueMin = cvar->GetMinValue();
+	out.valueMax = cvar->GetMaxValue();
+	out.valueStrings = cvar->GetValueStrings();
+	out.hasValueCompletion = ( cvar->GetValueCompletion() != NULL );
+}
 
 #define NUM_COLUMNS				77		// 78 - 1
 #define NUM_NAME_CHARS			33
@@ -655,20 +832,65 @@ const char* CreateColumn( const char* text, int columnWidth, const char* indent,
 	int i, lastLine;
 
 	string.Clear();
+	if( text == NULL )
+	{
+		return string.c_str();
+	}
+	if( columnWidth < 1 )
+	{
+		columnWidth = 1;
+	}
+
 	for( lastLine = i = 0; text[i] != '\0'; i++ )
 	{
-		if( i - lastLine >= columnWidth || text[i] == '\n' )
+		if( text[i] == '\n' )
 		{
-			while( i > 0 && text[i] > ' ' && text[i] != '/' && text[i] != ',' && text[i] != '\\' )
-			{
-				i--;
-			}
 			while( lastLine < i )
 			{
 				string.Append( text[lastLine++] );
 			}
 			string.Append( indent );
 			lastLine++;
+		}
+		else if( i - lastLine >= columnWidth )
+		{
+			while( i > lastLine && ( uint8 )text[i] > 0x20 && text[i] != '/' && text[i] != ',' && text[i] != '\\' )
+			{
+				i--;
+			}
+			if( i == lastLine )
+			{
+				i = lastLine + columnWidth;
+				// Avoid splitting a multi-byte UTF-8 sequence mid-codepoint while guaranteeing forward progress
+				while( i > lastLine + 1 && ( ( uint8 )text[i] & 0xC0 ) == 0x80 )
+				{
+					i--;
+				}
+				while( lastLine < i )
+				{
+					string.Append( text[lastLine++] );
+				}
+				string.Append( indent );
+				i--;
+			}
+			else
+			{
+				const bool consumeBreak = ( ( uint8 )text[i] <= 0x20 );
+				const int endPos = consumeBreak ? i : ( ( i < lastLine + columnWidth ) ? ( i + 1 ) : i );
+				while( lastLine < endPos )
+				{
+					string.Append( text[lastLine++] );
+				}
+				string.Append( indent );
+				if( consumeBreak )
+				{
+					lastLine++;
+				}
+				else
+				{
+					i = lastLine - 1;
+				}
+			}
 		}
 	}
 	while( lastLine < i )
@@ -680,11 +902,41 @@ const char* CreateColumn( const char* text, int columnWidth, const char* indent,
 
 /*
 ============
+idCVarSystemLocal::EnsureSorted
+============
+*/
+void idCVarSystemLocal::EnsureSorted() const
+{
+	if( !sortedDirty && sortedCVarIndices.Num() == cvars.Num() )
+	{
+		return;
+	}
+
+	const int count = cvars.Num();
+	sortedCVarIndices.SetNum( count );
+	for( int i = 0; i < count; i++ )
+	{
+		sortedCVarIndices[i] = i;
+	}
+	if( count > 1 )
+	{
+		sortedCVarIndices.SortWithTemplate( idSort_CVarIndex( cvars ) );
+	}
+	sortedDirty = false;
+}
+
+/*
+============
 idCVarSystemLocal::FindInternal
 ============
 */
 idInternalCVar* idCVarSystemLocal::FindInternal( const char* name ) const
 {
+	if( name == NULL || name[0] == '\0' )
+	{
+		return NULL;
+	}
+
 	int hash = cvarHash.GenerateKey( name, false );
 	for( int i = cvarHash.First( hash ); i != -1; i = cvarHash.Next( i ) )
 	{
@@ -703,6 +955,15 @@ idCVarSystemLocal::SetInternal
 */
 void idCVarSystemLocal::SetInternal( const char* name, const char* value, int flags )
 {
+	if( name == NULL || name[0] == '\0' )
+	{
+		return;
+	}
+	if( value == NULL )
+	{
+		value = "";
+	}
+
 	int hash;
 	idInternalCVar* internal;
 
@@ -719,6 +980,7 @@ void idCVarSystemLocal::SetInternal( const char* name, const char* value, int fl
 		internal = new( TAG_SYSTEM ) idInternalCVar( name, value, flags );
 		hash = cvarHash.GenerateKey( internal->nameString.c_str(), false );
 		cvarHash.Add( hash, cvars.Append( internal ) );
+		sortedDirty = true;
 	}
 }
 
@@ -731,6 +993,7 @@ idCVarSystemLocal::idCVarSystemLocal()
 {
 	initialized = false;
 	modifiedFlags = 0;
+	sortedDirty = true;
 }
 
 /*
@@ -743,16 +1006,16 @@ void idCVarSystemLocal::Init()
 
 	modifiedFlags = 0;
 
-	cmdSystem->AddCommand( "toggle", Toggle_f, CMD_FL_SYSTEM, "toggles a cvar" );
-	cmdSystem->AddCommand( "set", Set_f, CMD_FL_SYSTEM, "sets a cvar" );
-	cmdSystem->AddCommand( "seta", Set_f, CMD_FL_SYSTEM, "sets a cvar" );
-	cmdSystem->AddCommand( "sets", Set_f, CMD_FL_SYSTEM, "sets a cvar" );
-	cmdSystem->AddCommand( "sett", Set_f, CMD_FL_SYSTEM, "sets a cvar" );
-	cmdSystem->AddCommand( "setu", Set_f, CMD_FL_SYSTEM, "sets a cvar" );
-	cmdSystem->AddCommand( "reset", Reset_f, CMD_FL_SYSTEM, "resets a cvar" );
+	cmdSystem->AddCommandEx( "toggle", Toggle_f, CMD_FL_SYSTEM, "toggles a cvar", CVarSetOrToggle_Complete_f );
+	cmdSystem->AddCommandEx( "set", Set_f, CMD_FL_SYSTEM, "sets a cvar", CVarSetOrToggle_Complete_f );
+	cmdSystem->AddCommandEx( "seta", Set_f, CMD_FL_SYSTEM, "sets a cvar", CVarSetOrToggle_Complete_f );
+	cmdSystem->AddCommandEx( "sets", Set_f, CMD_FL_SYSTEM, "sets a cvar", CVarSetOrToggle_Complete_f );
+	cmdSystem->AddCommandEx( "sett", Set_f, CMD_FL_SYSTEM, "sets a cvar", CVarSetOrToggle_Complete_f );
+	cmdSystem->AddCommandEx( "setu", Set_f, CMD_FL_SYSTEM, "sets a cvar", CVarSetOrToggle_Complete_f );
+	cmdSystem->AddCommandEx( "reset", Reset_f, CMD_FL_SYSTEM, "resets a cvar", CVarReset_Complete_f );
 	cmdSystem->AddCommand( "listCvars", List_f, CMD_FL_SYSTEM, "lists cvars" );
 	cmdSystem->AddCommand( "cvar_restart", Restart_f, CMD_FL_SYSTEM, "restart the cvar system" );
-	cmdSystem->AddCommand( "cvarAdd", CvarAdd_f, CMD_FL_SYSTEM, "adds a value to a numeric cvar" );
+	cmdSystem->AddCommandEx( "cvarAdd", CvarAdd_f, CMD_FL_SYSTEM, "adds a value to a numeric cvar", CVarAdd_Complete_f );
 
 	initialized = true;
 }
@@ -766,6 +1029,8 @@ void idCVarSystemLocal::Shutdown()
 {
 	cvars.DeleteContents( true );
 	cvarHash.Free();
+	sortedCVarIndices.Clear();
+	sortedDirty = true;
 	initialized = false;
 }
 
@@ -802,6 +1067,7 @@ void idCVarSystemLocal::Register( idCVar* cvar )
 		internal = new( TAG_SYSTEM ) idInternalCVar( cvar );
 		hash = cvarHash.GenerateKey( internal->nameString.c_str(), false );
 		cvarHash.Add( hash, cvars.Append( internal ) );
+		sortedDirty = true;
 	}
 
 	cvar->SetInternalVar( internal );
@@ -958,9 +1224,14 @@ idCVarSystemLocal::CommandCompletion
 */
 void idCVarSystemLocal::CommandCompletion( void( *callback )( const char* s ) )
 {
-	for( int i = 0; i < cvars.Num(); i++ )
+	if( callback == NULL )
 	{
-		callback( cvars[i]->GetName() );
+		return;
+	}
+	EnsureSorted();
+	for( int i = 0; i < sortedCVarIndices.Num(); i++ )
+	{
+		callback( cvars[ sortedCVarIndices[i] ]->GetName() );
 	}
 }
 
@@ -971,21 +1242,22 @@ idCVarSystemLocal::ArgCompletion
 */
 void idCVarSystemLocal::ArgCompletion( const char* cmdString, void( *callback )( const char* s ) )
 {
-	idCmdArgs args;
-
-	args.TokenizeString( cmdString, false );
-
-	for( int i = 0; i < cvars.Num(); i++ )
+	if( cmdString == NULL || callback == NULL )
 	{
-		if( !cvars[i]->valueCompletion )
-		{
-			continue;
-		}
-		if( idStr::Icmp( args.Argv( 0 ), cvars[i]->nameString.c_str() ) == 0 )
-		{
-			cvars[i]->valueCompletion( args, callback );
-			break;
-		}
+		return;
+	}
+
+	idCmdArgs args;
+	args.TokenizeString( cmdString, false );
+	if( args.Argc() < 1 )
+	{
+		return;
+	}
+
+	idInternalCVar* cvar = FindInternal( args.Argv( 0 ) );
+	if( cvar != NULL && cvar->valueCompletion != NULL )
+	{
+		cvar->valueCompletion( args, callback );
 	}
 }
 
@@ -1117,13 +1389,296 @@ void idCVarSystemLocal::SetCVarsFromDict( const idDict& dict )
 
 /*
 ============
+idCVarSystemLocal::GetNumCVars
+============
+*/
+int idCVarSystemLocal::GetNumCVars() const
+{
+	return cvars.Num();
+}
+
+/*
+============
+idCVarSystemLocal::GetCVarBySortedIndex
+============
+*/
+const idCVar* idCVarSystemLocal::GetCVarBySortedIndex( int sortedIndex ) const
+{
+	EnsureSorted();
+	if( sortedIndex < 0 || sortedIndex >= sortedCVarIndices.Num() )
+	{
+		return NULL;
+	}
+	return cvars[ sortedCVarIndices[sortedIndex] ];
+}
+
+/*
+============
+idCVarSystemLocal::FindCVarInfo
+============
+*/
+bool idCVarSystemLocal::FindCVarInfo( const char* name, cvarInfo_t& out ) const
+{
+	const idInternalCVar* cvar = FindInternal( name );
+	if( cvar == NULL )
+	{
+		memset( &out, 0, sizeof( out ) );
+		return false;
+	}
+	FillCVarInfo( cvar, out );
+	return true;
+}
+
+/*
+============
+idCVarSystemLocal::GetCVarInfoBySortedIndex
+============
+*/
+bool idCVarSystemLocal::GetCVarInfoBySortedIndex( int sortedIndex, cvarInfo_t& out ) const
+{
+	EnsureSorted();
+	if( sortedIndex < 0 || sortedIndex >= sortedCVarIndices.Num() )
+	{
+		memset( &out, 0, sizeof( out ) );
+		return false;
+	}
+	FillCVarInfo( cvars[ sortedCVarIndices[sortedIndex] ], out );
+	return true;
+}
+
+/*
+============
+idCVarSystemLocal::CompleteCVarValue
+============
+*/
+bool idCVarSystemLocal::CompleteCVarValue( const char* name, const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	idInternalCVar* cvar = FindInternal( name );
+	if( cvar == NULL )
+	{
+		return false;
+	}
+
+	if( ( cvar->flags & ( CVAR_ROM | CVAR_INIT ) ) != 0 )
+	{
+		return true;
+	}
+
+	if( cvar->valueCompletion != NULL && cvar->valueCompletion != idCmdSystem::ArgCompletion_Boolean )
+	{
+		idCmdArgs adaptedArgs;
+		const char* argv[2] = { cvar->GetName(), ( ctx.prefix != NULL ) ? ctx.prefix : "" };
+		adaptedArgs.SetArgs( 2, argv );
+		{
+			idScopedCVarLegacyCompletion guard( &out, cvar->GetName() );
+			cvar->valueCompletion( adaptedArgs, CVarLegacyCompletionCallback );
+		}
+		return true;
+	}
+
+	if( cvar->valueStrings != NULL && cvar->valueStrings[0] != NULL )
+	{
+		const char* currentVal = cvar->GetString();
+		const char* defaultVal = cvar->resetString.c_str();
+		for( int i = 0; cvar->valueStrings[i] != NULL; i++ )
+		{
+			const char* option = cvar->valueStrings[i];
+			const bool isCurrent = ( idStr::Icmp( option, currentVal ) == 0 );
+			const bool isDefault = ( idStr::Icmp( option, defaultVal ) == 0 );
+			out.AddCandidate( option, CVarValueBadge( isCurrent, isDefault ) );
+		}
+		return true;
+	}
+
+	if( ( cvar->flags & CVAR_BOOL ) != 0 )
+	{
+		const bool currentBool = cvar->GetBool();
+		const bool defaultBool = ( CVar_IntegerPrefix( cvar->resetString.c_str() ) != 0 );
+		out.AddCandidate( "0", CVarValueBadge( !currentBool, !defaultBool ), "off" );
+		out.AddCandidate( "1", CVarValueBadge( currentBool, defaultBool ), "on" );
+		return true;
+	}
+
+	if( ( cvar->flags & CVAR_INTEGER ) != 0
+		&& std::isfinite( cvar->valueMin )
+		&& std::isfinite( cvar->valueMax )
+		&& cvar->valueMax > cvar->valueMin
+		&& ( ( double )cvar->valueMax - ( double )cvar->valueMin ) <= 16.0 )
+	{
+		const int minVal = CVar_FloatToInteger( cvar->valueMin );
+		const int maxVal = CVar_FloatToInteger( cvar->valueMax );
+		if( maxVal > minVal && ( ( int64 )maxVal - ( int64 )minVal ) <= 16 )
+		{
+			const int currentVal = cvar->GetInteger();
+			const bool hasDefault = ( cvar->resetString.Length() > 0 );
+			int defaultVal = 0;
+			if( hasDefault )
+			{
+				int64 wideDefault = CVar_IntegerPrefix( cvar->resetString.c_str() );
+				if( minVal < maxVal )
+				{
+					if( ( double )wideDefault < cvar->valueMin )
+					{
+						wideDefault = minVal;
+					}
+					else if( ( double )wideDefault > cvar->valueMax )
+					{
+						wideDefault = maxVal;
+					}
+				}
+				defaultVal = ( int )wideDefault;
+			}
+			char numBuf[32];
+			for( int64 v = minVal; v <= ( int64 )maxVal; v++ )
+			{
+				const int iv = ( int )v;
+				idStr::snPrintf( numBuf, sizeof( numBuf ), "%d", iv );
+				out.AddCandidate( numBuf, CVarValueBadge( iv == currentVal, hasDefault && iv == defaultVal ) );
+			}
+			return true;
+		}
+	}
+
+	const char* currentVal = cvar->GetString();
+	const char* defaultVal = cvar->resetString.c_str();
+	const bool hasCurrent = ( currentVal != NULL && currentVal[0] != '\0' );
+	const bool hasDefault = ( cvar->resetString.Length() > 0 );
+	const bool sameAsDefault = ( hasCurrent && hasDefault && idStr::Icmp( currentVal, defaultVal ) == 0 );
+
+	if( hasCurrent )
+	{
+		out.AddCandidate( currentVal, sameAsDefault ? "[current, default]" : "[current]" );
+	}
+	if( hasDefault && !sameAsDefault )
+	{
+		out.AddCandidate( defaultVal, "[default]" );
+	}
+	return true;
+}
+
+/*
+============
+idCVarSystemLocal::CVarSetOrToggle_Complete_f
+============
+*/
+void idCVarSystemLocal::CVarSetOrToggle_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.argIndex == 1 )
+	{
+		const int numCVars = localCVarSystem.GetNumCVars();
+		idStr badge;
+		cvarInfo_t info;
+		for( int i = 0; i < numCVars; i++ )
+		{
+			if( !localCVarSystem.GetCVarInfoBySortedIndex( i, info ) || info.name == NULL || info.name[0] == '\0' )
+			{
+				continue;
+			}
+			if( ( info.flags & ( CVAR_ROM | CVAR_INIT ) ) != 0 )
+			{
+				continue;
+			}
+			badge = "= ";
+			badge.Append( ( info.value != NULL ) ? info.value : "" );
+			out.AddCandidate( info.name, badge.c_str(), info.description );
+		}
+		return;
+	}
+
+	const bool isToggle = ( idStr::Icmp( ctx.args.Argv( 0 ), "toggle" ) == 0 );
+	if( ctx.argIndex == 2 || ( isToggle && ctx.argIndex >= 2 ) )
+	{
+		if( ctx.args.Argc() >= 2 && ctx.args.Argv( 1 )[0] != '\0' )
+		{
+			localCVarSystem.CompleteCVarValue( ctx.args.Argv( 1 ), ctx, out );
+		}
+	}
+}
+
+/*
+============
+idCVarSystemLocal::CVarReset_Complete_f
+============
+*/
+void idCVarSystemLocal::CVarReset_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.argIndex != 1 )
+	{
+		return;
+	}
+
+	const int numCVars = localCVarSystem.GetNumCVars();
+	idStr badge;
+	cvarInfo_t info;
+	for( int i = 0; i < numCVars; i++ )
+	{
+		if( !localCVarSystem.GetCVarInfoBySortedIndex( i, info ) || info.name == NULL || info.name[0] == '\0' )
+		{
+			continue;
+		}
+		if( ( info.flags & ( CVAR_ROM | CVAR_INIT ) ) != 0 )
+		{
+			continue;
+		}
+		const char* val = ( info.value != NULL ) ? info.value : "";
+		const char* resetVal = ( info.resetValue != NULL ) ? info.resetValue : "";
+		const bool modified = ( idStr::Icmp( val, resetVal ) != 0 );
+		if( modified )
+		{
+			out.AddCandidate( info.name, "[modified]", info.description );
+		}
+		else
+		{
+			badge = "= ";
+			badge.Append( val );
+			out.AddCandidate( info.name, badge.c_str(), info.description );
+		}
+	}
+}
+
+/*
+============
+idCVarSystemLocal::CVarAdd_Complete_f
+============
+*/
+void idCVarSystemLocal::CVarAdd_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.argIndex != 1 )
+	{
+		return;
+	}
+
+	const int numCVars = localCVarSystem.GetNumCVars();
+	idStr badge;
+	cvarInfo_t info;
+	for( int i = 0; i < numCVars; i++ )
+	{
+		if( !localCVarSystem.GetCVarInfoBySortedIndex( i, info ) || info.name == NULL || info.name[0] == '\0' )
+		{
+			continue;
+		}
+		if( ( info.flags & ( CVAR_ROM | CVAR_INIT ) ) != 0 )
+		{
+			continue;
+		}
+		if( ( info.flags & ( CVAR_INTEGER | CVAR_FLOAT | CVAR_BOOL ) ) == 0 )
+		{
+			continue;
+		}
+		badge = "= ";
+		badge.Append( ( info.value != NULL ) ? info.value : "" );
+		out.AddCandidate( info.name, badge.c_str(), info.description );
+	}
+}
+
+/*
+============
 idCVarSystemLocal::Toggle_f
 ============
 */
 void idCVarSystemLocal::Toggle_f( const idCmdArgs& args )
 {
 	int argc, i;
-	float current, set;
 	const char* text;
 
 	argc = args.Argc();
@@ -1141,6 +1696,11 @@ void idCVarSystemLocal::Toggle_f( const idCmdArgs& args )
 	if( cvar == NULL )
 	{
 		common->Warning( "Toggle_f: cvar \"%s\" not found", args.Argv( 1 ) );
+		return;
+	}
+
+	if( !cvar->CanModifyFromConsole( true, false ) )
+	{
 		return;
 	}
 
@@ -1162,31 +1722,33 @@ void idCVarSystemLocal::Toggle_f( const idCmdArgs& args )
 			i = 2;
 		}
 
-		common->Printf( "set %s = %s\n", args.Argv( 1 ), args.Argv( i ) );
-		cvar->Set( va( "%s", args.Argv( i ) ), false, false );
+		cvar->Set( args.Argv( i ), false, false );
+		common->Printf( "set %s = %s\n", cvar->GetName(), cvar->GetString() );
 	}
 	else
 	{
-		// toggle between 0 and 1
-		current = cvar->GetFloat();
+		// toggle between 0 and <value> (default 1)
+		double current = cvar->GetFloat();
+		double set = 1.0;
 		if( argc == 3 )
 		{
-			set = atof( args.Argv( 2 ) );
+			set = strtod( args.Argv( 2 ), NULL );
+			if( !std::isfinite( set ) || set < -FLT_MAX || set > FLT_MAX )
+			{
+				common->Warning( "Toggle_f: non-finite or out-of-range value \"%s\" for cvar \"%s\"", args.Argv( 2 ), cvar->GetName() );
+				return;
+			}
 		}
-		else
-		{
-			set = 1.0f;
-		}
-		if( current == 0.0f )
+		if( current == 0.0 )
 		{
 			current = set;
 		}
 		else
 		{
-			current = 0.0f;
+			current = 0.0;
 		}
-		common->Printf( "set %s = %f\n", args.Argv( 1 ), current );
-		cvar->Set( idStr( current ), false, false );
+		cvar->Set( idStr( ( float )current ), false, false );
+		common->Printf( "set %s = %s\n", cvar->GetName(), cvar->GetString() );
 	}
 }
 
@@ -1197,10 +1759,60 @@ idCVarSystemLocal::Set_f
 */
 void idCVarSystemLocal::Set_f( const idCmdArgs& args )
 {
-	const char* str;
+	if( args.Argc() < 3 || args.Argv( 1 )[0] == '\0' )
+	{
+		common->Printf( "usage: %s <variable> <value>\n", args.Argv( 0 ) );
+		return;
+	}
 
-	str = args.Args( 2, args.Argc() - 1 );
-	localCVarSystem.SetCVarString( args.Argv( 1 ), str );
+	const char* name = args.Argv( 1 );
+	const char* str = args.Args( 2, args.Argc() - 1 );
+
+	int extraFlags = 0;
+	if( idStr::Icmp( args.Argv( 0 ), "seta" ) == 0 )
+	{
+		extraFlags = CVAR_ARCHIVE;
+	}
+	else if( idStr::Icmp( args.Argv( 0 ), "sets" ) == 0 )
+	{
+		extraFlags = CVAR_SERVERINFO;
+	}
+
+	idInternalCVar* cvar = localCVarSystem.FindInternal( name );
+	if( cvar != NULL )
+	{
+		const bool allowInit = ( common != NULL && !common->IsInitialized() );
+		if( !cvar->CanModifyFromConsole( true, allowInit ) )
+		{
+			return;
+		}
+
+		cvar->Set( str, allowInit && ( ( cvar->flags & CVAR_INIT ) != 0 ), false );
+
+		if( extraFlags != 0 )
+		{
+			// Never promote declaration flags on existing static, ROM, or init CVars
+			// (UpdateCheat() would strip CVAR_CHEAT and CVAR_ARCHIVE would pollute config files).
+			if( ( cvar->flags & ( CVAR_STATIC | CVAR_ROM | CVAR_INIT ) ) == 0 )
+			{
+				cvar->flags |= extraFlags;
+				cvar->UpdateCheat();
+				localCVarSystem.SetModifiedFlags( extraFlags );
+			}
+			else if( ( cvar->flags & extraFlags ) != 0 )
+			{
+				localCVarSystem.SetModifiedFlags( cvar->flags & extraFlags );
+			}
+		}
+	}
+	else
+	{
+		localCVarSystem.SetInternal( name, str, extraFlags );
+		if( extraFlags != 0 )
+		{
+			localCVarSystem.SetModifiedFlags( extraFlags );
+		}
+	}
 }
 
 /*
@@ -1222,8 +1834,12 @@ void idCVarSystemLocal::Reset_f( const idCmdArgs& args )
 	{
 		return;
 	}
+	if( !cvar->CanModifyFromConsole( true, false ) )
+	{
+		return;
+	}
 
-	cvar->Reset();
+	cvar->Set( NULL, false, false );
 }
 
 /*
@@ -1236,6 +1852,7 @@ void idCVarSystemLocal::CvarAdd_f( const idCmdArgs& args )
 	if( args.Argc() != 3 )
 	{
 		common->Printf( "usage: cvarAdd <variable> <value>\n" );
+		return;
 	}
 
 	idInternalCVar* cvar = localCVarSystem.FindInternal( args.Argv( 1 ) );
@@ -1244,20 +1861,28 @@ void idCVarSystemLocal::CvarAdd_f( const idCmdArgs& args )
 		return;
 	}
 
-	const float newValue = cvar->GetFloat() + atof( args.Argv( 2 ) );
-	cvar->SetFloat( newValue );
-	common->Printf( "%s = %f\n", cvar->GetName(), newValue );
+	if( !cvar->CanModifyFromConsole( true, false ) )
+	{
+		return;
+	}
+
+	const double delta = strtod( args.Argv( 2 ), NULL );
+	if( !std::isfinite( delta ) )
+	{
+		common->Warning( "CvarAdd_f: non-finite value \"%s\" for cvar \"%s\"", args.Argv( 2 ), cvar->GetName() );
+		return;
+	}
+
+	const double sum = ( double )cvar->GetFloat() + delta;
+	if( !std::isfinite( sum ) || sum < -FLT_MAX || sum > FLT_MAX )
+	{
+		common->Warning( "CvarAdd_f: non-finite or out-of-range result for cvar \"%s\"", cvar->GetName() );
+		return;
+	}
+
+	cvar->Set( idStr( ( float )sum ), false, false );
+	common->Printf( "%s = %s\n", cvar->GetName(), cvar->GetString() );
 }
-//
-///*
-//================================================
-//idSort_CommandDef
-//================================================
-//*/
-//class idSort_InternalCVar : public idSort_Quick< const idInternalCVar *, idSort_InternalCVar > {
-//public:
-//	int Compare( const idInternalCVar * & a, const idInternalCVar * & b ) const { return idStr::Icmp( a.GetName(), b.GetName() ); }
-//};
 
 void idCVarSystemLocal::ListByFlags( const idCmdArgs& args, cvarFlags_t flags )
 {
@@ -1297,13 +1922,13 @@ void idCVarSystemLocal::ListByFlags( const idCmdArgs& args, cvarFlags_t flags )
 	}
 
 	bool onlyNew = false; // RB: added to only show new cvars
-	for( int i = 1; i < args.Argc(); i++ )
+	for( int j = 1; j < args.Argc(); j++ )
 	{
-		idStr option = args.Argv( i );
+		idStr option = args.Argv( j );
 		if( option.Icmp( "new" ) == 0 )
 		{
 			onlyNew = true;
-			argNum = i + 1;
+			argNum = j + 1;
 		}
 	}
 
@@ -1317,11 +1942,12 @@ void idCVarSystemLocal::ListByFlags( const idCmdArgs& args, cvarFlags_t flags )
 		match = "";
 	}
 
-	for( i = 0; i < localCVarSystem.cvars.Num(); i++ )
+	localCVarSystem.EnsureSorted();
+	for( i = 0; i < localCVarSystem.sortedCVarIndices.Num(); i++ )
 	{
-		cvar = localCVarSystem.cvars[i];
+		cvar = localCVarSystem.cvars[ localCVarSystem.sortedCVarIndices[i] ];
 
-		if( !( cvar->GetFlags() & flags ) )
+		if( flags != CVAR_ALL && !( cvar->GetFlags() & flags ) )
 		{
 			continue;
 		}
@@ -1338,8 +1964,6 @@ void idCVarSystemLocal::ListByFlags( const idCmdArgs& args, cvarFlags_t flags )
 
 		cvarList.Append( cvar );
 	}
-
-	//cvarList.SortWithTemplate( idSort_InternalCVar() );
 
 	switch( show )
 	{
@@ -1477,7 +2101,7 @@ void idCVarSystemLocal::ListByFlags( const idCmdArgs& args, cvarFlags_t flags )
 				string += ( cvar->GetFlags() & CVAR_ARCHIVE ) ?		"AR "	: "   ";
 				string += ( cvar->GetFlags() & CVAR_MODIFIED ) ?	"MO "	: "   ";
 				string += "\n";
-				common->Printf( string );
+				common->Printf( "%s", string.c_str() );
 			}
 			break;
 		}
@@ -1528,6 +2152,7 @@ void idCVarSystemLocal::Restart_f( const idCmdArgs& args )
 			delete cvar;
 			localCVarSystem.cvars.RemoveIndex( i );
 			localCVarSystem.cvarHash.RemoveIndex( hash, i );
+			localCVarSystem.sortedDirty = true;
 			i--;
 			continue;
 		}

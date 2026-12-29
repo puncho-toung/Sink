@@ -71,6 +71,7 @@ public:
 	void					TokenizeString( const char* text, bool keepAsStrings );
 
 	void					AppendArg( const char* text );
+	void					SetArgs( int count, const char* const* values );
 	void					Clear()
 	{
 		argc = 0;

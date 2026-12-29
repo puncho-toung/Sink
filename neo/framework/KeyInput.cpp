@@ -931,6 +931,269 @@ void idKeyInput::ClearStates()
 	usercmdGen->Clear();
 }
 
+namespace
+{
+thread_local int tlsBindCompleteDepth = 0;
+
+class idScopedBindCompleteDepth
+{
+public:
+	idScopedBindCompleteDepth()
+	{
+		++tlsBindCompleteDepth;
+	}
+	~idScopedBindCompleteDepth()
+	{
+		--tlsBindCompleteDepth;
+	}
+
+private:
+	idScopedBindCompleteDepth( const idScopedBindCompleteDepth& );
+	idScopedBindCompleteDepth& operator=( const idScopedBindCompleteDepth& );
+};
+
+ID_INLINE bool Key_IsAsciiSpace( char c )
+{
+	return ( c != '\0' && static_cast<uint8>( c ) <= 0x20 );
+}
+
+class idKeyPrefixingCompletionList : public idCmdCompletionList
+{
+public:
+	idKeyPrefixingCompletionList( idCmdCompletionList& targetList, const char* prefixText, int prefixLen ) :
+		target( targetList )
+	{
+		if( prefixText != NULL && prefixLen > 0 )
+		{
+			prefix.Append( prefixText, prefixLen );
+		}
+	}
+
+	virtual void AddCandidate( const char* insertArg, const char* badge = NULL,
+							   const char* description = NULL, uint8 flags = CMD_CAND_NONE )
+	{
+		if( insertArg == NULL || insertArg[0] == '\0' )
+		{
+			return;
+		}
+		if( prefix.IsEmpty() )
+		{
+			target.AddCandidate( insertArg, badge, description, flags );
+			return;
+		}
+		scratch = prefix;
+		scratch.Append( insertArg );
+		target.AddCandidate( scratch.c_str(), badge, description, flags );
+	}
+
+private:
+	idCmdCompletionList&	target;
+	idStr					prefix;
+	idStr					scratch;
+};
+
+void Key_EmitKeyCandidates( idCmdCompletionList& out )
+{
+	for( keyname_t* kn = keynames; kn->name; kn++ )
+	{
+		const char* curBind = ( keys != NULL ) ? idKeyInput::GetBinding( kn->keynum ) : "";
+		out.AddCandidate( kn->name, "[KEY]", ( curBind != NULL && curBind[0] != '\0' ) ? curBind : NULL );
+	}
+}
+
+void Key_EmitCommandsAndCVars( idCmdCompletionList& out )
+{
+	if( cmdSystem != NULL )
+	{
+		const int numCmds = cmdSystem->GetNumCommands();
+		cmdInfo_t cmdInfo;
+		for( int i = 0; i < numCmds; i++ )
+		{
+			if( cmdSystem->GetCommandInfoBySortedIndex( i, cmdInfo ) && cmdInfo.name != NULL && cmdInfo.name[0] != '\0' )
+			{
+				const char* desc = ( cmdInfo.description != NULL && cmdInfo.description[0] != '\0' ) ? cmdInfo.description : NULL;
+				out.AddCandidate( cmdInfo.name, "[CMD]", desc );
+			}
+		}
+	}
+
+	if( cvarSystem != NULL )
+	{
+		const int numCVars = cvarSystem->GetNumCVars();
+		cvarInfo_t cvarInfo;
+		idStr badgeStr;
+		for( int i = 0; i < numCVars; i++ )
+		{
+			if( cvarSystem->GetCVarInfoBySortedIndex( i, cvarInfo ) && cvarInfo.name != NULL && cvarInfo.name[0] != '\0' )
+			{
+				badgeStr = "= ";
+				if( cvarInfo.value != NULL )
+				{
+					badgeStr.Append( cvarInfo.value );
+				}
+				const char* desc = ( cvarInfo.description != NULL && cvarInfo.description[0] != '\0' ) ? cvarInfo.description : NULL;
+				out.AddCandidate( cvarInfo.name, badgeStr.c_str(), desc );
+			}
+		}
+	}
+}
+
+void Key_Unbind_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.argIndex != 1 )
+	{
+		return;
+	}
+	Key_EmitKeyCandidates( out );
+}
+
+void Key_Bind_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.argIndex == 1 )
+	{
+		Key_EmitKeyCandidates( out );
+		return;
+	}
+
+	if( ctx.argIndex != 2 )
+	{
+		return;
+	}
+
+	const char* prefix = ( ctx.prefix != NULL ) ? ctx.prefix : "";
+	bool hasWhitespaceOrSemi = false;
+	for( const char* p = prefix; *p != '\0'; p++ )
+	{
+		if( Key_IsAsciiSpace( *p ) || *p == ';' )
+		{
+			hasWhitespaceOrSemi = true;
+			break;
+		}
+	}
+
+	if( !hasWhitespaceOrSemi )
+	{
+		Key_EmitCommandsAndCVars( out );
+		return;
+	}
+
+	idScopedBindCompleteDepth depthGuard;
+	if( tlsBindCompleteDepth > 1 )
+	{
+		return;
+	}
+
+	const char* lastSemi = strrchr( prefix, ';' );
+	const char* stmtStart = ( lastSemi != NULL ) ? ( lastSemi + 1 ) : prefix;
+	while( *stmtStart != '\0' && Key_IsAsciiSpace( *stmtStart ) )
+	{
+		stmtStart++;
+	}
+
+	const int headLen = static_cast<int>( stmtStart - prefix );
+
+	static const int MAX_INNER_TOKENS = 64;
+	const char* tokenStarts[MAX_INNER_TOKENS];
+	int tokenLens[MAX_INNER_TOKENS];
+	int numTokens = 0;
+	bool endedWithSpace = false;
+
+	const char* p = stmtStart;
+	while( *p != '\0' )
+	{
+		while( *p != '\0' && Key_IsAsciiSpace( *p ) )
+		{
+			p++;
+		}
+		if( *p == '\0' )
+		{
+			endedWithSpace = true;
+			break;
+		}
+		const char* tokStart = p;
+		while( *p != '\0' && !Key_IsAsciiSpace( *p ) )
+		{
+			p++;
+		}
+		if( numTokens >= MAX_INNER_TOKENS )
+		{
+			return;
+		}
+		tokenStarts[numTokens] = tokStart;
+		tokenLens[numTokens] = static_cast<int>( p - tokStart );
+		numTokens++;
+	}
+
+	if( numTokens == 0 || ( numTokens == 1 && !endedWithSpace ) )
+	{
+		idKeyPrefixingCompletionList prefixOut( out, prefix, headLen );
+		Key_EmitCommandsAndCVars( prefixOut );
+		return;
+	}
+
+	char tokenBuf[2 * MAX_STRING_CHARS];
+	const char* argvPtrs[MAX_INNER_TOKENS];
+	size_t bufUsed = 0;
+	for( int i = 0; i < numTokens; i++ )
+	{
+		const size_t tlen = static_cast<size_t>( tokenLens[i] );
+		if( bufUsed + tlen + 1 > sizeof( tokenBuf ) )
+		{
+			return;
+		}
+		memcpy( tokenBuf + bufUsed, tokenStarts[i], tlen );
+		tokenBuf[bufUsed + tlen] = '\0';
+		argvPtrs[i] = tokenBuf + bufUsed;
+		bufUsed += tlen + 1;
+	}
+
+	idCmdArgs innerArgs;
+	innerArgs.SetArgs( numTokens, argvPtrs );
+	if( innerArgs.Argc() != numTokens || innerArgs.Argc() < 1 )
+	{
+		return;
+	}
+
+	int innerArgIndex = 1;
+	const char* innerPrefix = "";
+	int preservedPrefixLen = 0;
+	if( endedWithSpace )
+	{
+		innerArgIndex = numTokens;
+		innerPrefix = "";
+		preservedPrefixLen = idStr::Length( prefix );
+	}
+	else
+	{
+		innerArgIndex = numTokens - 1;
+		innerPrefix = innerArgs.Argv( innerArgIndex );
+		preservedPrefixLen = static_cast<int>( tokenStarts[numTokens - 1] - prefix );
+	}
+
+	const cmdCompletionContext_t innerCtx = { innerArgs, innerArgIndex, innerPrefix };
+	idKeyPrefixingCompletionList prefixOut( out, prefix, preservedPrefixLen );
+
+	const char* innerCmd = innerArgs.Argv( 0 );
+	cmdInfo_t cmdInfo;
+	if( cmdSystem != NULL && cmdSystem->FindCommandInfo( innerCmd, cmdInfo ) )
+	{
+		cmdSystem->CompleteCommandArgs( innerCtx, prefixOut );
+	}
+	else if( innerArgIndex == 1 && cvarSystem != NULL )
+	{
+		cvarSystem->CompleteCVarValue( innerCmd, innerCtx, prefixOut );
+	}
+}
+void Key_BindUnBindTwo_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	// arg 1 is an integer keyNum_t scancode parsed via atoi(); only complete the bound command at arg 2.
+	if( ctx.argIndex == 2 )
+	{
+		Key_Bind_Complete_f( ctx, out );
+	}
+}
+}
+
 /*
 ===================
 idKeyInput::Init
@@ -942,9 +1205,9 @@ void idKeyInput::Init()
 	keys = new( TAG_SYSTEM ) idKey[K_LAST_KEY];
 
 	// register our functions
-	cmdSystem->AddCommand( "bind", Key_Bind_f, CMD_FL_SYSTEM, "binds a command to a key", idKeyInput::ArgCompletion_KeyName );
-	cmdSystem->AddCommand( "bindunbindtwo", Key_BindUnBindTwo_f, CMD_FL_SYSTEM, "binds a key but unbinds it first if there are more than two binds" );
-	cmdSystem->AddCommand( "unbind", Key_Unbind_f, CMD_FL_SYSTEM, "unbinds any command from a key", idKeyInput::ArgCompletion_KeyName );
+	cmdSystem->AddCommandEx( "bind", Key_Bind_f, CMD_FL_SYSTEM, "binds a command to a key", Key_Bind_Complete_f );
+	cmdSystem->AddCommandEx( "bindunbindtwo", Key_BindUnBindTwo_f, CMD_FL_SYSTEM, "binds a key but unbinds it first if there are more than two binds", Key_BindUnBindTwo_Complete_f );
+	cmdSystem->AddCommandEx( "unbind", Key_Unbind_f, CMD_FL_SYSTEM, "unbinds any command from a key", Key_Unbind_Complete_f );
 	cmdSystem->AddCommand( "unbindall", Key_Unbindall_f, CMD_FL_SYSTEM, "unbinds any commands from all keys" );
 	cmdSystem->AddCommand( "listBinds", Key_ListBinds_f, CMD_FL_SYSTEM, "lists key bindings" );
 }

@@ -40,39 +40,76 @@ Note that commands bound to keys do not go through the console history.
 class idConsoleHistory
 {
 public:
+	static const int COMMAND_HISTORY = 512;
+
 	idConsoleHistory() :
-		upPoint( 0 ),
-		downPoint( 0 ),
-		returnLine( 0 ),
-		numHistory( 0 )
+		writePos( 0 ),
+		dirtyGeneration( 0 ),
+		count( 0 ),
+		navOffset( -1 ),
+		dirty( false ),
+		dirtySinceMs( 0 ),
+		recentVerbHash( COMMAND_HISTORY, COMMAND_HISTORY )
 	{
-		ClearHistory();
 	}
 
-	void	LoadHistoryFile();
+	void			LoadHistoryFile();
 
 	// the line should not have a \n
-	// Empty lines are never added to the history.
-	// If the command is the same as the last returned history line, nothing is changed.
-	void	AddToHistory( const char* line, bool writeHistoryFile = true );
+	// Empty / whitespace-only lines are never added to the history.
+	// Duplicate entries are promoted to the newest slot (MRU deduplication).
+	void			AddToHistory( const char* line, bool markDirty = true );
 
-	// the string will not have a \n
-	// Returns an empty string if there is nothing to retrieve in that
-	// direction.
-	idStr	RetrieveFromHistory( bool backward );
+	// Persist dirty history atomically to disk when forced or after debounce window.
+	void			FlushIfDirty( bool force );
 
-	// console commands
-	void	PrintHistory();
-	void	ClearHistory();
+	// Prefix-aware history navigation preserving any unsent live draft.
+	bool			Navigate( bool backward, const char* liveBuffer, int cursorByte, idStr& outLine );
+
+	// Source-compatible wrapper delegating to Navigate( backward, "", 0, out ).
+	// Returns an empty string if there is nothing to retrieve in that direction.
+	idStr			RetrieveFromHistory( bool backward );
+
+	void			ResetNavigation();
+	bool			IsNavigating() const;
+	int				Num() const;
+	idStr			GetFromNewest( int offsetFromNewest ) const;
+
+	// Case-insensitive reverse substring search from startOffset toward count - 1.
+	int				FindReverseMatch( const char* query, int startOffset, int& outMatchPos ) const;
+
+	// Gather newest-to-oldest case-insensitive substring match offsets up to maxResults.
+	int				GatherMatches( const char* query, int maxResults, idList<int>& outOffsets ) const;
+
+	// O(1) case-insensitive check whether tokenFirstWord matches the first whitespace-delimited token of any entry.
+	bool			WasRecentlyUsed( const char* tokenFirstWord ) const;
+
+	// console commands & lifecycle
+	void			PrintHistory();
+	void			ClearHistory( bool removeDiskFile = true );
+	void			Shutdown();
 
 private:
-	int		upPoint;	// command to be retrieved with next up-arrow
-	int		downPoint;	// command to be retrieved with next down-arrow
-	int		returnLine;	// last returned by RetrieveFromHistory()
-	int		numHistory;
+	int				SlotFromNewest( int offsetFromNewest ) const
+	{
+		return ( int )( ( writePos - 1u - ( uint32 )offsetFromNewest ) & ( uint32 )( COMMAND_HISTORY - 1 ) );
+	}
+	void			AddToHistoryUnlocked( const char* line, bool markDirty, bool rebuildVerbHash );
+	void			ResetNavigationUnlocked();
+	void			ClearHistoryUnlocked();
+	void			RebuildRecentVerbHashUnlocked();
 
-	static const int COMMAND_HISTORY = 64;
+	mutable idSysMutex				mutex;
+	uint32							writePos;
+	uint32							dirtyGeneration;
+	int								count;			// 0 .. COMMAND_HISTORY
+	int								navOffset;		// -1 = at unsentDraft; 0..count-1 = offset from newest (0 = newest)
+	idStr							unsentDraft;
+	idStr							navPrefix;
+	bool							dirty;
+	uint32							dirtySinceMs;
 	idArray<idStr, COMMAND_HISTORY>	historyLines;
+	idHashIndex						recentVerbHash;	// lowercased first token -> physical ring slot
 
 	compile_time_assert( CONST_ISPOWEROFTWO( COMMAND_HISTORY ) );	// we use the binary 'and' operator for wrapping
 };

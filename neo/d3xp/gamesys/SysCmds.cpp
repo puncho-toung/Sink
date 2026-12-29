@@ -831,6 +831,96 @@ void Cmd_Give_f( const idCmdArgs& args )
 	GiveToPlayer( player, args );
 }
 
+/*
+==================
+Cmd_Give_Complete_f
+==================
+*/
+static void Cmd_Give_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.argIndex == 1 )
+	{
+		struct giveKeyword_t
+		{
+			const char*	name;
+			const char*	badge;
+			const char*	description;
+		};
+		static const giveKeyword_t giveKeywords[] =
+		{
+			{ "all",				"[ALL]",		"full health, armor, all weapons and ammo" },
+			{ "health",				"[ITEM]",		"restore health to maximum" },
+			{ "weapons",			"[ITEM]",		"give all weapons" },
+			{ "ammo",				"[ITEM]",		"fill all ammo types to maximum" },
+			{ "armor",				"[ITEM]",		"restore armor to maximum" },
+			{ "berserk",			"[POWERUP]",	"berserk powerup (30s)" },
+			{ "invis",				"[POWERUP]",	"invisibility powerup (30s)" },
+			{ "invulnerability",	"[POWERUP]",	"invulnerability powerup [ms]" },
+			{ "helltime",			"[POWERUP]",	"helltime powerup [ms]" },
+			{ "envirosuit",			"[POWERUP]",	"envirosuit powerup [ms]" },
+			{ "pda",				"[ITEM]",		"give personal PDA, all, or <pda>" },
+			{ "video",				"[ITEM]",		"give video disc <video>" }
+		};
+		const int numKeywords = static_cast<int>( sizeof( giveKeywords ) / sizeof( giveKeywords[0] ) );
+		for( int i = 0; i < numKeywords; i++ )
+		{
+			out.AddCandidate( giveKeywords[i].name, giveKeywords[i].badge, giveKeywords[i].description );
+		}
+
+		if( declManager != NULL )
+		{
+			const int numDefs = declManager->GetNumDecls( DECL_ENTITYDEF );
+			for( int i = 0; i < numDefs; i++ )
+			{
+				const char* name = declManager->GetDeclNameByIndex( DECL_ENTITYDEF, i );
+				if( name == NULL || name[0] == '\0' )
+				{
+					continue;
+				}
+				if( idStr::Icmpn( name, "weapon_", 7 ) == 0 || idStr::Icmpn( name, "ammo_", 5 ) == 0 || idStr::Icmpn( name, "item_", 5 ) == 0 )
+				{
+					out.AddCandidate( name, "[DEF]" );
+				}
+			}
+		}
+	}
+	else if( ctx.argIndex == 2 )
+	{
+		const char* arg1 = ctx.args.Argv( 1 );
+		if( idStr::Icmp( arg1, "pda" ) == 0 )
+		{
+			out.AddCandidate( "all", "[ALL]", "give all PDAs" );
+			if( declManager != NULL )
+			{
+				const int numPDAs = declManager->GetNumDecls( DECL_PDA );
+				for( int i = 0; i < numPDAs; i++ )
+				{
+					const char* name = declManager->GetDeclNameByIndex( DECL_PDA, i );
+					if( name != NULL && name[0] != '\0' )
+					{
+						out.AddCandidate( name, "[PDA]" );
+					}
+				}
+			}
+		}
+		else if( idStr::Icmp( arg1, "video" ) == 0 )
+		{
+			if( declManager != NULL )
+			{
+				const int numVideos = declManager->GetNumDecls( DECL_VIDEO );
+				for( int i = 0; i < numVideos; i++ )
+				{
+					const char* name = declManager->GetDeclNameByIndex( DECL_VIDEO, i );
+					if( name != NULL && name[0] != '\0' )
+					{
+						out.AddCandidate( name, "[VIDEO]" );
+					}
+				}
+			}
+		}
+	}
+}
+
 #if !defined( ID_RETAIL )
 /*
 ==================
@@ -869,6 +959,33 @@ static void Cmd_GiveClient_f( const idCmdArgs& args )
 	}
 	GiveToPlayer( player, giveArgs );
 	gameLocal.Printf( "giveClient %d %s: weapons 0x%08x health %d\n", clientNum, args.Argv( 2 ), player->inventory.weapons, player->health );
+}
+
+/*
+==================
+Cmd_GiveClient_Complete_f
+==================
+*/
+static void Cmd_GiveClient_Complete_f( const cmdCompletionContext_t& ctx, idCmdCompletionList& out )
+{
+	if( ctx.argIndex < 2 )
+	{
+		return;
+	}
+
+	const char* argvPtrs[64];
+	int count = 0;
+	argvPtrs[count++] = "give";
+	const int srcArgc = ctx.args.Argc();
+	for( int i = 2; i < srcArgc && count < 64; i++ )
+	{
+		argvPtrs[count++] = ctx.args.Argv( i );
+	}
+
+	idCmdArgs shiftedArgs;
+	shiftedArgs.SetArgs( count, argvPtrs );
+	const cmdCompletionContext_t shiftedCtx = { shiftedArgs, ctx.argIndex - 1, ctx.prefix };
+	Cmd_Give_Complete_f( shiftedCtx, out );
 }
 #endif
 //puncho end
@@ -3737,9 +3854,9 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "say",					Cmd_Say_f,					CMD_FL_GAME,				"text chat" );
 	cmdSystem->AddCommand( "sayTeam",				Cmd_SayTeam_f,				CMD_FL_GAME,				"team text chat" );
 	cmdSystem->AddCommand( "addChatLine",			Cmd_AddChatLine_f,			CMD_FL_GAME,				"internal use - core to game chat lines" );
-	cmdSystem->AddCommand( "give",					Cmd_Give_f,					CMD_FL_GAME | CMD_FL_CHEAT,	"gives one or more items" );
+	cmdSystem->AddCommandEx( "give",				Cmd_Give_f,					CMD_FL_GAME | CMD_FL_CHEAT,	"gives one or more items", Cmd_Give_Complete_f );
 #if !defined( ID_RETAIL )
-	cmdSystem->AddCommand( "giveClient",			Cmd_GiveClient_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"giveClient <clientNum> <item> ...: give for any player (a host arming a joiner)" );	//puncho - P2b.0.1e
+	cmdSystem->AddCommandEx( "giveClient",			Cmd_GiveClient_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"giveClient <clientNum> <item> ...: give for any player (a host arming a joiner)", Cmd_GiveClient_Complete_f );	//puncho - P2b.0.1e
 #endif
 	cmdSystem->AddCommand( "centerview",			Cmd_CenterView_f,			CMD_FL_GAME,				"centers the view" );
 	cmdSystem->AddCommand( "god",					Cmd_God_f,					CMD_FL_GAME | CMD_FL_CHEAT,	"enables god mode" );
