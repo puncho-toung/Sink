@@ -31,7 +31,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 	  - pure non-FMA mul + add (NEVER _mm256_fmadd_ps, never rsqrt/rcp estimates)
 	  - unaligned loads/stores (_mm256_loadu_ps / _mm256_storeu_ps)
 	  - _mm256_zeroupper() before returning to baseline-ISA code
-	  - numJoints & 7 tails are delegated to idSIMD_SSE in Simd_AVX2.cpp
+	  - tail joints are handled via idSIMD_SSE in Simd_AVX2.cpp (or in-kernel 128-bit VEX tail for MultiplyJoints)
 */
 
 #if defined( _MSC_VER )
@@ -691,6 +691,115 @@ void SimdAVX2_UntransformJoints( float* jointMats, const int* parents, int first
 		_mm_storeu_ps( childMatrix + 0, outA );
 		_mm_storeu_ps( childMatrix + 4, outB );
 		_mm_storeu_ps( childMatrix + 8, outC );
+	}
+
+	_mm256_zeroupper();
+}
+
+/*
+============
+SimdAVX2_MultiplyJoints
+
+Processes pairs of joints packed into YMM registers (joint i in low 128-bit lane, joint i+1
+in high 128-bit lane). Pure non-FMA mul + add matching idJointMat::Multiply association order
+((c0 + c1) + c2) + t1 with -0.0f in xyz lanes for 0-differing-bits parity with Generic/SSE2.
+Loads all inputs for each pair before storing (aliasing-safe) and handles any odd trailing
+joint in 128-bit VEX with zero out-of-bounds reads.
+============
+*/
+void SimdAVX2_MultiplyJoints( float* outJoints, const float* inJoints1, const float* inJoints2, int numJoints )
+{
+	if( numJoints <= 0 || outJoints == NULL || inJoints1 == NULL || inJoints2 == NULL )
+	{
+		return;
+	}
+
+	const __m256 nz256 = _mm256_set_ps( 0.0f, -0.0f, -0.0f, -0.0f, 0.0f, -0.0f, -0.0f, -0.0f );
+
+	int i = 0;
+	for( ; i < numJoints - 1; i += 2 )
+	{
+		const float* m1 = inJoints1 + ( ptrdiff_t )i * 12;
+		const float* m2 = inJoints2 + ( ptrdiff_t )i * 12;
+		float* out = outJoints + ( ptrdiff_t )i * 12;
+
+		// Load 24 contiguous floats (2 idJointMat) from each input before any store (aliasing-safe)
+		const __m256 u0 = _mm256_loadu_ps( m1 +  0 );
+		const __m256 u1 = _mm256_loadu_ps( m1 +  8 );
+		const __m256 u2 = _mm256_loadu_ps( m1 + 16 );
+
+		const __m256 v0 = _mm256_loadu_ps( m2 +  0 );
+		const __m256 v1 = _mm256_loadu_ps( m2 +  8 );
+		const __m256 v2 = _mm256_loadu_ps( m2 + 16 );
+
+		// Pack [ rowR(joint i) | rowR(joint i+1) ]
+		const __m256 m1a = _mm256_permute2f128_ps( u0, u1, 0x30 );
+		const __m256 m1b = _mm256_permute2f128_ps( u0, u2, 0x21 );
+		const __m256 m1c = _mm256_permute2f128_ps( u1, u2, 0x30 );
+
+		const __m256 m2a = _mm256_permute2f128_ps( v0, v1, 0x30 );
+		const __m256 m2b = _mm256_permute2f128_ps( v0, v2, 0x21 );
+		const __m256 m2c = _mm256_permute2f128_ps( v1, v2, 0x30 );
+
+		__m256 outA = _mm256_mul_ps( _mm256_permute_ps( m1a, 0x00 ), m2a );
+		__m256 outB = _mm256_mul_ps( _mm256_permute_ps( m1b, 0x00 ), m2a );
+		__m256 outC = _mm256_mul_ps( _mm256_permute_ps( m1c, 0x00 ), m2a );
+
+		outA = Madd256( _mm256_permute_ps( m1a, 0x55 ), m2b, outA );
+		outB = Madd256( _mm256_permute_ps( m1b, 0x55 ), m2b, outB );
+		outC = Madd256( _mm256_permute_ps( m1c, 0x55 ), m2b, outC );
+
+		outA = Madd256( _mm256_permute_ps( m1a, 0xAA ), m2c, outA );
+		outB = Madd256( _mm256_permute_ps( m1b, 0xAA ), m2c, outB );
+		outC = Madd256( _mm256_permute_ps( m1c, 0xAA ), m2c, outC );
+
+		const __m256 tA = _mm256_blend_ps( nz256, m1a, 0x88 );
+		const __m256 tB = _mm256_blend_ps( nz256, m1b, 0x88 );
+		const __m256 tC = _mm256_blend_ps( nz256, m1c, 0x88 );
+
+		outA = _mm256_add_ps( outA, tA );
+		outB = _mm256_add_ps( outB, tB );
+		outC = _mm256_add_ps( outC, tC );
+
+		_mm256_storeu_ps( out +  0, _mm256_permute2f128_ps( outA, outB, 0x20 ) );
+		_mm256_storeu_ps( out +  8, _mm256_permute2f128_ps( outC, outA, 0x30 ) );
+		_mm256_storeu_ps( out + 16, _mm256_permute2f128_ps( outB, outC, 0x31 ) );
+	}
+
+	if( i < numJoints )
+	{
+		const __m128 nz128 = _mm_set_ps( 0.0f, -0.0f, -0.0f, -0.0f );
+		const float* m1 = inJoints1 + ( ptrdiff_t )i * 12;
+		const float* m2 = inJoints2 + ( ptrdiff_t )i * 12;
+		float* out = outJoints + ( ptrdiff_t )i * 12;
+
+		const __m128 m1a = _mm_loadu_ps( m1 + 0 );
+		const __m128 m1b = _mm_loadu_ps( m1 + 4 );
+		const __m128 m1c = _mm_loadu_ps( m1 + 8 );
+
+		const __m128 m2a = _mm_loadu_ps( m2 + 0 );
+		const __m128 m2b = _mm_loadu_ps( m2 + 4 );
+		const __m128 m2c = _mm_loadu_ps( m2 + 8 );
+
+		__m128 outA = _mm_mul_ps( _mm_permute_ps( m1a, 0x00 ), m2a );
+		__m128 outB = _mm_mul_ps( _mm_permute_ps( m1b, 0x00 ), m2a );
+		__m128 outC = _mm_mul_ps( _mm_permute_ps( m1c, 0x00 ), m2a );
+
+		outA = Madd128( _mm_permute_ps( m1a, 0x55 ), m2b, outA );
+		outB = Madd128( _mm_permute_ps( m1b, 0x55 ), m2b, outB );
+		outC = Madd128( _mm_permute_ps( m1c, 0x55 ), m2b, outC );
+
+		outA = Madd128( _mm_permute_ps( m1a, 0xAA ), m2c, outA );
+		outB = Madd128( _mm_permute_ps( m1b, 0xAA ), m2c, outB );
+		outC = Madd128( _mm_permute_ps( m1c, 0xAA ), m2c, outC );
+
+		outA = _mm_add_ps( outA, _mm_blend_ps( nz128, m1a, 0x8 ) );
+		outB = _mm_add_ps( outB, _mm_blend_ps( nz128, m1b, 0x8 ) );
+		outC = _mm_add_ps( outC, _mm_blend_ps( nz128, m1c, 0x8 ) );
+
+		_mm_storeu_ps( out + 0, outA );
+		_mm_storeu_ps( out + 4, outB );
+		_mm_storeu_ps( out + 8, outC );
 	}
 
 	_mm256_zeroupper();

@@ -44,6 +44,7 @@ void SimdAVX2_ConvertJointQuatsToJointMats( float* jointMats, const float* joint
 void SimdAVX2_ConvertJointMatsToJointQuats( float* jointQuats, const float* jointMats, int numJoints );
 void SimdAVX2_TransformJoints( float* jointMats, const int* parents, int firstJoint, int lastJoint );
 void SimdAVX2_UntransformJoints( float* jointMats, const int* parents, int firstJoint, int lastJoint );
+void SimdAVX2_MultiplyJoints( float* outJoints, const float* inJoints1, const float* inJoints2, int numJoints );
 
 #ifdef __cplusplus
 }

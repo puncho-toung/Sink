@@ -26,4 +26,8 @@ bool WriteAnimLibraryGlb( const std::vector<Joint>& skeleton, const std::vector<
 	const std::string& outPath, const GlbWriteOptions& opts, std::string& outErr,
 	std::vector<std::string>* outEmittedClipNames = nullptr );
 
+// Exports a Doom camera animation (.md5camera / .bcanim) to binary GLB 2.0.
+// Input CameraAnimData is expected in Doom Z-up coordinates.
+bool WriteCameraGlb( const CameraAnimData& cam, const std::string& outPath, const GlbWriteOptions& opts, std::string& outErr );
+
 } // namespace gltfconv

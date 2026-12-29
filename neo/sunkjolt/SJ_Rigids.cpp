@@ -28,7 +28,54 @@ void Store( float v[3], Vec3Arg xyz )
 
 bool Bounded( const float v[3], float limit )
 {
-	return std::abs( v[0] ) <= limit && std::abs( v[1] ) <= limit && std::abs( v[2] ) <= limit;
+	return v &&
+		std::isfinite( v[0] ) && std::isfinite( v[1] ) && std::isfinite( v[2] ) &&
+		std::abs( v[0] ) <= limit && std::abs( v[1] ) <= limit && std::abs( v[2] ) <= limit;
+}
+
+bool ValidAxisFinite( const float a[3][3] )
+{
+	for ( int i = 0; i < 3; ++i )
+		for ( int j = 0; j < 3; ++j )
+			if ( !std::isfinite( a[i][j] ) ) return false;
+	return true;
+}
+
+bool ValidPose( const sjColliderEdit_t& e, const char*& poseErr )
+{
+	constexpr float limit = 65504.0f / SJ_METERS;
+	if ( !Bounded( e.origin, limit ) )
+	{
+		poseErr = "pose origin out of bounds";
+		return false;
+	}
+	if ( !ValidAxisFinite( e.axis ) )
+	{
+		poseErr = "pose axis non-unit";
+		return false;
+	}
+	const Vec3 x = Load( e.axis[0] ), y = Load( e.axis[1] ), z = Load( e.axis[2] );
+	if ( !x.IsNormalized( .001f ) || !y.IsNormalized( .001f ) || !z.IsNormalized( .001f ) )
+	{
+		poseErr = "pose axis non-unit";
+		return false;
+	}
+	if ( !( std::abs( x.Dot( y ) ) < .001f ) )
+	{
+		poseErr = "pose axis non-orthogonal";
+		return false;
+	}
+	if ( !x.Cross( y ).IsClose( z, 1.0e-6f ) )
+	{
+		poseErr = "pose axis handedness/cross";
+		return false;
+	}
+	if ( !Mat44( Vec4( x, 0 ), Vec4( y, 0 ), Vec4( z, 0 ), Vec4( 0, 0, 0, 1 ) ).GetQuaternion().Normalized().IsNormalized() )
+	{
+		poseErr = "pose invalid quaternion";
+		return false;
+	}
+	return true;
 }
 
 // Jolt interprets an almost-zero SI tensor as a request for its fallback
@@ -114,7 +161,7 @@ bool idSJColliders::PreflightEdits( const PhysicsSystem& physics, unsigned map,
 	const sjColliderEdit_t* edits, unsigned count, const char*& error, unsigned& failSlot ) const
 {
 	failSlot = ~0u;
-	error = "invalid collider batch";
+	error = "invalid batch header";
 	if ( !map || ( count && !edits ) || count > SJ_CLIP_SLOTS ) return false;
 	unsigned creates = 0, removals = 0;
 	for ( unsigned i = 0; i < count; ++i )
@@ -123,12 +170,14 @@ bool idSJColliders::PreflightEdits( const PhysicsSystem& physics, unsigned map,
 		if ( e.serial < SJ_CLIP_SLOTS || e.serial % SJ_CLIP_SLOTS != e.slot ||
 			 e.shape.map != map || ( i && edits[i - 1].slot >= e.slot ) )
 		{
+			error = "invalid slot serial";
 			failSlot = e.slot;
 			return false;
 		}
 		const slot_t* old = e.slot < slots.size() ? &slots[e.slot] : nullptr;
 		if ( old && e.serial < old->edit.serial )
 		{
+			error = "invalid slot serial";
 			failSlot = e.slot;
 			return false;
 		}
@@ -138,15 +187,14 @@ bool idSJColliders::PreflightEdits( const PhysicsSystem& physics, unsigned map,
 			if ( live ) ++removals;
 			continue;
 		}
-		constexpr float limit = 65504.0f / SJ_METERS;
-		const Vec3 x = Load( e.axis[0] ), y = Load( e.axis[1] ), z = Load( e.axis[2] );
-		const bool validPose = Bounded( e.origin, limit ) &&
-			x.IsNormalized( .001f ) && y.IsNormalized( .001f ) && z.IsNormalized( .001f ) &&
-			x.Cross( y ).IsClose( z, 1.0e-6f ) && ( std::abs( x.Dot( y ) ) < .001f ) &&
-			Mat44( Vec4( x, 0 ), Vec4( y, 0 ), Vec4( z, 0 ), Vec4( 0, 0, 0, 1 ) ).GetQuaternion().Normalized().IsNormalized();
 		if ( e.shape.index > assets.size() || ( !e.contents && e.motion != SJ_RIGID ) || !e.spawn ||
-			 ( e.motion != SJ_FIXED && e.motion != SJ_MOVER && e.motion != SJ_PROXY && e.motion != SJ_RIGID ) ||
-			 !validPose )
+			 ( e.motion != SJ_FIXED && e.motion != SJ_MOVER && e.motion != SJ_PROXY && e.motion != SJ_RIGID ) )
+		{
+			error = "invalid shape/contents/motion";
+			failSlot = e.slot;
+			return false;
+		}
+		if ( !ValidPose( e, error ) )
 		{
 			failSlot = e.slot;
 			return false;
@@ -154,6 +202,7 @@ bool idSJColliders::PreflightEdits( const PhysicsSystem& physics, unsigned map,
 		if ( old && old->edit.serial == e.serial && old->edit.shape.index &&
 			 ( e.spawn != old->edit.spawn || e.shape.index != old->edit.shape.index ) )
 		{
+			error = "immutable shape or spawn changed";
 			failSlot = e.slot;
 			return false;
 		}
@@ -161,6 +210,7 @@ bool idSJColliders::PreflightEdits( const PhysicsSystem& physics, unsigned map,
 		p.create = !live || old->edit.serial != e.serial || old->edit.motion != e.motion;
 		if ( e.motion == SJ_RIGID && !PrepareRigid( e, old, p ) )
 		{
+			error = "invalid rigid input";
 			failSlot = e.slot;
 			return false;
 		}
@@ -188,7 +238,7 @@ sjUpdateResult_t idSJColliders::StepWithRagdolls( idSJWorld& world, idSJRuntime&
 	}
 	if ( !map || !SJ_ValidRate( hz ) || ( count && !edits ) || count > SJ_CLIP_SLOTS )
 	{
-		error = "invalid collider batch";
+		error = "invalid batch header";
 		return { sjUpdateResult_t::Rejected };
 	}
 	if ( count == 0 && stats.rigids == 0 )

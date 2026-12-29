@@ -160,6 +160,22 @@ struct ModelData
 	}
 };
 
+struct CameraFrame
+{
+	Vec3 t = { 0.0f, 0.0f, 0.0f };
+	Quat q = { 0.0f, 0.0f, 0.0f, 1.0f }; // Doom idQuat convention (positive W canonical)
+	float fov = 90.0f;
+};
+
+struct CameraAnimData
+{
+	std::string sourcePath;
+	std::string name;
+	int frameRate = 24;
+	std::vector<int> cuts;
+	std::vector<CameraFrame> frames;
+};
+
 // ============================================================================
 // Math & Coordinate Helpers
 // ============================================================================
@@ -227,8 +243,7 @@ inline Quat CanonicalizePositiveW( Quat q )
 
 inline float CalcDoomQuatW( float x, float y, float z )
 {
-	float t = 1.0f - ( x * x + y * y + z * z );
-	return ( t > 0.0f ) ? std::sqrt( t ) : 0.0f;
+	return std::sqrt( std::fabs( 1.0f - ( x * x + y * y + z * z ) ) );
 }
 
 // blenderToDoomTransform G: v_doom = G * v_gltf = (x_g, -z_g, y_g), det = +1
@@ -401,6 +416,62 @@ inline Quat GltfQuatToDoomQuat( const float g[4] )
 	return CanonicalizePositiveW( { -g[0], -g[1], -g[2], g[3] } );
 }
 
+inline void DoomCamQuatToGltfQuat( const Quat& dq, float outG[4] )
+{
+	const JointMat rDoom = DoomQuatPosToJointMat( NormalizeQuat( dq ), { 0.0f, 0.0f, 0.0f } );
+	const Vec3 fd = { rDoom.m[0], rDoom.m[4], rDoom.m[8] };
+	const Vec3 ld = { rDoom.m[1], rDoom.m[5], rDoom.m[9] };
+	const Vec3 ud = { rDoom.m[2], rDoom.m[6], rDoom.m[10] };
+
+	const Vec3 c0 = DoomToGltfVec3( { -ld.x, -ld.y, -ld.z } );
+	const Vec3 c1 = DoomToGltfVec3( ud );
+	const Vec3 c2 = DoomToGltfVec3( { -fd.x, -fd.y, -fd.z } );
+
+	JointMat rGltf;
+	rGltf.m[0] = c0.x; rGltf.m[1] = c1.x; rGltf.m[2]  = c2.x; rGltf.m[3]  = 0.0f;
+	rGltf.m[4] = c0.y; rGltf.m[5] = c1.y; rGltf.m[6]  = c2.y; rGltf.m[7]  = 0.0f;
+	rGltf.m[8] = c0.z; rGltf.m[9] = c1.z; rGltf.m[10] = c2.z; rGltf.m[11] = 0.0f;
+
+	const Quat dqTmp = JointMatToDoomPose( OrthonormalizeJointMat( rGltf ) ).q;
+	DoomQuatToGltfQuat( dqTmp, outG );
+	const float len = std::sqrt( outG[0] * outG[0] + outG[1] * outG[1] + outG[2] * outG[2] + outG[3] * outG[3] );
+	if( len > 1e-8f && std::isfinite( len ) )
+	{
+		const float inv = 1.0f / len;
+		outG[0] *= inv;
+		outG[1] *= inv;
+		outG[2] *= inv;
+		outG[3] *= inv;
+	}
+	else
+	{
+		outG[0] = 0.0f;
+		outG[1] = 0.0f;
+		outG[2] = 0.0f;
+		outG[3] = 1.0f;
+	}
+}
+
+inline Quat GltfCamQuatToDoomQuat( const float g[4] )
+{
+	const Quat dqTmp = GltfQuatToDoomQuat( g );
+	const JointMat rGltf = DoomQuatPosToJointMat( dqTmp, { 0.0f, 0.0f, 0.0f } );
+	const Vec3 c0 = { rGltf.m[0], rGltf.m[4], rGltf.m[8] };
+	const Vec3 c1 = { rGltf.m[1], rGltf.m[5], rGltf.m[9] };
+	const Vec3 c2 = { rGltf.m[2], rGltf.m[6], rGltf.m[10] };
+
+	const Vec3 fd = GltfToDoomVec3( { -c2.x, -c2.y, -c2.z } );
+	const Vec3 ld = GltfToDoomVec3( { -c0.x, -c0.y, -c0.z } );
+	const Vec3 ud = GltfToDoomVec3( c1 );
+
+	JointMat rDoom;
+	rDoom.m[0] = fd.x; rDoom.m[1] = ld.x; rDoom.m[2]  = ud.x; rDoom.m[3]  = 0.0f;
+	rDoom.m[4] = fd.y; rDoom.m[5] = ld.y; rDoom.m[6]  = ud.y; rDoom.m[7]  = 0.0f;
+	rDoom.m[8] = fd.z; rDoom.m[9] = ld.z; rDoom.m[10] = ud.z; rDoom.m[11] = 0.0f;
+
+	return JointMatToDoomPose( OrthonormalizeJointMat( rDoom ) ).q;
+}
+
 inline float F16toF32( uint16_t x )
 {
 	const int e = ( x & 32767 ) >> 10;
@@ -540,6 +611,21 @@ inline std::string SanitizeGltfName( const std::string& s )
 	return out;
 }
 
+inline std::string TrimAscii( const std::string& s )
+{
+	size_t start = 0;
+	while( start < s.size() && ( s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n' ) )
+	{
+		++start;
+	}
+	size_t end = s.size();
+	while( end > start && ( s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n' ) )
+	{
+		--end;
+	}
+	return s.substr( start, end - start );
+}
+
 inline std::string ToLowerAscii( std::string s )
 {
 	for( char& c : s )
@@ -569,6 +655,13 @@ inline std::string StripExtension( const std::string& p )
 		return p;
 	}
 	return p.substr( 0, dot );
+}
+
+inline std::string BaseStem( const std::string& p )
+{
+	const std::string noExt = StripExtension( p );
+	const size_t slash = noExt.find_last_of( "/\\" );
+	return ( slash == std::string::npos ) ? noExt : noExt.substr( slash + 1 );
 }
 
 inline bool EndsWithNoCase( const std::string& s, const std::string& suffix )

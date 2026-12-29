@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <unordered_map>
 
 namespace gltfconv
@@ -741,6 +743,262 @@ bool LoadMd5AnimText( const std::vector<uint8_t>& bytes, const std::string& sour
 			outClip.framePoses[static_cast<size_t>( f ) * static_cast<size_t>( numJoints ) + static_cast<size_t>( j )] = p;
 		}
 	}
+	return true;
+}
+
+// ============================================================================
+// MD5Camera (Version 10)
+// ============================================================================
+
+bool LoadMd5CameraText( const std::vector<uint8_t>& bytes, const std::string& sourcePath, CameraAnimData& outCam, std::string& outErr )
+{
+	outCam = CameraAnimData{};
+
+	static constexpr int kMaxFrameRate = 1000;
+	static constexpr int kMaxFrames = 1000000;
+
+	auto fail = [&]( const std::string& msg ) -> bool
+	{
+		outCam = CameraAnimData{};
+		outErr = msg;
+		return false;
+	};
+
+	auto parseStrictInt = []( const std::string& tok, int& out ) -> bool
+	{
+		if( tok.empty() ) return false;
+		errno = 0;
+		char* end = nullptr;
+		const long long v = std::strtoll( tok.c_str(), &end, 10 );
+		if( errno == ERANGE || end == tok.c_str() || *end != '\0' ) return false;
+		if( v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max() ) return false;
+		out = static_cast<int>( v );
+		return true;
+	};
+
+	auto parseStrictFloat = []( const std::string& tok, float& out ) -> bool
+	{
+		if( tok.empty() ) return false;
+		char* end = nullptr;
+		const float v = std::strtof( tok.c_str(), &end );
+		if( end == tok.c_str() || *end != '\0' || !std::isfinite( v ) ) return false;
+		out = v;
+		return true;
+	};
+
+	TextScanner sc( bytes.data(), bytes.size() );
+	auto nextStrictInt = [&]( int& out ) -> bool
+	{
+		std::string t;
+		return sc.NextToken( t ) && parseStrictInt( t, out );
+	};
+	auto nextStrictFloat = [&]( float& out ) -> bool
+	{
+		std::string t;
+		return sc.NextToken( t ) && parseStrictFloat( t, out );
+	};
+
+	bool hasVersion = false;
+	bool hasCommandline = false;
+	bool hasNumFrames = false;
+	bool hasFrameRate = false;
+	bool hasNumCuts = false;
+	bool hasCuts = false;
+	bool hasCamera = false;
+
+	int version = 0;
+	int numFrames = 0;
+	int frameRate = 0;
+	int numCuts = 0;
+
+	std::string tok;
+	while( sc.NextToken( tok ) )
+	{
+		if( tok == "MD5Version" )
+		{
+			if( hasVersion )
+			{
+				return fail( "Duplicate MD5Camera MD5Version: " + sourcePath );
+			}
+			if( !nextStrictInt( version ) || version != 10 )
+			{
+				return fail( "Unsupported MD5Camera version: " + sourcePath );
+			}
+			hasVersion = true;
+		}
+		else if( tok == "commandline" )
+		{
+			if( hasCommandline )
+			{
+				return fail( "Duplicate MD5Camera commandline: " + sourcePath );
+			}
+			if( !sc.NextToken( tok ) )
+			{
+				return fail( "Truncated MD5Camera commandline: " + sourcePath );
+			}
+			hasCommandline = true;
+		}
+		else if( tok == "numFrames" )
+		{
+			if( hasNumFrames )
+			{
+				return fail( "Duplicate MD5Camera numFrames: " + sourcePath );
+			}
+			if( !nextStrictInt( numFrames ) || numFrames <= 0 || numFrames > kMaxFrames )
+			{
+				return fail( "Invalid MD5Camera numFrames: " + sourcePath );
+			}
+			hasNumFrames = true;
+		}
+		else if( tok == "frameRate" )
+		{
+			if( hasFrameRate )
+			{
+				return fail( "Duplicate MD5Camera frameRate: " + sourcePath );
+			}
+			if( !nextStrictInt( frameRate ) || frameRate <= 0 || frameRate > kMaxFrameRate )
+			{
+				return fail( "Invalid MD5Camera frameRate: " + sourcePath );
+			}
+			hasFrameRate = true;
+		}
+		else if( tok == "numCuts" )
+		{
+			if( hasNumCuts )
+			{
+				return fail( "Duplicate MD5Camera numCuts: " + sourcePath );
+			}
+			if( !nextStrictInt( numCuts ) || numCuts < 0 || numCuts > kMaxFrames )
+			{
+				return fail( "Invalid MD5Camera numCuts: " + sourcePath );
+			}
+			hasNumCuts = true;
+		}
+		else if( tok == "cuts" )
+		{
+			if( hasCuts )
+			{
+				return fail( "Duplicate MD5Camera cuts block: " + sourcePath );
+			}
+			if( !hasNumFrames || !hasNumCuts || numCuts > numFrames )
+			{
+				return fail( "Invalid MD5Camera cuts header: " + sourcePath );
+			}
+			if( !sc.Expect( "{", outErr ) )
+			{
+				outCam = CameraAnimData{};
+				return false;
+			}
+			outCam.cuts.clear();
+			outCam.cuts.reserve( std::min<size_t>( static_cast<size_t>( numCuts ), bytes.size() / 2 + 1 ) );
+			for( int i = 0; i < numCuts; ++i )
+			{
+				int cut = 0;
+				if( !nextStrictInt( cut ) )
+				{
+					return fail( "Truncated MD5Camera cuts block: " + sourcePath );
+				}
+				if( cut < 1 || cut >= numFrames )
+				{
+					return fail( "Invalid MD5Camera cut index " + std::to_string( cut ) + ": " + sourcePath );
+				}
+				if( i > 0 && cut <= outCam.cuts[static_cast<size_t>( i - 1 )] )
+				{
+					return fail( "Non-ascending MD5Camera cut index " + std::to_string( cut ) + ": " + sourcePath );
+				}
+				outCam.cuts.push_back( cut );
+			}
+			if( !sc.Expect( "}", outErr ) )
+			{
+				outCam = CameraAnimData{};
+				return false;
+			}
+			hasCuts = true;
+		}
+		else if( tok == "camera" )
+		{
+			if( hasCamera )
+			{
+				return fail( "Duplicate MD5Camera camera block: " + sourcePath );
+			}
+			if( !hasNumFrames )
+			{
+				return fail( "MD5Camera camera block before numFrames: " + sourcePath );
+			}
+			if( !sc.Expect( "{", outErr ) )
+			{
+				outCam = CameraAnimData{};
+				return false;
+			}
+			outCam.frames.clear();
+			outCam.frames.reserve( std::min<size_t>( static_cast<size_t>( numFrames ), bytes.size() / 16 + 1 ) );
+			for( int i = 0; i < numFrames; ++i )
+			{
+				Vec3 t;
+				Vec3 qv;
+				float fov = 0.0f;
+				if( !sc.Expect( "(", outErr ) ||
+					!nextStrictFloat( t.x ) || !nextStrictFloat( t.y ) || !nextStrictFloat( t.z ) ||
+					!sc.Expect( ")", outErr ) ||
+					!sc.Expect( "(", outErr ) ||
+					!nextStrictFloat( qv.x ) || !nextStrictFloat( qv.y ) || !nextStrictFloat( qv.z ) ||
+					!sc.Expect( ")", outErr ) ||
+					!nextStrictFloat( fov ) )
+				{
+					if( outErr.empty() )
+					{
+						outErr = "Invalid or truncated MD5Camera frame " + std::to_string( i ) + ": " + sourcePath;
+					}
+					outCam = CameraAnimData{};
+					return false;
+				}
+				if( fov < 1.0f || fov > 179.0f )
+				{
+					return fail( "Out-of-range MD5Camera FOV " + std::to_string( fov ) + " at frame " + std::to_string( i ) + ": " + sourcePath );
+				}
+				CameraFrame cf;
+				cf.t = t;
+				cf.q = CanonicalizePositiveW( { qv.x, qv.y, qv.z, CalcDoomQuatW( qv.x, qv.y, qv.z ) } );
+				cf.fov = fov;
+				outCam.frames.push_back( cf );
+			}
+			if( !sc.Expect( "}", outErr ) )
+			{
+				outCam = CameraAnimData{};
+				return false;
+			}
+			hasCamera = true;
+		}
+		else
+		{
+			return fail( "Unexpected token '" + tok + "' in MD5Camera: " + sourcePath );
+		}
+	}
+
+	if( !hasVersion || version != 10 )
+	{
+		return fail( "Missing MD5Version 10 in MD5Camera: " + sourcePath );
+	}
+	if( !hasNumFrames || !hasFrameRate || !hasNumCuts || !hasCamera )
+	{
+		return fail( "Incomplete MD5Camera structure: " + sourcePath );
+	}
+	if( numCuts > numFrames )
+	{
+		return fail( "Invalid MD5Camera numCuts > numFrames: " + sourcePath );
+	}
+	if( numCuts > 0 && ( !hasCuts || outCam.cuts.size() != static_cast<size_t>( numCuts ) ) )
+	{
+		return fail( "Missing MD5Camera cuts block: " + sourcePath );
+	}
+	if( outCam.frames.size() != static_cast<size_t>( numFrames ) )
+	{
+		return fail( "MD5Camera frame count mismatch: " + sourcePath );
+	}
+
+	outCam.sourcePath = sourcePath;
+	outCam.name = BaseStem( sourcePath );
+	outCam.frameRate = frameRate;
 	return true;
 }
 

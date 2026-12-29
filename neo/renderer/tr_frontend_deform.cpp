@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "precompiled.h"
 #pragma hdrstop
 
+#include <mutex>
+
 #include "RenderCommon.h"
 #include "Model_local.h"
 
@@ -63,6 +65,62 @@ static drawSurf_t* R_FinishDeform( drawSurf_t* surf, srfTriangles_t* newTri, con
 
 /*
 =====================
+R_AutospriteShouldWarn
+
+Thread-safe, O(1)-bounded, zero-heap-allocation deduplication cache for
+R_AutospriteDeform warnings (R_DeformDrawSurf can execute concurrently on
+parallel R_AddSingleModel frontend worker threads).
+=====================
+*/
+enum autospriteWarnKind_t : uint8
+{
+	AUTOSPRITE_WARN_NONE = 0,
+	AUTOSPRITE_WARN_ODD_VERTS = 1,
+	AUTOSPRITE_WARN_ODD_INDEXES = 2
+};
+
+struct autospriteWarnEntry_t
+{
+	const idMaterial*		material;
+	int						numVerts;
+	int						numIndexes;
+	uint8					kind;
+};
+
+static bool R_AutospriteShouldWarn( const idMaterial* material, int numVerts, int numIndexes, uint8 kind )
+{
+	static const int MAX_ENTRIES = 256;
+	static std::mutex warnMutex;
+	static autospriteWarnEntry_t entries[MAX_ENTRIES] = {};
+	static int entryCount = 0;
+	static int nextSlot = 0;
+
+	std::lock_guard<std::mutex> lock( warnMutex );
+	for( int i = 0; i < entryCount; i++ )
+	{
+		const autospriteWarnEntry_t& e = entries[i];
+		if( e.kind == kind && e.material == material &&
+				e.numVerts == numVerts && e.numIndexes == numIndexes )
+		{
+			return false;
+		}
+	}
+
+	entries[nextSlot].material = material;
+	entries[nextSlot].numVerts = numVerts;
+	entries[nextSlot].numIndexes = numIndexes;
+	entries[nextSlot].kind = kind;
+
+	nextSlot = ( nextSlot + 1 ) % MAX_ENTRIES;
+	if( entryCount < MAX_ENTRIES )
+	{
+		entryCount++;
+	}
+	return true;
+}
+
+/*
+=====================
 R_AutospriteDeform
 
 Assuming all the triangles for this shader are independant
@@ -76,13 +134,21 @@ static drawSurf_t* R_AutospriteDeform( drawSurf_t* surf )
 	if( srcTri->numVerts & 3 )
 	{
 #if !defined( ID_RETAIL )
-		common->Warning( "R_AutospriteDeform: shader had odd vertex count" );
+		if( R_AutospriteShouldWarn( surf->material, srcTri->numVerts, srcTri->numIndexes, AUTOSPRITE_WARN_ODD_VERTS ) )
+		{
+			common->Warning( "R_AutospriteDeform: shader '%s' had odd vertex count (%d verts, %d indexes)",
+							 surf->material != NULL ? surf->material->GetName() : "<null>", srcTri->numVerts, srcTri->numIndexes );
+		}
 #endif
 		return NULL;
 	}
 	if( srcTri->numIndexes != ( srcTri->numVerts >> 2 ) * 6 )
 	{
-		common->Warning( "R_AutospriteDeform: autosprite had odd index count" );
+		if( R_AutospriteShouldWarn( surf->material, srcTri->numVerts, srcTri->numIndexes, AUTOSPRITE_WARN_ODD_INDEXES ) )
+		{
+			common->Warning( "R_AutospriteDeform: autosprite '%s' had odd index count (%d verts, %d indexes)",
+							 surf->material != NULL ? surf->material->GetName() : "<null>", srcTri->numVerts, srcTri->numIndexes );
+		}
 		return NULL;
 	}
 

@@ -112,6 +112,8 @@ public:
 	void					Spawn();
 	virtual void			GetViewParms( renderView_t* view );
 
+	static bool				CookBinaryFromGltf( const char* gltfSpec, bool force, idStr* outErr = NULL );
+
 private:
 	int						threadNum;
 	idVec3					offset;
@@ -133,7 +135,7 @@ private:
 	void					Event_SetCallback();
 	void					Event_Activate( idEntity* activator );
 
-	void					gltfLoadAnim( idStr gltfFileName, idStr animName );
+	void					gltfLoadAnim( const idStr& gltfFileName, const idStr& animName, const idStr& cameraNodeName );
 	bool					WriteBinaryCamAnim( idFile* file, ID_TIME_T sourceTimeStamp, uint64 sourceLength ) const;
 	bool					LoadBinaryCamAnim( idFile* file,
 											   const char* generatedRelPath,

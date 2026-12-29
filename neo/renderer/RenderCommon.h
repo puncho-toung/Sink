@@ -3292,7 +3292,19 @@ void				R_RemoveDegenerateTriangles( srfTriangles_t* tri );
 void				R_RemoveUnusedVerts( srfTriangles_t* tri );
 void				R_RangeCheckIndexes( const srfTriangles_t* tri );
 void				R_CreateVertexNormals( srfTriangles_t* tri );		// also called by dmap
-void				R_CleanupTriangles( srfTriangles_t* tri, bool createNormals, bool identifySilEdges, bool useUnsmoothedTangents, bool useMikktspace );
+// Quad-based deforms (DFRM_SPRITE / DFRM_TUBE) require numVerts % 4 == 0 and numIndexes == (numVerts >> 2) * 6,
+// so mirrored-UV vertex splitting must be skipped on those surfaces to preserve quad topology.
+ID_INLINE bool R_DeformSkipsMirroredVertSplit( const idMaterial* shader )
+{
+	if( shader == NULL )
+	{
+		return false;
+	}
+	const deform_t deform = shader->Deform();
+	return ( deform == DFRM_SPRITE || deform == DFRM_TUBE );
+}
+
+void				R_CleanupTriangles( srfTriangles_t* tri, bool createNormals, bool identifySilEdges, bool useUnsmoothedTangents, bool useMikktspace, bool skipMirroredVertSplit = false );
 void				R_DeriveAreaTangents( idRenderModel* model );	// track F ( F7e ): a world area's tangents across its surfaces
 void				R_CountAreaTangentSeams( const idRenderModel* model, int* numCopies, int* numDiffer );	// track F ( F7e ): for r_areaTangentsLog
 void				R_ReverseTriangles( srfTriangles_t* tri );
@@ -3304,7 +3316,7 @@ srfTriangles_t* 	R_MergeTriangles( const srfTriangles_t* tri1, const srfTriangle
 // WP-G1 ( Track G-Core ): 32-bit staging weld/mirror/MikkTSpace -> lossless <=65,535-vert R16_UINT chunks
 void				R_FinalizeStagingTrianglesToChunks( idList<idDrawVert, TAG_MODEL>& verts, idList<int, TAG_MODEL>& indexes,
 		bool generateNormals, bool useUnsmoothedTangents, bool useMikktspace, bool fastLoad,
-		const idMaterial* shader, idRenderModel* outModel, int& nextSurfId );
+		const idMaterial* shader, idRenderModel* outModel, int& nextSurfId, bool skipMirroredVertSplit = false );
 
 // if the deformed verts have significant enough texture coordinate changes to reverse the texture
 // polarity of a triangle, the tangents will be incorrect
@@ -3402,7 +3414,7 @@ struct deformInfo_t
 
 // if outputVertexes is not NULL, it will point to a newly allocated set of verts that includes the mirrored ones
 deformInfo_t* 		R_BuildDeformInfo( int numVerts, const idDrawVert* verts, int numIndexes, const int* indexes,
-									   bool useUnsmoothedTangents );
+									   bool useUnsmoothedTangents, bool skipMirroredVertSplit = false );
 void				R_CreateDeformStaticVertices( deformInfo_t* deform, nvrhi::ICommandList* commandList );
 void				R_FreeDeformInfo( deformInfo_t* deformInfo );
 int					R_DeformInfoMemoryUsed( deformInfo_t* deformInfo );

@@ -969,6 +969,76 @@ void TestUntransformJoints()
 
 /*
 ============
+TestMultiplyJoints
+============
+*/
+void TestMultiplyJoints()
+{
+	int i;
+	TIME_TYPE start, end, bestClocksGeneric, bestClocksSIMD;
+	idTempArray< idJointMat > inJoints1( COUNT );
+	idTempArray< idJointMat > inJoints2( COUNT );
+	idTempArray< idJointMat > outJoints1( COUNT );
+	idTempArray< idJointMat > outJoints2( COUNT );
+	const char* result;
+
+	idRandom srnd( RANDOM_SEED );
+
+	for( i = 0; i < COUNT; i++ )
+	{
+		idAngles angles;
+		idVec3 v;
+		angles[0] = srnd.CRandomFloat() * 180.0f;
+		angles[1] = srnd.CRandomFloat() * 180.0f;
+		angles[2] = srnd.CRandomFloat() * 180.0f;
+		inJoints1[i].SetRotation( angles.ToMat3() );
+		v[0] = srnd.CRandomFloat() * 10.0f;
+		v[1] = srnd.CRandomFloat() * 10.0f;
+		v[2] = srnd.CRandomFloat() * 10.0f;
+		inJoints1[i].SetTranslation( v );
+
+		angles[0] = srnd.CRandomFloat() * 180.0f;
+		angles[1] = srnd.CRandomFloat() * 180.0f;
+		angles[2] = srnd.CRandomFloat() * 180.0f;
+		inJoints2[i].SetRotation( angles.ToMat3() );
+		v[0] = srnd.CRandomFloat() * 10.0f;
+		v[1] = srnd.CRandomFloat() * 10.0f;
+		v[2] = srnd.CRandomFloat() * 10.0f;
+		inJoints2[i].SetTranslation( v );
+	}
+
+	bestClocksGeneric = 0;
+	for( i = 0; i < NUMTESTS; i++ )
+	{
+		StartRecordTime( start );
+		p_generic->MultiplyJoints( outJoints1.Ptr(), inJoints1.Ptr(), inJoints2.Ptr(), COUNT );
+		StopRecordTime( end );
+		GetBest( start, end, bestClocksGeneric );
+	}
+	PrintClocks( "generic->MultiplyJoints()", COUNT, bestClocksGeneric );
+
+	bestClocksSIMD = 0;
+	for( i = 0; i < NUMTESTS; i++ )
+	{
+		StartRecordTime( start );
+		p_simd->MultiplyJoints( outJoints2.Ptr(), inJoints1.Ptr(), inJoints2.Ptr(), COUNT );
+		StopRecordTime( end );
+		GetBest( start, end, bestClocksSIMD );
+	}
+
+	for( i = 0; i < COUNT; i++ )
+	{
+		if( memcmp( &outJoints1[i], &outJoints2[i], sizeof( idJointMat ) ) != 0 )
+		{
+			break;
+		}
+	}
+	result = ( i >= COUNT ) ? "ok" : S_COLOR_RED"X";
+	PrintClocks( va( "   simd->MultiplyJoints() %s", result ), COUNT, bestClocksSIMD, bestClocksGeneric );
+}
+
+/*
+============
 TestMath
 ============
 */
@@ -1491,6 +1561,7 @@ void idSIMD::Test_f( const idCmdArgs& args )
 	TestConvertJointMatsToJointQuats();
 	TestTransformJoints();
 	TestUntransformJoints();
+	TestMultiplyJoints();
 
 	idLib::common->Printf( "====================================\n" );
 
@@ -1530,12 +1601,13 @@ enum parityKernel_t
 	PARITY_TRANSFORM_JOINTS,
 	PARITY_UNTRANSFORM_JOINTS,
 	PARITY_MATS_TO_QUATS,
+	PARITY_MULTIPLY_JOINTS,
 	NUM_PARITY_KERNELS
 };
 
 static const char* parityKernelNames[NUM_PARITY_KERNELS] =
 {
-	"BlendJoints", "ConvertJointQuatsToJointMats", "TransformJoints", "UntransformJoints", "ConvertJointMatsToJointQuats"
+	"BlendJoints", "ConvertJointQuatsToJointMats", "TransformJoints", "UntransformJoints", "ConvertJointMatsToJointQuats", "MultiplyJoints"
 };
 
 // what the kernels read
@@ -1550,6 +1622,7 @@ struct parityPose_t
 	int				numJoints;
 	int				numIndexes;
 	int				firstJoint;
+	int				multiplyAlias;
 	float			lerp;
 };
 
@@ -1567,6 +1640,7 @@ static void ParityRandomPose( parityPose_t& pose, idRandom2& random, const int n
 	pose.numJoints = numJoints;
 	pose.numIndexes = 0;
 	pose.firstJoint = firstJoint;
+	pose.multiplyAlias = 0;
 	pose.lerp = lerp;
 
 	for( int i = 0; i < numJoints; i++ )
@@ -1647,6 +1721,17 @@ static void ParityPrepareKernel( const int kernel, const parityPose_t& pose, idJ
 	{
 		memcpy( mats, pose.modelMats, pose.numJoints * sizeof( mats[0] ) );
 	}
+	else if( kernel == PARITY_MULTIPLY_JOINTS )
+	{
+		if( pose.multiplyAlias == 1 || pose.multiplyAlias == 4 )
+		{
+			memcpy( mats, pose.modelMats, pose.numJoints * sizeof( mats[0] ) );
+		}
+		else if( pose.multiplyAlias == 2 )
+		{
+			memcpy( mats, pose.localMats, pose.numJoints * sizeof( mats[0] ) );
+		}
+	}
 }
 
 /*
@@ -1672,6 +1757,28 @@ static void ParityRunKernel( idSIMDProcessor* simd, const int kernel, const pari
 			break;
 		case PARITY_MATS_TO_QUATS:
 			simd->ConvertJointMatsToJointQuats( quats, pose.modelMats, pose.numJoints );
+			break;
+		case PARITY_MULTIPLY_JOINTS:
+			if( pose.multiplyAlias == 1 )
+			{
+				simd->MultiplyJoints( mats, mats, pose.localMats, pose.numJoints );
+			}
+			else if( pose.multiplyAlias == 2 )
+			{
+				simd->MultiplyJoints( mats, pose.modelMats, mats, pose.numJoints );
+			}
+			else if( pose.multiplyAlias == 3 )
+			{
+				simd->MultiplyJoints( mats, pose.modelMats, pose.modelMats, pose.numJoints );
+			}
+			else if( pose.multiplyAlias == 4 )
+			{
+				simd->MultiplyJoints( mats, mats, mats, pose.numJoints );
+			}
+			else
+			{
+				simd->MultiplyJoints( mats, pose.modelMats, pose.localMats, pose.numJoints );
+			}
 			break;
 	}
 }
@@ -1725,6 +1832,7 @@ void idSIMD::ParityTest_f( const idCmdArgs& args )
 		const int numJoints = 1 + i % PARITY_MAX_JOINTS;
 		const int firstJoint = ( random.RandomInt( 2 ) == 0 ) ? 0 : random.RandomInt( numJoints );
 		ParityRandomPose( poses[0], random, numJoints, firstJoint, lerps[i % numLerps], false );
+		poses[0].multiplyAlias = i % 5;
 
 		for( int kernel = 0; kernel < NUM_PARITY_KERNELS; kernel++ )
 		{
@@ -1752,6 +1860,52 @@ void idSIMD::ParityTest_f( const idCmdArgs& args )
 					if( memcmp( &expected[j], &result[j], sizeof( float ) ) != 0 )
 					{
 						numOtherBits[mode][kernel]++;
+					}
+				}
+			}
+		}
+	}
+
+	// Sparse signed-zero (-0.0f) and +4-byte unaligned pointer parity torture for MultiplyJoints
+	{
+		static const int EDGE_JOINTS = 17;
+		static const int EDGE_FLOATS = EDGE_JOINTS * 12;
+		idTempArray< float > rawA( EDGE_FLOATS + 4 );
+		idTempArray< float > rawB( EDGE_FLOATS + 4 );
+		idTempArray< float > rawRef( EDGE_FLOATS + 4 );
+		idTempArray< float > rawGot( EDGE_FLOATS + 4 );
+		for( int off = 0; off < 2; off++ )
+		{
+			const int shift = off; // 0 = 16-byte aligned, 1 = +4-byte unaligned
+			float* pA = rawA.Ptr() + shift;
+			float* pB = rawB.Ptr() + shift;
+			float* pRef = rawRef.Ptr() + shift;
+			float* pGot = rawGot.Ptr() + shift;
+			for( int f = 0; f < EDGE_FLOATS; f++ )
+			{
+				const int pat = ( f + off * 7 ) % 6;
+				pA[f] = ( pat == 0 ) ? -0.0f : ( pat == 1 ) ? 0.0f : ( pat == 2 ) ? -1.0f : ( pat == 3 ) ? 1.0f : ( pat == 4 ) ? -0.0f : 0.5f;
+				pB[f] = ( pat == 0 ) ? 0.0f : ( pat == 1 ) ? -0.0f : ( pat == 2 ) ? 0.0f : ( pat == 3 ) ? -0.0f : ( pat == 4 ) ? 1.0f : -0.5f;
+			}
+			idJointMat* jmA = reinterpret_cast<idJointMat*>( pA );
+			idJointMat* jmB = reinterpret_cast<idJointMat*>( pB );
+			idJointMat* jmRef = reinterpret_cast<idJointMat*>( pRef );
+			idJointMat* jmGot = reinterpret_cast<idJointMat*>( pGot );
+			generic->MultiplyJoints( jmRef, jmA, jmB, EDGE_JOINTS );
+			numValues[PARITY_MULTIPLY_JOINTS] += EDGE_FLOATS;
+			for( int mode = 1; mode < numModes; mode++ )
+			{
+				modes[mode]->MultiplyJoints( jmGot, jmA, jmB, EDGE_JOINTS );
+				for( int j = 0; j < EDGE_FLOATS; j++ )
+				{
+					const float error = idMath::Fabs( pRef[j] - pGot[j] );
+					if( error > worst[mode][PARITY_MULTIPLY_JOINTS] )
+					{
+						worst[mode][PARITY_MULTIPLY_JOINTS] = error;
+					}
+					if( memcmp( &pRef[j], &pGot[j], sizeof( float ) ) != 0 )
+					{
+						numOtherBits[mode][PARITY_MULTIPLY_JOINTS]++;
 					}
 				}
 			}

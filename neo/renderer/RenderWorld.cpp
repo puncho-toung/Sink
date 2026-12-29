@@ -3112,23 +3112,61 @@ bool idRenderWorldLocal::ModelTraceReadOnly( modelTrace_t& trace, qhandle_t enti
 		const int numModelJoints = baseModel->NumJoints();
 		const uint64 curPose = R_ReadEntityPoseVersion( refEnt );
 
-		bool collisionSurface = false;
-		for( int i = 0; i < numTraceSurfaces; i++ )
+		const bool hasRemap = ( refEnt->customSkin != NULL || refEnt->customShader != NULL );
+		struct cachedTraceSurf_t
 		{
-			traceSurface_t ts;
-			if( !baseModel->GetTraceSurface( i, ts ) )
+			traceSurface_t		ts;
+			const idMaterial*	shader;
+			int					surfIndex;
+		};
+		static const int STACK_TRACE_SURFS = 32;
+		cachedTraceSurf_t cachedSurfs[STACK_TRACE_SURFS];
+		const bool useSurfCache = ( numTraceSurfaces <= STACK_TRACE_SURFS );
+		int numCached = 0;
+
+		bool collisionSurface = false;
+		if( useSurfCache )
+		{
+			for( int i = 0; i < numTraceSurfaces; i++ )
 			{
-				continue;
+				traceSurface_t& ts = cachedSurfs[numCached].ts;
+				if( !baseModel->GetTraceSurface( i, ts ) )
+				{
+					continue;
+				}
+				const idMaterial* shader = hasRemap ? R_RemapShaderBySkin( ts.shader, refEnt->customSkin, refEnt->customShader ) : ts.shader;
+				if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+				{
+					continue;
+				}
+				if( shader->GetSurfaceFlags() & SURF_COLLISION )
+				{
+					collisionSurface = true;
+				}
+				cachedSurfs[numCached].shader = shader;
+				cachedSurfs[numCached].surfIndex = i;
+				numCached++;
 			}
-			const idMaterial* shader = R_RemapShaderBySkin( ts.shader, refEnt->customSkin, refEnt->customShader );
-			if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+		}
+		else
+		{
+			for( int i = 0; i < numTraceSurfaces; i++ )
 			{
-				continue;
-			}
-			if( shader->GetSurfaceFlags() & SURF_COLLISION )
-			{
-				collisionSurface = true;
-				break;
+				traceSurface_t ts;
+				if( !baseModel->GetTraceSurface( i, ts ) )
+				{
+					continue;
+				}
+				const idMaterial* shader = hasRemap ? R_RemapShaderBySkin( ts.shader, refEnt->customSkin, refEnt->customShader ) : ts.shader;
+				if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+				{
+					continue;
+				}
+				if( shader->GetSurfaceFlags() & SURF_COLLISION )
+				{
+					collisionSurface = true;
+					break;
+				}
 			}
 		}
 
@@ -3165,19 +3203,33 @@ bool idRenderWorldLocal::ModelTraceReadOnly( modelTrace_t& trace, qhandle_t enti
 		} heapScratch;
 		idVec3 stackPositions[2048];
 
-		for( int i = 0; i < numTraceSurfaces; i++ )
+		const int pass2Count = useSurfCache ? numCached : numTraceSurfaces;
+		for( int idx = 0; idx < pass2Count; idx++ )
 		{
-			traceSurface_t ts;
-			if( !baseModel->GetTraceSurface( i, ts ) )
+			traceSurface_t fetchedTs;
+			const traceSurface_t* tsPtr = NULL;
+			const idMaterial* shader = NULL;
+			int surfIndex = idx;
+			if( useSurfCache )
 			{
-				continue;
+				tsPtr = &cachedSurfs[idx].ts;
+				shader = cachedSurfs[idx].shader;
+				surfIndex = cachedSurfs[idx].surfIndex;
 			}
-
-			const idMaterial* shader = R_RemapShaderBySkin( ts.shader, refEnt->customSkin, refEnt->customShader );
-			if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+			else
 			{
-				continue;
+				if( !baseModel->GetTraceSurface( idx, fetchedTs ) )
+				{
+					continue;
+				}
+				shader = hasRemap ? R_RemapShaderBySkin( fetchedTs.shader, refEnt->customSkin, refEnt->customShader ) : fetchedTs.shader;
+				if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+				{
+					continue;
+				}
+				tsPtr = &fetchedTs;
 			}
+			const traceSurface_t& ts = *tsPtr;
 
 			if( collisionSurface )
 			{
@@ -3200,7 +3252,7 @@ bool idRenderWorldLocal::ModelTraceReadOnly( modelTrace_t& trace, qhandle_t enti
 			if( allowCache )
 			{
 				traceSkinPin_t pin;
-				bool havePos = R_TraceSkinCache_TryPinSurface( def, baseModel, curPose, i, ts.numVerts, pin );
+				bool havePos = R_TraceSkinCache_TryPinSurface( def, baseModel, curPose, surfIndex, ts.numVerts, pin );
 				if( havePos )
 				{
 					if( r_traceSurfaceCull.GetBool() && pin.hasBounds &&
@@ -3214,7 +3266,7 @@ bool idRenderWorldLocal::ModelTraceReadOnly( modelTrace_t& trace, qhandle_t enti
 					if( r_traceSurfaceCull.GetBool() )
 					{
 						idBounds surfBounds;
-						if( baseModel->TraceSurfaceBounds( i, refEnt, surfBounds ) )
+						if( baseModel->TraceSurfaceBounds( surfIndex, refEnt, surfBounds ) )
 						{
 							if( !R_RaySegmentIntersectsBounds( localStart, localEnd, surfBounds, cullMargin, trace.fraction ) )
 							{
@@ -3223,7 +3275,7 @@ bool idRenderWorldLocal::ModelTraceReadOnly( modelTrace_t& trace, qhandle_t enti
 						}
 					}
 					const idJointMat* sm = ensureSkinMats();
-					havePos = R_TraceSkinCache_AcquireSurface( def, baseModel, curPose, i, ts.verts, ts.numVerts, sm, numModelJoints, pin );
+					havePos = R_TraceSkinCache_AcquireSurface( def, baseModel, curPose, surfIndex, ts.verts, ts.numVerts, sm, numModelJoints, pin );
 					if( havePos && r_traceSurfaceCull.GetBool() && pin.hasBounds &&
 						!R_RaySegmentIntersectsBounds( localStart, localEnd, pin.bounds, cullMargin, trace.fraction ) )
 					{
@@ -3241,7 +3293,7 @@ bool idRenderWorldLocal::ModelTraceReadOnly( modelTrace_t& trace, qhandle_t enti
 				if( r_traceSurfaceCull.GetBool() )
 				{
 					idBounds surfBounds;
-					if( baseModel->TraceSurfaceBounds( i, refEnt, surfBounds ) )
+					if( baseModel->TraceSurfaceBounds( surfIndex, refEnt, surfBounds ) )
 					{
 						if( !R_RaySegmentIntersectsBounds( localStart, localEnd, surfBounds, cullMargin, trace.fraction ) )
 						{
@@ -3450,24 +3502,62 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 	{
 		const uint64 curPose = R_ReadEntityPoseVersion( refEnt );
 
+		const bool hasRemap = ( refEnt->customSkin != NULL || refEnt->customShader != NULL );
+		struct cachedTraceSurf_t
+		{
+			traceSurface_t		ts;
+			const idMaterial*	shader;
+			int					surfIndex;
+		};
+		static const int STACK_TRACE_SURFS = 32;
+		cachedTraceSurf_t cachedSurfs[STACK_TRACE_SURFS];
+		const bool useSurfCache = ( numTraceSurfaces <= STACK_TRACE_SURFS );
+		int numCached = 0;
+
 		// Pre-pass: match InstantiateDynamicModel nodraw filtering and detect explicit SURF_COLLISION surfaces
 		bool collisionSurface = false;
-		for( int i = 0; i < numTraceSurfaces; i++ )
+		if( useSurfCache )
 		{
-			traceSurface_t ts;
-			if( !baseModel->GetTraceSurface( i, ts ) )
+			for( int i = 0; i < numTraceSurfaces; i++ )
 			{
-				continue;
+				traceSurface_t& ts = cachedSurfs[numCached].ts;
+				if( !baseModel->GetTraceSurface( i, ts ) )
+				{
+					continue;
+				}
+				const idMaterial* shader = hasRemap ? R_RemapShaderBySkin( ts.shader, refEnt->customSkin, refEnt->customShader ) : ts.shader;
+				if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+				{
+					continue;
+				}
+				if( shader->GetSurfaceFlags() & SURF_COLLISION )
+				{
+					collisionSurface = true;
+				}
+				cachedSurfs[numCached].shader = shader;
+				cachedSurfs[numCached].surfIndex = i;
+				numCached++;
 			}
-			const idMaterial* shader = R_RemapShaderBySkin( ts.shader, def->parms.customSkin, def->parms.customShader );
-			if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+		}
+		else
+		{
+			for( int i = 0; i < numTraceSurfaces; i++ )
 			{
-				continue;
-			}
-			if( shader->GetSurfaceFlags() & SURF_COLLISION )
-			{
-				collisionSurface = true;
-				break;
+				traceSurface_t ts;
+				if( !baseModel->GetTraceSurface( i, ts ) )
+				{
+					continue;
+				}
+				const idMaterial* shader = hasRemap ? R_RemapShaderBySkin( ts.shader, refEnt->customSkin, refEnt->customShader ) : ts.shader;
+				if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+				{
+					continue;
+				}
+				if( shader->GetSurfaceFlags() & SURF_COLLISION )
+				{
+					collisionSurface = true;
+					break;
+				}
 			}
 		}
 
@@ -3516,19 +3606,33 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 		} heapScratch;
 		idVec3 stackPositions[2048];
 
-		for( int i = 0; i < numTraceSurfaces; i++ )
+		const int pass2Count = useSurfCache ? numCached : numTraceSurfaces;
+		for( int idx = 0; idx < pass2Count; idx++ )
 		{
-			traceSurface_t ts;
-			if( !baseModel->GetTraceSurface( i, ts ) )
+			traceSurface_t fetchedTs;
+			const traceSurface_t* tsPtr = NULL;
+			const idMaterial* shader = NULL;
+			int surfIndex = idx;
+			if( useSurfCache )
 			{
-				continue;
+				tsPtr = &cachedSurfs[idx].ts;
+				shader = cachedSurfs[idx].shader;
+				surfIndex = cachedSurfs[idx].surfIndex;
 			}
-
-			const idMaterial* shader = R_RemapShaderBySkin( ts.shader, def->parms.customSkin, def->parms.customShader );
-			if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+			else
 			{
-				continue;
+				if( !baseModel->GetTraceSurface( idx, fetchedTs ) )
+				{
+					continue;
+				}
+				shader = hasRemap ? R_RemapShaderBySkin( fetchedTs.shader, refEnt->customSkin, refEnt->customShader ) : fetchedTs.shader;
+				if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+				{
+					continue;
+				}
+				tsPtr = &fetchedTs;
 			}
+			const traceSurface_t& ts = *tsPtr;
 
 			if( collisionSurface )
 			{
@@ -3551,7 +3655,7 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 			if( allowCache )
 			{
 				traceSkinPin_t pin;
-				bool havePos = R_TraceSkinCache_TryPinSurface( def, baseModel, curPose, i, ts.numVerts, pin );
+				bool havePos = R_TraceSkinCache_TryPinSurface( def, baseModel, curPose, surfIndex, ts.numVerts, pin );
 				if( havePos )
 				{
 					if( r_traceSurfaceCull.GetBool() && pin.hasBounds &&
@@ -3565,7 +3669,7 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 					if( r_traceSurfaceCull.GetBool() )
 					{
 						idBounds surfBounds;
-						if( baseModel->TraceSurfaceBounds( i, refEnt, surfBounds ) )
+						if( baseModel->TraceSurfaceBounds( surfIndex, refEnt, surfBounds ) )
 						{
 							if( !R_RaySegmentIntersectsBounds( localStart, localEnd, surfBounds, cullMargin, trace.fraction ) )
 							{
@@ -3574,7 +3678,7 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 						}
 					}
 					const idJointMat* sm = ensureSkinMats();
-					havePos = R_TraceSkinCache_AcquireSurface( def, baseModel, curPose, i, ts.verts, ts.numVerts, sm, numModelJoints, pin );
+					havePos = R_TraceSkinCache_AcquireSurface( def, baseModel, curPose, surfIndex, ts.verts, ts.numVerts, sm, numModelJoints, pin );
 					if( havePos && r_traceSurfaceCull.GetBool() && pin.hasBounds &&
 						!R_RaySegmentIntersectsBounds( localStart, localEnd, pin.bounds, cullMargin, trace.fraction ) )
 					{
@@ -3592,7 +3696,7 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 				if( r_traceSurfaceCull.GetBool() )
 				{
 					idBounds surfBounds;
-					if( baseModel->TraceSurfaceBounds( i, refEnt, surfBounds ) )
+					if( baseModel->TraceSurfaceBounds( surfIndex, refEnt, surfBounds ) )
 					{
 						if( !R_RaySegmentIntersectsBounds( localStart, localEnd, surfBounds, cullMargin, trace.fraction ) )
 						{

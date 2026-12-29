@@ -23,7 +23,7 @@ void PrintUsage()
 		"rbgltfconv - Standalone RBDOOM-3-BFG glTF 2.0 Asset Converter & Combiner\n\n"
 		"Usage:\n"
 		"  rbgltfconv convert <input_model> -o <output.glb> [--anim <anim1> ...] [--fps <N>] [--scale <S>] [--verify]\n"
-		"  rbgltfconv batch   --base <base_dir> --out <out_dir> [--jobs <N>] [--verify]\n"
+		"  rbgltfconv batch   --base <base_dir> --out <out_dir> [--jobs <N>] [--md5-only] [--verify]\n"
 		"  rbgltfconv verify  --manifest <manifest.json> --base <base_dir> --out <out_dir>\n"
 		"  rbgltfconv inspect <file.glb|file.gltf>\n"
 		"  rbgltfconv --help\n";
@@ -107,8 +107,44 @@ int CmdConvert( int argc, char** argv )
 	std::vector<uint8_t> bytes;
 	if( !gltfconv::ConvVfs::ReadDiskFile( inputPath, bytes ) )
 	{
-		std::cerr << "Error: unable to read input model: " << inputPath << "\n";
+		std::cerr << "Error: unable to read input file: " << inputPath << "\n";
 		return 1;
+	}
+
+	if( gltfconv::IsLegacyCameraExt( ext ) || ext == ".bcanim" )
+	{
+		if( !animPaths.empty() )
+		{
+			std::cerr << "Warning: --anim is ignored for camera input '" << inputPath << "'\n";
+		}
+		gltfconv::CameraAnimData cam;
+		std::string err;
+		const bool isBin = ( ext == ".bcanim" );
+		if( !gltfconv::LoadCameraFromBytes( bytes, inputPath, isBin, cam, err ) )
+		{
+			std::cerr << "Error loading camera '" << inputPath << "': " << err << "\n";
+			return 1;
+		}
+		gltfconv::GlbWriteOptions writeOpts;
+		if( !gltfconv::WriteCameraGlb( cam, outPath, writeOpts, err ) )
+		{
+			std::cerr << "Error writing camera GLB '" << outPath << "': " << err << "\n";
+			return 1;
+		}
+		std::cout << "Converted camera: " << inputPath << " -> " << outPath
+			<< " (frames=" << cam.frames.size()
+			<< ", fps=" << cam.frameRate
+			<< ", cuts=" << cam.cuts.size() << ")\n";
+		if( verify )
+		{
+			if( !gltfconv::VerifyCameraRoundTrip( cam, outPath, err ) )
+			{
+				std::cerr << "Verify Camera FAILED: " << err << "\n";
+				return 1;
+			}
+			std::cout << "Verify Camera: PASS\n";
+		}
+		return 0;
 	}
 
 	gltfconv::ModelData model;
@@ -186,6 +222,7 @@ int CmdBatch( int argc, char** argv )
 	std::string baseDir, outDir;
 	int jobs = static_cast<int>( std::max( 1u, std::thread::hardware_concurrency() ) );
 	bool verify = false;
+	bool md5Only = false;
 
 	for( int i = 2; i < argc; ++i )
 	{
@@ -193,6 +230,7 @@ int CmdBatch( int argc, char** argv )
 		if( arg == "--base" && i + 1 < argc ) baseDir = argv[++i];
 		else if( arg == "--out" && i + 1 < argc ) outDir = argv[++i];
 		else if( arg == "--jobs" && i + 1 < argc ) jobs = std::max( 1, std::atoi( argv[++i] ) );
+		else if( arg == "--md5-only" ) md5Only = true;
 		else if( arg == "--verify" ) verify = true;
 		else
 		{
@@ -217,7 +255,7 @@ int CmdBatch( int argc, char** argv )
 	std::cout << "Mounted VFS (" << vfs.EntryCount() << " entries) from: " << baseDir << "\n";
 
 	gltfconv::BatchReport rep;
-	if( !gltfconv::RunBatchConversion( vfs, outDir, jobs, verify, rep, err ) )
+	if( !gltfconv::RunBatchConversion( vfs, outDir, jobs, verify, rep, err, md5Only ) )
 	{
 		std::cerr << "Batch conversion failed: " << err << "\n";
 		return 1;
@@ -229,7 +267,9 @@ int CmdBatch( int argc, char** argv )
 		<< "  embeddedClips=" << rep.embeddedClips << "\n"
 		<< "  animLibsWritten=" << rep.animLibsWritten << " (sharedClips=" << rep.sharedClips << ")\n"
 		<< "  animFailed=" << rep.animFailed << " orphanUnmatchedAnims=" << rep.orphanUnmatchedAnims << "\n"
+		<< "  camerasConverted=" << rep.camerasConverted << " (failed=" << rep.camerasFailed << ", unresolved=" << rep.camerasUnresolved << ")\n"
 		<< "  shadowedDefsWritten=" << rep.defsWritten << "\n"
+		<< "  shadowedPreloadsWritten=" << rep.preloadsWritten << "\n"
 		<< "  manifest=" << rep.manifestPath << "\n";
 
 	for( size_t i = 0; i < std::min<size_t>( rep.errors.size(), 25 ); ++i )
@@ -241,7 +281,7 @@ int CmdBatch( int argc, char** argv )
 		std::cerr << "  ... (" << ( rep.errors.size() - 25 ) << " additional errors omitted)\n";
 	}
 
-	return ( rep.staticFailed == 0 && rep.skinnedFailed == 0 && rep.animFailed == 0 && rep.errors.empty() ) ? 0 : 1;
+	return ( rep.staticFailed == 0 && rep.skinnedFailed == 0 && rep.animFailed == 0 && rep.camerasFailed == 0 && rep.errors.empty() ) ? 0 : 1;
 }
 
 int CmdVerify( int argc, char** argv )
@@ -276,12 +316,14 @@ int CmdVerify( int argc, char** argv )
 	std::cout << "Verification Summary:\n"
 		<< "  filesChecked=" << sum.filesChecked << " passed=" << sum.filesPassed << " failed=" << sum.filesFailed << "\n"
 		<< "  clipsChecked=" << sum.clipsChecked << " failed=" << sum.clipsFailed << "\n"
-		<< "  defsChecked=" << sum.defsChecked << " defRefsMissing=" << sum.defRefsMissing << "\n";
+		<< "  camerasChecked=" << sum.camerasChecked << " failed=" << sum.camerasFailed << "\n"
+		<< "  defsChecked=" << sum.defsChecked << " defRefsMissing=" << sum.defRefsMissing << "\n"
+		<< "  preloadsChecked=" << sum.preloadsChecked << " preloadErrors=" << sum.preloadErrors << "\n";
 	for( size_t i = 0; i < std::min<size_t>( sum.errors.size(), 25 ); ++i )
 	{
 		std::cerr << "  [verify-err] " << sum.errors[i] << "\n";
 	}
-	return ok ? 0 : 1;
+	return ( ok && sum.camerasFailed == 0 && sum.preloadErrors == 0 ) ? 0 : 1;
 }
 
 int CmdInspect( int argc, char** argv )

@@ -5,6 +5,7 @@
 #include "LoadDoomLegacy.h"
 #include "LoadObjFbx.h"
 #include "Verifier.h"
+#include "cgltf.h"
 
 #include <algorithm>
 #include <atomic>
@@ -25,117 +26,14 @@ namespace gltfconv
 namespace
 {
 
-struct DefTok
+bool IsDefPunct( const DefTok& t, const char* s )
 {
-	std::string val;
-	size_t rawStart = 0;
-	size_t rawEnd = 0;
-	bool quoted = false;
-	int line = 1;
-};
+	return !t.quoted && t.val == s;
+}
 
-std::vector<DefTok> TokenizeDef( const std::string& text )
+bool IsDefKeyword( const DefTok& t, const char* lowerKw )
 {
-	std::vector<DefTok> toks;
-	size_t i = 0;
-	const size_t n = text.size();
-	int line = 1;
-
-	while( i < n )
-	{
-		unsigned char c = static_cast<unsigned char>( text[i] );
-		if( std::isspace( c ) )
-		{
-			if( text[i] == '\n' ) ++line;
-			++i;
-			continue;
-		}
-		if( text[i] == '/' && i + 1 < n )
-		{
-			if( text[i + 1] == '/' )
-			{
-				i += 2;
-				while( i < n && text[i] != '\n' ) ++i;
-				continue;
-			}
-			if( text[i + 1] == '*' )
-			{
-				i += 2;
-				while( i + 1 < n && !( text[i] == '*' && text[i + 1] == '/' ) )
-				{
-					if( text[i] == '\n' ) ++line;
-					++i;
-				}
-				i = std::min( n, i + 2 );
-				continue;
-			}
-		}
-		if( text[i] == '"' )
-		{
-			DefTok t;
-			t.rawStart = i;
-			t.quoted = true;
-			t.line = line;
-			++i;
-			while( i < n && text[i] != '"' )
-			{
-				if( text[i] == '\n' ) ++line;
-				if( text[i] == '\\' && i + 1 < n )
-				{
-					if( text[i + 1] == '"' )
-					{
-						t.val.push_back( '"' );
-						i += 2;
-						continue;
-					}
-					if( text[i + 1] == '\\' )
-					{
-						t.val.push_back( '\\' );
-						t.val.push_back( '\\' );
-						i += 2;
-						continue;
-					}
-				}
-				t.val.push_back( text[i++] );
-			}
-			if( i < n && text[i] == '"' ) ++i;
-			t.rawEnd = i;
-			toks.push_back( std::move( t ) );
-			continue;
-		}
-		if( text[i] == '{' || text[i] == '}' || text[i] == '(' || text[i] == ')' ||
-			text[i] == '[' || text[i] == ']' || text[i] == ',' || text[i] == ':' )
-		{
-			DefTok t;
-			t.rawStart = i;
-			t.rawEnd = i + 1;
-			t.val.assign( 1, text[i] );
-			t.line = line;
-			++i;
-			toks.push_back( std::move( t ) );
-			continue;
-		}
-
-		DefTok t;
-		t.rawStart = i;
-		t.line = line;
-		while( i < n )
-		{
-			char ch = text[i];
-			if( std::isspace( static_cast<unsigned char>( ch ) ) ||
-				ch == '{' || ch == '}' || ch == '(' || ch == ')' ||
-				ch == '[' || ch == ']' || ch == ',' || ch == ':' || ch == '"' )
-			{
-				break;
-			}
-			if( ch == '/' && i + 1 < n && ( text[i + 1] == '/' || text[i + 1] == '*' ) ) break;
-			t.val.push_back( ch );
-			++i;
-		}
-		t.rawEnd = i;
-		toks.push_back( std::move( t ) );
-	}
-	return toks;
+	return !t.quoted && ToLowerAscii( t.val ) == lowerKw;
 }
 
 size_t SkipBraces( const std::vector<DefTok>& toks, size_t openBraceIdx )
@@ -144,8 +42,11 @@ size_t SkipBraces( const std::vector<DefTok>& toks, size_t openBraceIdx )
 	size_t idx = openBraceIdx + 1;
 	while( idx < toks.size() && depth > 0 )
 	{
-		if( toks[idx].val == "{" ) ++depth;
-		else if( toks[idx].val == "}" ) --depth;
+		if( !toks[idx].quoted )
+		{
+			if( toks[idx].val == "{" ) ++depth;
+			else if( toks[idx].val == "}" ) --depth;
+		}
 		++idx;
 	}
 	return idx; // points one past closing '}'
@@ -153,17 +54,38 @@ size_t SkipBraces( const std::vector<DefTok>& toks, size_t openBraceIdx )
 
 void SkipOptionalBrackets( const std::vector<DefTok>& toks, size_t& idx )
 {
-	if( idx < toks.size() && toks[idx].val == "[" )
+	if( idx < toks.size() && IsDefPunct( toks[idx], "[" ) )
 	{
 		int depth = 1;
 		++idx;
 		while( idx < toks.size() && depth > 0 )
 		{
-			if( toks[idx].val == "[" ) ++depth;
-			else if( toks[idx].val == "]" ) --depth;
+			if( !toks[idx].quoted )
+			{
+				if( toks[idx].val == "[" ) ++depth;
+				else if( toks[idx].val == "]" ) --depth;
+			}
 			++idx;
 		}
 	}
+}
+
+bool IsExistingVfsCameraOnlyGlb( const ConvVfs& vfs, const std::string& glbVpath )
+{
+	std::vector<uint8_t> bytes;
+	if( !vfs.ReadFile( glbVpath, bytes ) || bytes.empty() )
+	{
+		return false;
+	}
+	cgltf_options opts = {};
+	cgltf_data* data = nullptr;
+	if( cgltf_parse( &opts, bytes.data(), bytes.size(), &data ) != cgltf_result_success || !data )
+	{
+		return false;
+	}
+	const bool isCamOnly = ( data->cameras_count > 0 && data->meshes_count == 0 );
+	cgltf_free( data );
+	return isCamOnly;
 }
 
 bool IsLegacyMeshExt( const std::string& path )
@@ -174,6 +96,10 @@ bool IsLegacyMeshExt( const std::string& path )
 
 bool IsLegacyAnimExt( const std::string& path )
 {
+	if( EndsWithNoCase( path, ".g2.bmd5anim" ) )
+	{
+		return false;
+	}
 	std::string ext = FileExtensionLower( path );
 	return ext == ".md5anim" || ext == ".bmd5anim";
 }
@@ -255,37 +181,35 @@ void ParseDefFileDecls( DefFileRecord& rec )
 	size_t i = 0;
 	while( i < toks.size() )
 	{
-		const std::string kw = ToLowerAscii( toks[i].val );
-		if( kw == "model" && i + 1 < toks.size() )
+		if( IsDefKeyword( toks[i], "model" ) && i + 1 < toks.size() )
 		{
 			DefModelDecl md;
 			md.defFile = rec.vpath;
 			md.name = toks[i + 1].val;
 			size_t cur = i + 2;
-			if( cur + 1 < toks.size() && toks[cur].val == ":" )
+			if( cur + 1 < toks.size() && IsDefPunct( toks[cur], ":" ) )
 			{
 				md.inheritName = toks[cur + 1].val;
 				cur += 2;
 			}
-			while( cur < toks.size() && toks[cur].val != "{" ) ++cur;
+			while( cur < toks.size() && !IsDefPunct( toks[cur], "{" ) ) ++cur;
 			if( cur >= toks.size() ) break;
 
 			size_t bodyEnd = SkipBraces( toks, cur );
 			size_t b = cur + 1;
 			while( b + 1 < bodyEnd )
 			{
-				const std::string& btok = toks[b].val;
-				if( btok == "{" )
+				if( IsDefPunct( toks[b], "{" ) )
 				{
 					b = SkipBraces( toks, b );
 					continue;
 				}
-				if( btok == "inherit" && b + 1 < bodyEnd - 1 )
+				if( IsDefKeyword( toks[b], "inherit" ) && b + 1 < bodyEnd - 1 )
 				{
 					md.inheritName = toks[b + 1].val;
 					b += 2;
 				}
-				else if( btok == "mesh" && b + 1 < bodyEnd - 1 )
+				else if( IsDefKeyword( toks[b], "mesh" ) && b + 1 < bodyEnd - 1 )
 				{
 					++b;
 					SkipOptionalBrackets( toks, b );
@@ -297,37 +221,37 @@ void ParseDefFileDecls( DefFileRecord& rec )
 						++b;
 					}
 				}
-				else if( btok == "remove" && b + 1 < bodyEnd - 1 )
+				else if( IsDefKeyword( toks[b], "remove" ) && b + 1 < bodyEnd - 1 )
 				{
 					md.removes.push_back( toks[b + 1].val );
 					b += 2;
 				}
-				else if( btok == "anim" && b + 2 < bodyEnd - 1 )
+				else if( IsDefKeyword( toks[b], "anim" ) && b + 2 < bodyEnd - 1 )
 				{
 					std::string alias = toks[b + 1].val;
 					b += 2;
 					while( b < bodyEnd - 1 )
 					{
 						SkipOptionalBrackets( toks, b );
-						if( b >= bodyEnd - 1 || toks[b].val == "{" || toks[b].val == "}" ) break;
+						if( b >= bodyEnd - 1 || IsDefPunct( toks[b], "{" ) || IsDefPunct( toks[b], "}" ) ) break;
 						DefAnimRef ar;
 						ar.alias = alias;
 						ar.span = { toks[b].rawStart, toks[b].rawEnd - toks[b].rawStart, toks[b].val };
 						md.anims.push_back( std::move( ar ) );
 						++b;
-						if( b < bodyEnd - 1 && toks[b].val == "," )
+						if( b < bodyEnd - 1 && IsDefPunct( toks[b], "," ) )
 						{
 							++b;
 							continue;
 						}
 						break;
 					}
-					if( b < bodyEnd - 1 && toks[b].val == "{" )
+					if( b < bodyEnd - 1 && IsDefPunct( toks[b], "{" ) )
 					{
 						b = SkipBraces( toks, b );
 					}
 				}
-				else if( btok == "options" || btok == "addoptions" )
+				else if( IsDefKeyword( toks[b], "options" ) || IsDefKeyword( toks[b], "addoptions" ) )
 				{
 					const int startLine = toks[b].line;
 					++b;
@@ -336,11 +260,11 @@ void ParseDefFileDecls( DefFileRecord& rec )
 						++b;
 					}
 				}
-				else if( btok == "channel" )
+				else if( IsDefKeyword( toks[b], "channel" ) )
 				{
 					++b;
-					while( b < bodyEnd - 1 && toks[b].val != ")" && toks[b].val != "}" && toks[b].val != "{" ) ++b;
-					if( b < bodyEnd - 1 && toks[b].val == ")" ) ++b;
+					while( b < bodyEnd - 1 && !IsDefPunct( toks[b], ")" ) && !IsDefPunct( toks[b], "}" ) && !IsDefPunct( toks[b], "{" ) ) ++b;
+					if( b < bodyEnd - 1 && IsDefPunct( toks[b], ")" ) ) ++b;
 				}
 				else
 				{
@@ -352,10 +276,115 @@ void ParseDefFileDecls( DefFileRecord& rec )
 			continue;
 		}
 
-		// Non-model decl (entityDef, export, skin, etc.): skip its braced body intact without crossing into a following model decl
+		if( IsDefKeyword( toks[i], "entitydef" ) && i + 1 < toks.size() )
+		{
+			size_t cur = i + 2;
+			while( cur < toks.size() && !IsDefPunct( toks[cur], "{" ) &&
+				!IsDefKeyword( toks[cur], "model" ) &&
+				!IsDefKeyword( toks[cur], "entitydef" ) ) ++cur;
+			if( cur < toks.size() && IsDefPunct( toks[cur], "{" ) )
+			{
+				size_t bodyEnd = SkipBraces( toks, cur );
+				size_t b = cur + 1;
+				while( b + 1 < bodyEnd )
+				{
+					if( IsDefPunct( toks[b], "{" ) )
+					{
+						b = SkipBraces( toks, b );
+						continue;
+					}
+					if( b + 1 < bodyEnd - 1 && toks[b].quoted )
+					{
+						const std::string keyTrim = TrimAscii( toks[b].val );
+						const std::string keyLower = ToLowerAscii( keyTrim );
+						const std::string valTrim = TrimAscii( toks[b + 1].val );
+
+						bool isCamKey = false;
+						std::string animKey;
+						if( keyLower == "anim" )
+						{
+							isCamKey = true;
+						}
+						else if( keyLower.compare( 0, 5, "anim " ) == 0 || keyLower.compare( 0, 5, "anim." ) == 0 )
+						{
+							isCamKey = true;
+							animKey = TrimAscii( keyTrim.substr( 5 ) );
+						}
+
+						if( toks[b + 1].quoted )
+						{
+							if( ( keyLower == "model_gib" || keyLower == "model" ) && IsLegacyMeshExt( valTrim ) )
+							{
+								rec.entityMeshRefs.push_back( {
+									toks[b + 1].rawStart,
+									toks[b + 1].rawEnd - toks[b + 1].rawStart,
+									valTrim
+								} );
+							}
+							else if( isCamKey )
+							{
+								const std::string valExt = FileExtensionLower( valTrim );
+								const bool explicitLegacy = IsLegacyCameraExt( valExt );
+								const bool extlessCam = ( !animKey.empty() && valExt.empty() && valTrim.find_first_of( "/\\" ) != std::string::npos );
+								if( explicitLegacy || extlessCam )
+								{
+									DefCameraRef cr;
+									cr.span = {
+										toks[b + 1].rawStart,
+										toks[b + 1].rawEnd - toks[b + 1].rawStart,
+										valTrim
+									};
+									cr.animKey = animKey;
+									cr.explicitLegacyExt = explicitLegacy;
+									rec.entityCameraRefs.push_back( std::move( cr ) );
+								}
+							}
+							b += 2;
+							continue;
+						}
+						else if( !IsDefPunct( toks[b + 1], "{" ) && !IsDefPunct( toks[b + 1], "}" ) )
+						{
+							if( isCamKey )
+							{
+								const std::string valExt = FileExtensionLower( valTrim );
+								const bool explicitLegacy = IsLegacyCameraExt( valExt );
+								const bool extlessCam = ( !animKey.empty() && valExt.empty() && valTrim.find_first_of( "/\\" ) != std::string::npos );
+								if( explicitLegacy || extlessCam )
+								{
+									DefCameraRef cr;
+									cr.span = {
+										toks[b + 1].rawStart,
+										toks[b + 1].rawEnd - toks[b + 1].rawStart,
+										valTrim
+									};
+									cr.animKey = animKey;
+									cr.explicitLegacyExt = explicitLegacy;
+									rec.entityCameraRefs.push_back( std::move( cr ) );
+								}
+							}
+							b += 2;
+							continue;
+						}
+					}
+					++b;
+				}
+				i = bodyEnd;
+				continue;
+			}
+			i = cur;
+			continue;
+		}
+
+		// Non-model decl (export, skin, etc.): skip its braced body intact without crossing into a following model or entityDef decl
 		size_t cur = i + 1;
-		while( cur < toks.size() && toks[cur].val != "{" && ToLowerAscii( toks[cur].val ) != "model" ) ++cur;
-		if( cur < toks.size() && toks[cur].val == "{" )
+		if( cur < toks.size() && !IsDefPunct( toks[cur], "{" ) )
+		{
+			++cur; // consume decl name token
+		}
+		while( cur < toks.size() && !IsDefPunct( toks[cur], "{" ) &&
+			!IsDefKeyword( toks[cur], "model" ) &&
+			!IsDefKeyword( toks[cur], "entitydef" ) ) ++cur;
+		if( cur < toks.size() && IsDefPunct( toks[cur], "{" ) )
 		{
 			i = SkipBraces( toks, cur );
 		}
@@ -367,6 +396,134 @@ void ParseDefFileDecls( DefFileRecord& rec )
 }
 
 } // namespace
+
+std::vector<DefTok> TokenizeDef( const std::string& text )
+{
+	std::vector<DefTok> toks;
+	size_t i = 0;
+	const size_t n = text.size();
+	int line = 1;
+
+	auto skipWsAndComments = [&]( size_t& pos, int& ln )
+	{
+		while( pos < n )
+		{
+			unsigned char c = static_cast<unsigned char>( text[pos] );
+			if( std::isspace( c ) )
+			{
+				if( text[pos] == '\n' ) ++ln;
+				++pos;
+				continue;
+			}
+			if( text[pos] == '/' && pos + 1 < n )
+			{
+				if( text[pos + 1] == '/' )
+				{
+					pos += 2;
+					while( pos < n && text[pos] != '\n' ) ++pos;
+					continue;
+				}
+				if( text[pos + 1] == '*' )
+				{
+					pos += 2;
+					while( pos + 1 < n && !( text[pos] == '*' && text[pos + 1] == '/' ) )
+					{
+						if( text[pos] == '\n' ) ++ln;
+						++pos;
+					}
+					pos = std::min( n, pos + 2 );
+					continue;
+				}
+			}
+			break;
+		}
+	};
+
+	while( i < n )
+	{
+		skipWsAndComments( i, line );
+		if( i >= n ) break;
+
+		if( text[i] == '"' )
+		{
+			DefTok t;
+			t.rawStart = i;
+			t.quoted = true;
+			t.line = line;
+			++i;
+			while( i < n && text[i] != '"' )
+			{
+				if( text[i] == '\n' ) ++line;
+				t.val.push_back( text[i++] );
+			}
+			if( i < n && text[i] == '"' ) ++i;
+			t.rawEnd = i;
+
+			// Fold LEXFL_ALLOWBACKSLASHSTRINGCONCAT ("a" \ "b") into a single token
+			while( true )
+			{
+				size_t peek = i;
+				int peekLine = line;
+				skipWsAndComments( peek, peekLine );
+				if( peek >= n || text[peek] != '\\' )
+				{
+					break;
+				}
+				++peek;
+				skipWsAndComments( peek, peekLine );
+				if( peek >= n || text[peek] != '"' )
+				{
+					break;
+				}
+				++peek;
+				i = peek;
+				line = peekLine;
+				while( i < n && text[i] != '"' )
+				{
+					if( text[i] == '\n' ) ++line;
+					t.val.push_back( text[i++] );
+				}
+				if( i < n && text[i] == '"' ) ++i;
+				t.rawEnd = i;
+			}
+
+			toks.push_back( std::move( t ) );
+			continue;
+		}
+		if( text[i] == '{' || text[i] == '}' || text[i] == '(' || text[i] == ')' ||
+			text[i] == '[' || text[i] == ']' || text[i] == ',' || text[i] == ':' )
+		{
+			DefTok t;
+			t.rawStart = i;
+			t.rawEnd = i + 1;
+			t.val.assign( 1, text[i] );
+			t.line = line;
+			++i;
+			toks.push_back( std::move( t ) );
+			continue;
+		}
+
+		DefTok t;
+		t.rawStart = i;
+		t.line = line;
+		while( i < n )
+		{
+			char ch = text[i];
+			if( std::isspace( static_cast<unsigned char>( ch ) ) ||
+				ch == '{' || ch == '}' || ch == '(' || ch == ')' ||
+				ch == '[' || ch == ']' || ch == ',' || ch == ':' || ch == '"' )
+			{
+				break;
+			}
+			if( ch == '/' && i + 1 < n && ( text[i + 1] == '/' || text[i + 1] == '*' ) ) break;
+			t.val.push_back( ch );
+			++i;
+		}
+		t.rawEnd = i;
+		toks.push_back( std::move( t ) );
+	}
+	return toks;
+}
 
 uint64_t ComputeSkeletonSignature( const std::vector<Joint>& joints )
 {
@@ -447,8 +604,25 @@ bool LoadAnimFromBytes( const std::vector<uint8_t>& bytes, const std::string& pa
 	return false;
 }
 
+bool IsLegacyCameraExt( const std::string& ext )
+{
+	const std::string lower = ToLowerAscii( ext );
+	return lower == ".md5camera" || lower == ".camera" || lower == ".md5cameras";
+}
+
+bool LoadCameraFromBytes( const std::vector<uint8_t>& bytes, const std::string& path, bool isBinary,
+	CameraAnimData& outCam, std::string& outErr )
+{
+	const std::string ext = FileExtensionLower( path );
+	if( isBinary || ext == ".bcanim" )
+	{
+		return LoadBcanimBinary( bytes, path, outCam, outErr );
+	}
+	return LoadMd5CameraText( bytes, path, outCam, outErr );
+}
+
 bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numThreads, bool runVerify,
-	BatchReport& outReport, std::string& outErr )
+	BatchReport& outReport, std::string& outErr, bool md5Only )
 {
 	outReport = BatchReport{};
 	const int threads = std::max( 1, numThreads );
@@ -543,28 +717,31 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 	}
 
 	std::vector<StaticModelPlan> staticPlans;
-	for( const auto& kv : staticByKeyExt )
+	if( !md5Only )
 	{
-		const bool collidesWithSkel = ( rawMd5MeshMap.find( kv.first ) != rawMd5MeshMap.end() );
-		const bool multiExt = ( kv.second.size() > 1 ) || collidesWithSkel;
-		for( const auto& ekv : kv.second )
+		for( const auto& kv : staticByKeyExt )
 		{
-			StaticModelPlan sp;
-			sp.vfsPath = ekv.second.vfsPath;
-			if( multiExt )
+			const bool collidesWithSkel = ( rawMd5MeshMap.find( kv.first ) != rawMd5MeshMap.end() );
+			const bool multiExt = ( kv.second.size() > 1 ) || collidesWithSkel;
+			for( const auto& ekv : kv.second )
 			{
-				sp.modelKey = kv.first + "." + ekv.first;
-				sp.glbVpath = sp.modelKey + ".glb";
+				StaticModelPlan sp;
+				sp.vfsPath = ekv.second.vfsPath;
+				if( multiExt )
+				{
+					sp.modelKey = kv.first + "." + ekv.first;
+					sp.glbVpath = sp.modelKey + ".glb";
+				}
+				else
+				{
+					sp.modelKey = kv.first;
+					sp.glbVpath = kv.first + ".glb";
+				}
+				staticPlans.push_back( std::move( sp ) );
 			}
-			else
-			{
-				sp.modelKey = kv.first;
-				sp.glbVpath = kv.first + ".glb";
-			}
-			staticPlans.push_back( std::move( sp ) );
 		}
+		std::sort( staticPlans.begin(), staticPlans.end(), []( const auto& a, const auto& b ) { return a.modelKey < b.modelKey; } );
 	}
-	std::sort( staticPlans.begin(), staticPlans.end(), []( const auto& a, const auto& b ) { return a.modelKey < b.modelKey; } );
 
 	// 2. Build modelDef lookup & resolve inherit chains -> effective mesh for every modelDef
 	std::unordered_map<std::string, std::pair<size_t, size_t>> defByName; // lower name -> {fileIdx, declIdx}
@@ -1126,6 +1303,187 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 		for( auto& th : pool ) th.join();
 	}
 
+	// 7b. Collect & Convert Camera Animations (parallel; runs in both full batch and --md5-only)
+	std::unordered_map<std::string, CameraModelPlan> cameraMap;
+	for( const std::string& vp : vfs.ListFiles( "", ".md5camera" ) )
+	{
+		std::string camKey = StripExtension( CanonicalPath( vp ) );
+		if( camKey.empty() ) continue;
+		if( cameraMap.find( camKey ) == cameraMap.end() )
+		{
+			CameraModelPlan cp;
+			cp.camKey = camKey;
+			cp.vfsPath = vp;
+			cp.glbVpath = camKey + ".glb";
+			cp.isBinary = false;
+			cameraMap[camKey] = std::move( cp );
+		}
+	}
+	// Pre-pass entityCameraRefs to detect ambiguous animKeys (mapping to >= 2 distinct camKeys)
+	std::unordered_map<std::string, std::string> animKeyToCamKey;
+	for( const DefFileRecord& rec : defRecords )
+	{
+		for( const DefCameraRef& ref : rec.entityCameraRefs )
+		{
+			if( ref.animKey.empty() ) continue;
+			std::string camKey = StripExtension( CanonicalPath( TrimAscii( ref.span.text ) ) );
+			if( camKey.empty() ) continue;
+			const std::string lowerKey = ToLowerAscii( ref.animKey );
+			auto it = animKeyToCamKey.find( lowerKey );
+			if( it == animKeyToCamKey.end() )
+			{
+				animKeyToCamKey.emplace( lowerKey, camKey );
+			}
+			else if( !it->second.empty() && it->second != camKey )
+			{
+				it->second.clear(); // ambiguous: maps to >= 2 distinct camKeys
+			}
+		}
+	}
+
+	std::unordered_set<std::string> unresolvedCamKeys;
+	for( const DefFileRecord& rec : defRecords )
+	{
+		for( const DefCameraRef& ref : rec.entityCameraRefs )
+		{
+			std::string camKey = StripExtension( CanonicalPath( TrimAscii( ref.span.text ) ) );
+			if( camKey.empty() || cameraMap.find( camKey ) != cameraMap.end() ) continue;
+
+			std::string unambiguousKey;
+			if( !ref.animKey.empty() )
+			{
+				auto akIt = animKeyToCamKey.find( ToLowerAscii( ref.animKey ) );
+				if( akIt != animKeyToCamKey.end() && !akIt->second.empty() )
+				{
+					unambiguousKey = ref.animKey;
+				}
+			}
+
+			std::string resolvedVfs;
+			bool isBin = false;
+			if( vfs.ResolveCamera( ref.span.text, resolvedVfs, isBin, unambiguousKey ) )
+			{
+				CameraModelPlan cp;
+				cp.camKey = camKey;
+				cp.vfsPath = resolvedVfs;
+				cp.glbVpath = camKey + ".glb";
+				cp.isBinary = isBin;
+				cameraMap[camKey] = std::move( cp );
+				unresolvedCamKeys.erase( camKey );
+			}
+			else
+			{
+				unresolvedCamKeys.insert( camKey );
+			}
+		}
+	}
+	outReport.camerasUnresolved = unresolvedCamKeys.size();
+
+	std::unordered_set<std::string> usedModelGlbs;
+	for( const StaticModelPlan& sp : staticPlans )
+	{
+		usedModelGlbs.insert( sp.glbVpath );
+	}
+	for( const auto& kv : staticByKeyExt )
+	{
+		usedModelGlbs.insert( kv.first + ".glb" );
+		for( const auto& ekv : kv.second )
+		{
+			usedModelGlbs.insert( kv.first + "." + ekv.first + ".glb" );
+		}
+	}
+	for( const auto& kv : rawMd5MeshMap )
+	{
+		usedModelGlbs.insert( kv.first + ".glb" );
+	}
+	for( const AnimLibGroup& lib : libList )
+	{
+		if( !lib.glbVpath.empty() ) usedModelGlbs.insert( lib.glbVpath );
+	}
+
+	std::vector<CameraModelPlan> allCameras;
+	allCameras.reserve( cameraMap.size() );
+	for( auto& kv : cameraMap )
+	{
+		allCameras.push_back( std::move( kv.second ) );
+	}
+	std::sort( allCameras.begin(), allCameras.end(), []( const CameraModelPlan& a, const CameraModelPlan& b ) {
+		return a.glbVpath < b.glbVpath;
+	} );
+
+	std::vector<CameraModelPlan> cameraPlans;
+	cameraPlans.reserve( allCameras.size() );
+	for( CameraModelPlan& cp : allCameras )
+	{
+		if( usedModelGlbs.find( cp.glbVpath ) != usedModelGlbs.end() ||
+			( vfs.Exists( cp.glbVpath ) && !IsExistingVfsCameraOnlyGlb( vfs, cp.glbVpath ) ) )
+		{
+			outReport.camerasFailed++;
+			outReport.errors.push_back( "Camera output stem collides with model GLB: " + cp.glbVpath + " (source: " + cp.vfsPath + ")" );
+			continue;
+		}
+		cameraPlans.push_back( std::move( cp ) );
+	}
+
+	std::vector<uint8_t> cameraOk( cameraPlans.size(), 0 );
+	std::unordered_map<std::string, std::string> convertedCameraMap;
+	{
+		std::atomic<size_t> nextIdx{ 0 };
+		std::mutex repMtx;
+		auto worker = [&]()
+		{
+			while( true )
+			{
+				size_t idx = nextIdx.fetch_add( 1 );
+				if( idx >= cameraPlans.size() ) break;
+				const CameraModelPlan& cp = cameraPlans[idx];
+				std::vector<uint8_t> bytes;
+				if( !vfs.ReadFile( cp.vfsPath, bytes ) )
+				{
+					std::lock_guard<std::mutex> lk( repMtx );
+					outReport.camerasFailed++;
+					outReport.errors.push_back( "Camera read failed: " + cp.vfsPath );
+					continue;
+				}
+				CameraAnimData cam;
+				std::string err;
+				if( !LoadCameraFromBytes( bytes, cp.vfsPath, cp.isBinary, cam, err ) )
+				{
+					std::lock_guard<std::mutex> lk( repMtx );
+					outReport.camerasFailed++;
+					outReport.errors.push_back( "Camera load failed (" + cp.vfsPath + "): " + err );
+					continue;
+				}
+				const std::string outGlb = ( outRoot / cp.glbVpath ).string();
+				if( !WriteCameraGlb( cam, outGlb, writeOpts, err ) )
+				{
+					std::lock_guard<std::mutex> lk( repMtx );
+					outReport.camerasFailed++;
+					outReport.errors.push_back( "Camera GLB write failed (" + cp.glbVpath + "): " + err );
+					continue;
+				}
+				if( runVerify )
+				{
+					std::string verr;
+					if( !VerifyCameraRoundTrip( cam, outGlb, verr ) )
+					{
+						std::lock_guard<std::mutex> lk( repMtx );
+						outReport.camerasFailed++;
+						outReport.errors.push_back( "Camera verify failed (" + cp.glbVpath + "): " + verr );
+						continue;
+					}
+				}
+				cameraOk[idx] = 1;
+				std::lock_guard<std::mutex> lk( repMtx );
+				convertedCameraMap[cp.camKey] = cp.glbVpath;
+				outReport.camerasConverted++;
+			}
+		};
+		std::vector<std::thread> pool;
+		for( int t = 0; t < threads; ++t ) pool.emplace_back( worker );
+		for( auto& th : pool ) th.join();
+	}
+
 	// 8. Rewrite shadowed .def files preserving entityDef / export / comments / frame cmds verbatim
 	struct TextPatch
 	{
@@ -1162,10 +1520,50 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 			}
 		}
 
+		for( const DefTokenSpan& em : rec.entityMeshRefs )
+		{
+			std::string mk = CanonicalAssetKey( em.text );
+			if( succeededMeshKeys.find( mk ) != succeededMeshKeys.end() )
+			{
+				patches.push_back( { em.start, em.length, "\"" + mk + ".glb\"" } );
+			}
+		}
+
+		for( const DefCameraRef& ecRef : rec.entityCameraRefs )
+		{
+			const DefTokenSpan& ecSpan = ecRef.span;
+			std::string camKey = StripExtension( CanonicalPath( TrimAscii( ecSpan.text ) ) );
+			auto camIt = convertedCameraMap.find( camKey );
+			if( camIt != convertedCameraMap.end() )
+			{
+				const bool wasQuoted = ( ecSpan.length >= 2 &&
+					ecSpan.start + ecSpan.length <= rec.originalText.size() &&
+					rec.originalText[ecSpan.start] == '"' &&
+					rec.originalText[ecSpan.start + ecSpan.length - 1] == '"' );
+				std::string repl = wasQuoted ? ( "\"" + camIt->second + "\"" ) : camIt->second;
+				patches.push_back( { ecSpan.start, ecSpan.length, std::move( repl ) } );
+			}
+		}
+
 		if( patches.empty() ) continue;
 		std::sort( patches.begin(), patches.end(), []( const TextPatch& a, const TextPatch& b ) {
 			return a.start > b.start; // apply back-to-front so byte offsets never shift!
 		} );
+		bool overlapErr = false;
+		for( size_t pi = 1; pi < patches.size(); ++pi )
+		{
+			if( patches[pi].start + patches[pi].length > patches[pi - 1].start )
+			{
+				overlapErr = true;
+				break;
+			}
+		}
+		if( overlapErr )
+		{
+			outReport.camerasFailed++;
+			outReport.errors.push_back( "Overlapping text patch spans detected in def: " + rec.vpath );
+			continue;
+		}
 		std::string patched = rec.originalText;
 		for( const TextPatch& tp : patches )
 		{
@@ -1185,6 +1583,136 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 		}
 	}
 
+	// 8b. Rewrite shadowed binary .preload manifests (PRELOAD_MODEL .md5mesh -> .glb, drop converted PRELOAD_ANIM .md5anim)
+	for( const std::string& vp : allFiles )
+	{
+		if( !EndsWithNoCase( vp, ".preload" ) ) continue;
+		std::vector<uint8_t> bytes;
+		if( !vfs.ReadFile( vp, bytes ) || bytes.size() < 8 ) continue;
+
+		size_t pos = 0;
+		auto readBEI32 = [&]( int32_t& out ) -> bool
+		{
+			if( pos + 4 > bytes.size() ) return false;
+			uint32_t u = ( static_cast<uint32_t>( bytes[pos] ) << 24 ) |
+				( static_cast<uint32_t>( bytes[pos + 1] ) << 16 ) |
+				( static_cast<uint32_t>( bytes[pos + 2] ) << 8 ) |
+				static_cast<uint32_t>( bytes[pos + 3] );
+			pos += 4;
+			std::memcpy( &out, &u, sizeof( out ) );
+			return true;
+		};
+		auto readDoomStr = [&]( std::string& out ) -> bool
+		{
+			if( pos + 4 > bytes.size() ) return false;
+			uint32_t u = static_cast<uint32_t>( bytes[pos] ) |
+				( static_cast<uint32_t>( bytes[pos + 1] ) << 8 ) |
+				( static_cast<uint32_t>( bytes[pos + 2] ) << 16 ) |
+				( static_cast<uint32_t>( bytes[pos + 3] ) << 24 );
+			pos += 4;
+			int32_t len = 0;
+			std::memcpy( &len, &u, sizeof( len ) );
+			if( len < 0 || pos + static_cast<size_t>( len ) > bytes.size() ) return false;
+			out.assign( reinterpret_cast<const char*>( bytes.data() + pos ), static_cast<size_t>( len ) );
+			pos += static_cast<size_t>( len );
+			return true;
+		};
+
+		int32_t numEntries = 0;
+		std::string manifestName;
+		if( !readBEI32( numEntries ) || numEntries < 0 || numEntries > 1000000 || !readDoomStr( manifestName ) )
+		{
+			continue;
+		}
+		if( static_cast<size_t>( numEntries ) > ( bytes.size() - pos ) / 24u )
+		{
+			continue;
+		}
+
+		struct PreloadEntryBin
+		{
+			int32_t resType = 0;
+			std::string name;
+			uint8_t imgData[16] = {};
+		};
+		std::vector<PreloadEntryBin> kept;
+		kept.reserve( static_cast<size_t>( numEntries ) );
+		bool parseOk = true;
+		bool modified = false;
+		for( int32_t ei = 0; ei < numEntries; ++ei )
+		{
+			PreloadEntryBin e;
+			if( !readBEI32( e.resType ) || !readDoomStr( e.name ) || pos + 16 > bytes.size() )
+			{
+				parseOk = false;
+				break;
+			}
+			std::memcpy( e.imgData, bytes.data() + pos, 16 );
+			pos += 16;
+
+			if( e.resType == 1 && IsLegacyMeshExt( e.name ) ) // PRELOAD_MODEL
+			{
+				std::string mk = CanonicalAssetKey( e.name );
+				if( succeededMeshKeys.find( mk ) != succeededMeshKeys.end() )
+				{
+					e.name = mk + ".glb";
+					modified = true;
+				}
+			}
+			else if( e.resType == 3 && IsLegacyAnimExt( e.name ) ) // PRELOAD_ANIM
+			{
+				std::string ak = CanonicalAssetKey( e.name );
+				if( succeededAnimKeys.find( ak ) != succeededAnimKeys.end() )
+				{
+					modified = true;
+					continue; // idAnimManager::Preload skips glTF anims (keyed by skeletonModel)
+				}
+			}
+			kept.push_back( std::move( e ) );
+		}
+		if( !parseOk || pos != bytes.size() || !modified ) continue;
+
+		std::vector<uint8_t> outBuf;
+		outBuf.reserve( bytes.size() );
+		auto writeBEI32 = [&]( int32_t v )
+		{
+			uint32_t u = 0;
+			std::memcpy( &u, &v, sizeof( u ) );
+			outBuf.push_back( static_cast<uint8_t>( ( u >> 24 ) & 0xFFu ) );
+			outBuf.push_back( static_cast<uint8_t>( ( u >> 16 ) & 0xFFu ) );
+			outBuf.push_back( static_cast<uint8_t>( ( u >> 8 ) & 0xFFu ) );
+			outBuf.push_back( static_cast<uint8_t>( u & 0xFFu ) );
+		};
+		auto writeDoomStr = [&]( const std::string& s )
+		{
+			uint32_t len = static_cast<uint32_t>( s.size() );
+			outBuf.push_back( static_cast<uint8_t>( len & 0xFFu ) );
+			outBuf.push_back( static_cast<uint8_t>( ( len >> 8 ) & 0xFFu ) );
+			outBuf.push_back( static_cast<uint8_t>( ( len >> 16 ) & 0xFFu ) );
+			outBuf.push_back( static_cast<uint8_t>( ( len >> 24 ) & 0xFFu ) );
+			outBuf.insert( outBuf.end(), s.begin(), s.end() );
+		};
+
+		writeBEI32( static_cast<int32_t>( kept.size() ) );
+		writeDoomStr( manifestName );
+		for( const PreloadEntryBin& e : kept )
+		{
+			writeBEI32( e.resType );
+			writeDoomStr( e.name );
+			outBuf.insert( outBuf.end(), e.imgData, e.imgData + 16 );
+		}
+
+		if( !ConvVfs::WriteDiskFile( ( outRoot / vp ).string(), outBuf.data(), outBuf.size() ) )
+		{
+			outReport.staticFailed++;
+			outReport.errors.push_back( "Failed writing shadowed preload: " + vp );
+		}
+		else
+		{
+			outReport.preloadsWritten++;
+		}
+	}
+
 	// 9. Write conversion manifest JSON
 	{
 		std::ostringstream oss;
@@ -1200,7 +1728,11 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 			<< "    \"sharedClips\": " << outReport.sharedClips << ",\n"
 			<< "    \"animFailed\": " << outReport.animFailed << ",\n"
 			<< "    \"orphanUnmatchedAnims\": " << outReport.orphanUnmatchedAnims << ",\n"
-			<< "    \"defsWritten\": " << outReport.defsWritten << "\n"
+			<< "    \"camerasConverted\": " << outReport.camerasConverted << ",\n"
+			<< "    \"camerasFailed\": " << outReport.camerasFailed << ",\n"
+			<< "    \"camerasUnresolved\": " << outReport.camerasUnresolved << ",\n"
+			<< "    \"defsWritten\": " << outReport.defsWritten << ",\n"
+			<< "    \"preloadsWritten\": " << outReport.preloadsWritten << "\n"
 			<< "  },\n";
 
 		oss << "  \"staticModels\": [\n";
@@ -1250,6 +1782,19 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 				if( c + 1 < lib.animSources.size() ) oss << ",";
 			}
 			oss << "]}";
+		}
+		oss << "\n  ],\n";
+
+		oss << "  \"cameraModels\": [\n";
+		bool firstCamera = true;
+		for( size_t i = 0; i < cameraPlans.size(); ++i )
+		{
+			if( !cameraOk[i] ) continue;
+			if( !firstCamera ) oss << ",\n";
+			firstCamera = false;
+			oss << "    {\"source\":\"" << EscapeJsonString( cameraPlans[i].vfsPath )
+				<< "\",\"glb\":\"" << EscapeJsonString( cameraPlans[i].glbVpath )
+				<< "\",\"isBinary\":" << ( cameraPlans[i].isBinary ? "true" : "false" ) << "}";
 		}
 		oss << "\n  ]\n";
 		oss << "}\n";

@@ -2121,5 +2121,9 @@ idBounds idRenderModelGLTF::Bounds( const struct renderEntity_s* ent ) const
 	{
 		return bounds;
 	}
+	if( ent->callback == NULL && ent->joints == NULL && ent->bounds == bounds_zero )
+	{
+		return bounds;
+	}
 	return ent->bounds;
 }

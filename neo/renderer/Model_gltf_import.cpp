@@ -1393,9 +1393,11 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 		gltfStagingGroup_t& g = groups[i];
 		const bool preserveAuthoredTangents = g.hasTangents && !g.generateNormals && !g.shader->UseUnsmoothedTangents();
 		const bool stagingFastLoad = fastLoad || preserveAuthoredTangents;
+		const bool skipMirrored = R_DeformSkipsMirroredVertSplit( g.shader );
 		const int prevSurfCount = surfaces.Num();
 		R_FinalizeStagingTrianglesToChunks( g.verts, g.indexes, g.generateNormals, g.shader->UseUnsmoothedTangents(),
-											useMikktspace || g.shader->UseMikkTSpace(), stagingFastLoad, g.shader, this, nextSurfId );
+											useMikktspace || g.shader->UseMikkTSpace(), stagingFastLoad, g.shader, this, nextSurfId,
+											skipMirrored );
 		if( preserveAuthoredTangents && !fastLoad )
 		{
 			const int preBackSurfCount = surfaces.Num();
@@ -1485,9 +1487,20 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 	// Compute accurate maxJointVertDist for skinned/rigged culling & SSR bounds
 	if( numJoints > 0 )
 	{
+		BuildSurfaceSkinBounds();
+
 		float computedMaxDist = 0.0f;
 		for( int s = 0; s < surfaces.Num(); s++ )
 		{
+			if( s < surfaceSkinBounds.Num() && !surfaceSkinBounds[s].untrusted )
+			{
+				if( std::isfinite( surfaceSkinBounds[s].maxDist ) && surfaceSkinBounds[s].maxDist > computedMaxDist )
+				{
+					computedMaxDist = surfaceSkinBounds[s].maxDist;
+				}
+				continue;
+			}
+
 			const srfTriangles_t* tri = surfaces[s].geometry;
 			if( !tri || !tri->verts )
 			{
@@ -1502,8 +1515,8 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 					{
 						// the vertex in its joint's space, which the joint's motion keeps ( the bind pose: where it is not the rest
 						// pose, the distance to the rest-pose joint would be another one )
-						float d = ( invertedDefaultPose[dv.color[k]] * idVec4( dv.xyz.x, dv.xyz.y, dv.xyz.z, 1.0f ) ).Length();
-						if( d > computedMaxDist )
+						const float d = ( invertedDefaultPose[dv.color[k]] * idVec4( dv.xyz.x, dv.xyz.y, dv.xyz.z, 1.0f ) ).Length();
+						if( std::isfinite( d ) && d > computedMaxDist )
 						{
 							computedMaxDist = d;
 						}
@@ -1512,7 +1525,6 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 			}
 		}
 		maxJointVertDist = Max( 1.0f, computedMaxDist + 0.5f );
-		BuildSurfaceSkinBounds();
 	}
 
 	cgltf_free( cdata );

@@ -862,4 +862,64 @@ bool ConvVfs::ResolveAnim( const std::string& requestedPath, std::string& outRes
 	return false;
 }
 
+bool ConvVfs::ResolveCamera( const std::string& requestedPath, std::string& outResolvedVfsPath, bool& outIsBinary,
+	const std::string& unambiguousAnimKey ) const
+{
+	const std::string trimmedReq = TrimAscii( requestedPath );
+	std::string canon = CanonicalPath( trimmedReq );
+	if( canon.empty() )
+	{
+		return false;
+	}
+
+	std::string ext = FileExtensionLower( canon );
+	if( Exists( canon ) )
+	{
+		outResolvedVfsPath = canon;
+		outIsBinary = ( ext == ".bcanim" );
+		return true;
+	}
+
+	std::string stem = StripExtension( canon );
+	if( !stem.empty() && ( ext.empty() || ext == ".camera" || ext == ".md5cameras" ) )
+	{
+		std::string md5Candidate = stem + ".md5camera";
+		if( Exists( md5Candidate ) )
+		{
+			outResolvedVfsPath = md5Candidate;
+			outIsBinary = false;
+			return true;
+		}
+	}
+
+	if( !stem.empty() )
+	{
+		std::string fullBin = "generated/cameraanim/" + stem + ".bcanim";
+		if( Exists( fullBin ) )
+		{
+			outResolvedVfsPath = fullBin;
+			outIsBinary = true;
+			return true;
+		}
+	}
+
+	const std::string trimmedKey = TrimAscii( unambiguousAnimKey );
+	if( !trimmedKey.empty() )
+	{
+		std::string keyCanon = CanonicalPath( trimmedKey );
+		if( !keyCanon.empty() )
+		{
+			std::string keyBin = "generated/cameraanim/" + keyCanon + ".bcanim";
+			if( Exists( keyBin ) )
+			{
+				outResolvedVfsPath = keyBin;
+				outIsBinary = true;
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
 } // namespace gltfconv

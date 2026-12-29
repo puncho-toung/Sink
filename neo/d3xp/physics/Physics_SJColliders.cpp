@@ -273,6 +273,60 @@ class idSJClipRegistry
 		}
 	}
 
+	idStr FormatColliderFailureContext( unsigned slot, const sjColliderEdit_t* edit ) const
+	{
+		const record_t* rec = ( slot < unsigned( records.Num() ) ) ? &records[slot] : NULL;
+		const idEntity* ent = rec ? rec->entity : NULL;
+		const idClipModel* c = rec ? rec->clip : NULL;
+		const char* entName = ( ent != NULL && ent->name.Length() > 0 ) ? ent->name.c_str() : "<null>";
+		const int entNum = ( ent != NULL ) ? ent->entityNumber : -1;
+		const int clipId = ( c != NULL ) ? c->id : ( edit != NULL ? edit->clipId : -1 );
+
+		char buf[768];
+		if( edit == NULL )
+		{
+			const unsigned long long recSerial = rec ? static_cast<unsigned long long>( rec->serial ) : 0ULL;
+			idStr::snPrintf( buf, sizeof( buf ),
+				"ent=%s(#%d) clip=%d serial=%llu (no edit in batch; dirty=%d)",
+				entName, entNum, clipId, recSerial, dirty.Num() );
+			return idStr( buf );
+		}
+
+		const sjColliderEdit_t& e = *edit;
+		const char* motionName = "INVALID";
+		switch( e.motion )
+		{
+			case SJ_FIXED: motionName = "FIXED"; break;
+			case SJ_MOVER: motionName = "MOVER"; break;
+			case SJ_PROXY: motionName = "PROXY"; break;
+			case SJ_RIGID: motionName = "RIGID"; break;
+			default: break;
+		}
+		const double x0 = e.axis[0][0], x1 = e.axis[0][1], x2 = e.axis[0][2];
+		const double y0 = e.axis[1][0], y1 = e.axis[1][1], y2 = e.axis[1][2];
+		const double z0 = e.axis[2][0], z1 = e.axis[2][1], z2 = e.axis[2][2];
+		const double lx = std::sqrt( x0 * x0 + x1 * x1 + x2 * x2 );
+		const double ly = std::sqrt( y0 * y0 + y1 * y1 + y2 * y2 );
+		const double lz = std::sqrt( z0 * z0 + z1 * z1 + z2 * z2 );
+		const double xDotY = x0 * y0 + x1 * y1 + x2 * y2;
+		const double cx = x1 * y2 - x2 * y1;
+		const double cy = x2 * y0 - x0 * y2;
+		const double cz = x0 * y1 - x1 * y0;
+		const double dx = cx - z0, dy = cy - z1, dz = cz - z2;
+		const double crossErrSq = dx * dx + dy * dy + dz * dz;
+		idStr::snPrintf( buf, sizeof( buf ),
+			"ent=%s(#%d) clip=%d motion=%s(%d) serial=%llu shape=%u contents=0x%x "
+			"origin=(%.3f,%.3f,%.3f) "
+			"axis=[(%.6g,%.6g,%.6g),(%.6g,%.6g,%.6g),(%.6g,%.6g,%.6g)] "
+			"|x|=%.6g |y|=%.6g |z|=%.6g x.y=%.6g |xXy-z|^2=%.6g",
+			entName, entNum, clipId, motionName, int( e.motion ),
+			static_cast<unsigned long long>( e.serial ), e.shape.index, e.contents,
+			double( e.origin[0] ), double( e.origin[1] ), double( e.origin[2] ),
+			x0, x1, x2, y0, y1, y2, z0, z1, z2,
+			lx, ly, lz, xDotY, crossErrSq );
+		return idStr( buf );
+	}
+
 	static idVec3 Vector( const float v[3] )
 	{
 		return idVec3( v[0], v[1], v[2] );
@@ -1495,28 +1549,71 @@ public:
 			Emit( dirty[i], edits[i], enabled ? &inputs[i] : NULL, advance );
 			if( edits[i].motion == SJ_RIGID ) hadRigidEdit = true;
 		}
+		auto findDirtyIndex = [&]( unsigned slot ) -> int
+		{
+			if( slot >= unsigned( records.Num() ) || dirty.Num() == 0 ) return -1;
+			const int target = int( slot );
+			const int* begin = dirty.Ptr();
+			const int* end = begin + dirty.Num();
+			const int* it = std::lower_bound( begin, end, target );
+			return ( it != end && *it == target ) ? int( it - begin ) : -1;
+		};
+
 		const char* error = NULL;
 		sjRigidFrame_t frame = {};
 		sjUpdateResult_t result = {};
-		if( advance )
+		const int maxQuarantineRetries = enabled ? 0 : dirty.Num();
+		for( int retry = 0; ; ++retry )
 		{
-			const uint64 stepStart = Sys_Microseconds();
-			result = SJ_StepColliders( generation, edits.Ptr(), edits.Num(), com_engineHz_latched, frame, error );
-			const uint64 stepEnd = Sys_Microseconds();
-			lastStepUs = ( stepEnd >= stepStart ) ? double( stepEnd - stepStart ) : 0.0;
-		}
-		else
-		{
-			result = SJ_UpdateColliders( generation, edits.Ptr(), edits.Num(), com_engineHz_latched, error );
-		}
-		if( !result )
-		{
+			error = NULL;
+			frame = {};
+			if( advance )
+			{
+				const uint64 stepStart = Sys_Microseconds();
+				result = SJ_StepColliders( generation, edits.Ptr(), edits.Num(), com_engineHz_latched, frame, error );
+				const uint64 stepEnd = Sys_Microseconds();
+				lastStepUs = ( stepEnd >= stepStart ) ? double( stepEnd - stepStart ) : 0.0;
+			}
+			else
+			{
+				result = SJ_UpdateColliders( generation, edits.Ptr(), edits.Num(), com_engineHz_latched, error );
+			}
+			if( result ) break;
+
+			if( !error ) error = "unspecified collider failure";
+			const int dirtyIdx = findDirtyIndex( result.slot );
+			const sjColliderEdit_t* failedEdit = ( dirtyIdx >= 0 ) ? &edits[dirtyIdx] : NULL;
+			const idStr context = FormatColliderFailureContext( result.slot, failedEdit );
+
 			// Once Evaluate yields authority, silently retrying would lose a
 			// tick or replay inputs. Never continue with two different worlds.
-			if( !error ) error = "unspecified collider failure";
-			if( enabled ) gameLocal.Error( "sunkJolt rigid update failed at slot %d (%s)", int( result.slot ), error );
-			common->Warning( "sunkJolt collider update failed at slot %d (%s)", int( result.slot ), error );
-			if( result.status == sjUpdateResult_t::StepFailed ) SJ_ShutdownWorld();
+			if( enabled )
+			{
+				gameLocal.Error( "sunkJolt rigid update failed at slot %d (%s) %s", int( result.slot ), error, context.c_str() );
+			}
+			if( result.status == sjUpdateResult_t::StepFailed )
+			{
+				++failures;
+				common->Warning( "sunkJolt collider update failed at slot %d (%s) %s", int( result.slot ), error, context.c_str() );
+				SJ_ShutdownWorld();
+				return;
+			}
+			if( result.status == sjUpdateResult_t::Rejected &&
+				dirtyIdx >= 0 && result.slot < unsigned( records.Num() ) &&
+				!records[result.slot].failed && retry < maxQuarantineRetries )
+			{
+				common->Warning( "sunkJolt collider update rejected at slot %d (%s) %s — quarantining slot",
+					int( result.slot ), error, context.c_str() );
+				record_t& bad = records[result.slot];
+				bad.failed = true;
+				++failures;
+				Emit( dirty[dirtyIdx], edits[dirtyIdx], NULL, false );
+				continue;
+			}
+			++failures;
+			common->Warning( "sunkJolt collider update failed at slot %d (%s) %s — shutting down observer world",
+				int( result.slot ), error, context.c_str() );
+			SJ_ShutdownWorld();
 			return;
 		}
 		if( advance )

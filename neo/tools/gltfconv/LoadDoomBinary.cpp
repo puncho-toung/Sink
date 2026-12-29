@@ -1719,4 +1719,169 @@ bool LoadBmd5AnimBinary( const std::vector<uint8_t>& bytes, const std::string& s
 	return true;
 }
 
+bool LoadBcanimBinary( const std::vector<uint8_t>& bytes, const std::string& sourcePath, CameraAnimData& outCam, std::string& outErr )
+{
+	outCam = CameraAnimData{};
+
+	static constexpr uint32_t kBcanimMagicV100 = MakeMagic( 'A', 'C', 'B', 100 );
+	static constexpr uint32_t kBcanimMagicV101 = MakeMagic( 'A', 'C', 'B', 101 );
+	static_assert( kBcanimMagicV100 == 0x41434264u, "BCANIM v100 magic mismatch" );
+	static_assert( kBcanimMagicV101 == 0x41434265u, "BCANIM v101 magic mismatch" );
+	static constexpr int32_t kBcanimMaxFrameRate = 1000;
+	static constexpr int32_t kBcanimMaxFrames = 1000000;
+	static constexpr uint64_t kBcanimFrameBytes = 28ull; // fov(4 BE) + q.xyz(12 BE) + t.xyz(12 LE)
+
+	auto fail = [&]( const std::string& msg ) -> bool
+	{
+		outCam = CameraAnimData{};
+		outErr = msg;
+		return false;
+	};
+
+	BinReader r( bytes.data(), bytes.size() );
+	const uint32_t magic = r.ReadBEU32();
+	if( !r.Ok() )
+	{
+		return fail( "Truncated bcanim header: " + sourcePath );
+	}
+
+	int32_t frameRate = 0;
+	int32_t numFrames = 0;
+	int32_t numCuts = 0;
+
+	if( magic == kBcanimMagicV101 )
+	{
+		// v101: [0..3] magic BE, [4..11] sourceTimeStamp BE, [12..19] sourceLength BE,
+		//       frameRate LE, numFrames LE, numCuts LE, cuts[numCuts] LE, frames[numFrames]
+		if( !r.Skip( 16 ) )
+		{
+			return fail( "Truncated bcanim v101 metadata: " + sourcePath );
+		}
+		frameRate = r.ReadLEI32();
+		numFrames = r.ReadLEI32();
+		numCuts = r.ReadLEI32();
+		if( !r.Ok() ||
+			frameRate <= 0 || frameRate > kBcanimMaxFrameRate ||
+			numFrames <= 0 || numFrames > kBcanimMaxFrames ||
+			numCuts < 0 || numCuts > numFrames )
+		{
+			return fail( "Invalid bcanim v101 header counts: " + sourcePath );
+		}
+
+		const uint64_t neededBytes = static_cast<uint64_t>( numCuts ) * 4ull +
+			static_cast<uint64_t>( numFrames ) * kBcanimFrameBytes;
+		if( neededBytes > static_cast<uint64_t>( r.Remaining() ) )
+		{
+			return fail( "Truncated bcanim v101 payload: " + sourcePath );
+		}
+
+		outCam.cuts.resize( static_cast<size_t>( numCuts ) );
+		for( int32_t i = 0; i < numCuts; ++i )
+		{
+			const int32_t cut = r.ReadLEI32();
+			if( !r.Ok() || cut < 1 || cut >= numFrames )
+			{
+				return fail( "Invalid bcanim v101 cut index: " + sourcePath );
+			}
+			if( i > 0 && cut <= outCam.cuts[static_cast<size_t>( i - 1 )] )
+			{
+				return fail( "Non-ascending bcanim v101 cut index: " + sourcePath );
+			}
+			outCam.cuts[static_cast<size_t>( i )] = cut;
+		}
+	}
+	else if( magic == kBcanimMagicV100 )
+	{
+		// v100: [0..3] magic BE, frameRate LE, numCuts LE, cuts[numCuts] LE, numFrames LE, frames[numFrames]
+		frameRate = r.ReadLEI32();
+		numCuts = r.ReadLEI32();
+		if( !r.Ok() ||
+			frameRate <= 0 || frameRate > kBcanimMaxFrameRate ||
+			numCuts < 0 || numCuts > kBcanimMaxFrames )
+		{
+			return fail( "Invalid bcanim v100 header counts: " + sourcePath );
+		}
+
+		const uint64_t cutsAndCountBytes = static_cast<uint64_t>( numCuts ) * 4ull + 4ull;
+		if( cutsAndCountBytes > static_cast<uint64_t>( r.Remaining() ) )
+		{
+			return fail( "Truncated bcanim v100 cuts table: " + sourcePath );
+		}
+
+		outCam.cuts.resize( static_cast<size_t>( numCuts ) );
+		for( int32_t i = 0; i < numCuts; ++i )
+		{
+			const int32_t cut = r.ReadLEI32();
+			if( !r.Ok() || cut < 1 )
+			{
+				return fail( "Invalid bcanim v100 cut index: " + sourcePath );
+			}
+			if( i > 0 && cut <= outCam.cuts[static_cast<size_t>( i - 1 )] )
+			{
+				return fail( "Non-ascending bcanim v100 cut index: " + sourcePath );
+			}
+			outCam.cuts[static_cast<size_t>( i )] = cut;
+		}
+
+		numFrames = r.ReadLEI32();
+		if( !r.Ok() || numFrames <= 0 || numFrames > kBcanimMaxFrames || numCuts > numFrames )
+		{
+			return fail( "Invalid bcanim v100 numFrames: " + sourcePath );
+		}
+
+		for( int32_t i = 0; i < numCuts; ++i )
+		{
+			if( outCam.cuts[static_cast<size_t>( i )] < 1 || outCam.cuts[static_cast<size_t>( i )] >= numFrames )
+			{
+				return fail( "Invalid bcanim v100 cut index out of range: " + sourcePath );
+			}
+		}
+
+		const uint64_t framesBytes = static_cast<uint64_t>( numFrames ) * kBcanimFrameBytes;
+		if( framesBytes > static_cast<uint64_t>( r.Remaining() ) )
+		{
+			return fail( "Truncated bcanim v100 frame payload: " + sourcePath );
+		}
+	}
+	else
+	{
+		return fail( "Invalid bcanim magic in " + sourcePath );
+	}
+
+	outCam.sourcePath = sourcePath;
+	outCam.name = BaseStem( sourcePath );
+	outCam.frameRate = frameRate;
+	outCam.frames.resize( static_cast<size_t>( numFrames ) );
+
+	for( int32_t i = 0; i < numFrames; ++i )
+	{
+		const float fov = r.ReadF32BE();
+		const float qx = r.ReadF32BE();
+		const float qy = r.ReadF32BE();
+		const float qz = r.ReadF32BE();
+		const Vec3 t = r.ReadVec3LE();
+		if( !r.Ok() )
+		{
+			return fail( "Truncated bcanim frame stream: " + sourcePath );
+		}
+		if( !std::isfinite( fov ) ||
+			!std::isfinite( qx ) || !std::isfinite( qy ) || !std::isfinite( qz ) ||
+			!std::isfinite( t.x ) || !std::isfinite( t.y ) || !std::isfinite( t.z ) )
+		{
+			return fail( "Non-finite float in bcanim frame " + std::to_string( i ) + ": " + sourcePath );
+		}
+		if( fov < 1.0f || fov > 179.0f )
+		{
+			return fail( "Out-of-range bcanim FOV " + std::to_string( fov ) + " at frame " + std::to_string( i ) + ": " + sourcePath );
+		}
+
+		CameraFrame& dst = outCam.frames[static_cast<size_t>( i )];
+		dst.t = t;
+		dst.q = CanonicalizePositiveW( { qx, qy, qz, CalcDoomQuatW( qx, qy, qz ) } );
+		dst.fov = fov;
+	}
+
+	return true;
+}
+
 } // namespace gltfconv

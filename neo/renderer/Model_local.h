@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #define __MODEL_LOCAL_H__
 
 #include <atomic>
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -1033,6 +1034,14 @@ ID_INLINE void R_BuildSurfaceSkinBounds( const idDrawVert* verts, int numVerts, 
 	}
 }
 
+ID_INLINE bool R_BoundsIsValidFinite( const idBounds& b ) noexcept
+{
+	return !b.IsCleared() &&
+		std::isfinite( b[0][0] ) && std::isfinite( b[0][1] ) && std::isfinite( b[0][2] ) &&
+		std::isfinite( b[1][0] ) && std::isfinite( b[1][1] ) && std::isfinite( b[1][2] ) &&
+		b[0][0] <= b[1][0] && b[0][1] <= b[1][1] && b[0][2] <= b[1][2];
+}
+
 // WP-CQ3: Computes an airtight per-axis local AABB for a skinned surface from its WP-F2 surfaceSkinBounds_t
 // and posed entity joints. For each active joint j with linear basis L_j and translation t_j:
 // |(L_j * localPos)_r| <= ||row_r(L_j)||_2 * ||localPos||_2 <= ||row_r(L_j)||_2 * ssb->maxDist,
@@ -1052,14 +1061,78 @@ ID_INLINE bool R_ComputePosedSurfaceSkinBounds( const surfaceSkinBounds_t* ssb, 
 		return false;
 	}
 
-	idBounds b;
-	b.Clear();
 	const int numActive = ssb->NumJoints();
 	const byte* activeJoints = ssb->JointPtr();
+	if( activeJoints == NULL )
+	{
+		return false;
+	}
+
+#if defined( USE_INTRINSICS_SSE )
+	const __m128 vMaxDist = _mm_set1_ps( maxDist );
+	__m128 minVec = _mm_set1_ps( FLT_MAX );
+	__m128 maxVec = _mm_set1_ps( -FLT_MAX );
+	__m128 badBits = _mm_setzero_ps();
+
 	for( int k = 0; k < numActive; k++ )
 	{
 		const int j = ( int )activeJoints[k];
-		if( j < 0 || j >= entNumJoints )
+		if( j >= entNumJoints )
+		{
+			return false;
+		}
+
+		const float* m = entJoints[j].ToFloatPtr();
+		const __m128 r0 = _mm_loadu_ps( m + 0 );
+		const __m128 r1 = _mm_loadu_ps( m + 4 );
+		const __m128 r2 = _mm_loadu_ps( m + 8 );
+
+		// Transpose 3x4 -> 4x3 (XYZ lanes hold columns of L_j and translation; W lane is masked out)
+		const __m128 t0 = _mm_unpacklo_ps( r0, r1 );							// m00, m10, m01, m11
+		const __m128 t1 = _mm_unpackhi_ps( r0, r1 );							// m02, m12, tx,  ty
+		const __m128 c0 = _mm_movelh_ps( t0, r2 );								// m00, m10, m20, *
+		const __m128 c1 = _mm_shuffle_ps( t0, r2, _MM_SHUFFLE( 3, 1, 3, 2 ) );	// m01, m11, m21, *
+		const __m128 c2 = _mm_shuffle_ps( t1, r2, _MM_SHUFFLE( 3, 2, 1, 0 ) );	// m02, m12, m22, *
+		const __m128 trans = _mm_shuffle_ps( t1, r2, _MM_SHUFFLE( 3, 3, 3, 2 ) );	// tx,  ty,  tz,  *
+
+		const __m128 lenSqr = _mm_add_ps( _mm_add_ps( _mm_mul_ps( c0, c0 ), _mm_mul_ps( c1, c1 ) ), _mm_mul_ps( c2, c2 ) );
+		const __m128 ext = _mm_mul_ps( _mm_sqrt_ps( lenSqr ), vMaxDist );
+		const __m128 lo = _mm_sub_ps( trans, ext );
+		const __m128 hi = _mm_add_ps( trans, ext );
+
+		// Branchless IEEE-754 NaN/Inf detection: finite x gives (x - x) == +0.0f; Inf/NaN produces non-zero NaN bits
+		badBits = _mm_or_ps( badBits, _mm_or_ps( _mm_sub_ps( lo, lo ), _mm_sub_ps( hi, hi ) ) );
+
+		minVec = _mm_min_ps( minVec, lo );
+		maxVec = _mm_max_ps( maxVec, hi );
+	}
+
+	const __m128i maskXYZ = _mm_set_epi32( 0, -1, -1, -1 );
+	const __m128i badInt = _mm_and_si128( _mm_castps_si128( badBits ), maskXYZ );
+	if( _mm_movemask_epi8( _mm_cmpeq_epi32( badInt, _mm_setzero_si128() ) ) != 0xFFFF )
+	{
+		return false;
+	}
+
+	alignas( 16 ) float minF[4];
+	alignas( 16 ) float maxF[4];
+	_mm_store_ps( minF, minVec );
+	_mm_store_ps( maxF, maxVec );
+	if( minF[0] > maxF[0] || minF[1] > maxF[1] || minF[2] > maxF[2] )
+	{
+		return false;
+	}
+
+	outLocalBounds[0].Set( minF[0], minF[1], minF[2] );
+	outLocalBounds[1].Set( maxF[0], maxF[1], maxF[2] );
+	return true;
+#else
+	float minX = FLT_MAX, minY = FLT_MAX, minZ = FLT_MAX;
+	float maxX = -FLT_MAX, maxY = -FLT_MAX, maxZ = -FLT_MAX;
+	for( int k = 0; k < numActive; k++ )
+	{
+		const int j = ( int )activeJoints[k];
+		if( j >= entNumJoints )
 		{
 			return false;
 		}
@@ -1080,24 +1153,217 @@ ID_INLINE bool R_ComputePosedSurfaceSkinBounds( const surfaceSkinBounds_t* ssb, 
 		const float ex = std::sqrt( r0Sqr ) * maxDist;
 		const float ey = std::sqrt( r1Sqr ) * maxDist;
 		const float ez = std::sqrt( r2Sqr ) * maxDist;
-		if( !std::isfinite( ex ) || !std::isfinite( ey ) || !std::isfinite( ez ) )
+		const float loX = tx - ex, hiX = tx + ex;
+		const float loY = ty - ey, hiY = ty + ey;
+		const float loZ = tz - ez, hiZ = tz + ez;
+		if( !std::isfinite( loX ) || !std::isfinite( hiX ) ||
+			!std::isfinite( loY ) || !std::isfinite( hiY ) ||
+			!std::isfinite( loZ ) || !std::isfinite( hiZ ) )
 		{
 			return false;
 		}
 
-		b.AddPoint( idVec3( tx - ex, ty - ey, tz - ez ) );
-		b.AddPoint( idVec3( tx + ex, ty + ey, tz + ez ) );
+		if( loX < minX ) minX = loX;
+		if( hiX > maxX ) maxX = hiX;
+		if( loY < minY ) minY = loY;
+		if( hiY > maxY ) maxY = hiY;
+		if( loZ < minZ ) minZ = loZ;
+		if( hiZ > maxZ ) maxZ = hiZ;
 	}
 
-	if( b.IsCleared() ||
-		!std::isfinite( b[0][0] ) || !std::isfinite( b[0][1] ) || !std::isfinite( b[0][2] ) ||
-		!std::isfinite( b[1][0] ) || !std::isfinite( b[1][1] ) || !std::isfinite( b[1][2] ) )
+	if( minX > maxX || minY > maxY || minZ > maxZ )
 	{
 		return false;
 	}
 
-	outLocalBounds = b;
+	outLocalBounds[0].Set( minX, minY, minZ );
+	outLocalBounds[1].Set( maxX, maxY, maxZ );
 	return true;
+#endif
+}
+
+// Scale-safe whole-skeleton fallback bounds when per-surface surfaceSkinBounds_t is untrusted or unavailable.
+// Expands each posed joint's translation by ||row_r(L_j)||_2 * expandDist, falling back to finite entBounds / modelBounds / zero.
+ID_INLINE void R_ComputeWholeSkeletonFallbackBounds( const idJointMat* entJoints, int numJoints, float expandDist,
+													 const idBounds& entBounds, const idBounds& modelBounds, idBounds& outBounds )
+{
+	auto fallback = [&]()
+	{
+		if( R_BoundsIsValidFinite( entBounds ) )
+		{
+			outBounds = entBounds;
+		}
+		else if( R_BoundsIsValidFinite( modelBounds ) )
+		{
+			outBounds = modelBounds;
+		}
+		else
+		{
+			outBounds.Zero();
+		}
+	};
+
+	if( entJoints == NULL || numJoints <= 0 || !std::isfinite( expandDist ) || expandDist < 0.0f )
+	{
+		fallback();
+		return;
+	}
+
+#if defined( USE_INTRINSICS_SSE )
+	const __m128 vExpand = _mm_set1_ps( expandDist );
+	__m128 minVec = _mm_set1_ps( FLT_MAX );
+	__m128 maxVec = _mm_set1_ps( -FLT_MAX );
+	__m128 badBits = _mm_setzero_ps();
+
+	for( int j = 0; j < numJoints; j++ )
+	{
+		const float* m = entJoints[j].ToFloatPtr();
+		const __m128 r0 = _mm_loadu_ps( m + 0 );
+		const __m128 r1 = _mm_loadu_ps( m + 4 );
+		const __m128 r2 = _mm_loadu_ps( m + 8 );
+
+		const __m128 t0 = _mm_unpacklo_ps( r0, r1 );							// m00, m10, m01, m11
+		const __m128 t1 = _mm_unpackhi_ps( r0, r1 );							// m02, m12, tx,  ty
+		const __m128 c0 = _mm_movelh_ps( t0, r2 );								// m00, m10, m20, *
+		const __m128 c1 = _mm_shuffle_ps( t0, r2, _MM_SHUFFLE( 3, 1, 3, 2 ) );	// m01, m11, m21, *
+		const __m128 c2 = _mm_shuffle_ps( t1, r2, _MM_SHUFFLE( 3, 2, 1, 0 ) );	// m02, m12, m22, *
+		const __m128 trans = _mm_shuffle_ps( t1, r2, _MM_SHUFFLE( 3, 3, 3, 2 ) );	// tx,  ty,  tz,  *
+
+		const __m128 lenSqr = _mm_add_ps( _mm_add_ps( _mm_mul_ps( c0, c0 ), _mm_mul_ps( c1, c1 ) ), _mm_mul_ps( c2, c2 ) );
+		const __m128 ext = _mm_mul_ps( _mm_sqrt_ps( lenSqr ), vExpand );
+		const __m128 lo = _mm_sub_ps( trans, ext );
+		const __m128 hi = _mm_add_ps( trans, ext );
+
+		badBits = _mm_or_ps( badBits, _mm_or_ps( _mm_sub_ps( lo, lo ), _mm_sub_ps( hi, hi ) ) );
+
+		minVec = _mm_min_ps( minVec, lo );
+		maxVec = _mm_max_ps( maxVec, hi );
+	}
+
+	const __m128i maskXYZ = _mm_set_epi32( 0, -1, -1, -1 );
+	const __m128i badInt = _mm_and_si128( _mm_castps_si128( badBits ), maskXYZ );
+	if( _mm_movemask_epi8( _mm_cmpeq_epi32( badInt, _mm_setzero_si128() ) ) != 0xFFFF )
+	{
+		fallback();
+		return;
+	}
+
+	alignas( 16 ) float minF[4];
+	alignas( 16 ) float maxF[4];
+	_mm_store_ps( minF, minVec );
+	_mm_store_ps( maxF, maxVec );
+	if( minF[0] > maxF[0] || minF[1] > maxF[1] || minF[2] > maxF[2] )
+	{
+		fallback();
+		return;
+	}
+
+	outBounds[0].Set( minF[0], minF[1], minF[2] );
+	outBounds[1].Set( maxF[0], maxF[1], maxF[2] );
+#else
+	float minX = FLT_MAX, minY = FLT_MAX, minZ = FLT_MAX;
+	float maxX = -FLT_MAX, maxY = -FLT_MAX, maxZ = -FLT_MAX;
+	for( int j = 0; j < numJoints; j++ )
+	{
+		const float* m = entJoints[j].ToFloatPtr();
+		const float tx = m[0 * 4 + 3];
+		const float ty = m[1 * 4 + 3];
+		const float tz = m[2 * 4 + 3];
+		const float r0Sqr = m[0 * 4 + 0] * m[0 * 4 + 0] + m[0 * 4 + 1] * m[0 * 4 + 1] + m[0 * 4 + 2] * m[0 * 4 + 2];
+		const float r1Sqr = m[1 * 4 + 0] * m[1 * 4 + 0] + m[1 * 4 + 1] * m[1 * 4 + 1] + m[1 * 4 + 2] * m[1 * 4 + 2];
+		const float r2Sqr = m[2 * 4 + 0] * m[2 * 4 + 0] + m[2 * 4 + 1] * m[2 * 4 + 1] + m[2 * 4 + 2] * m[2 * 4 + 2];
+		if( !std::isfinite( tx ) || !std::isfinite( ty ) || !std::isfinite( tz ) ||
+			!std::isfinite( r0Sqr ) || !std::isfinite( r1Sqr ) || !std::isfinite( r2Sqr ) )
+		{
+			fallback();
+			return;
+		}
+
+		const float ex = std::sqrt( r0Sqr ) * expandDist;
+		const float ey = std::sqrt( r1Sqr ) * expandDist;
+		const float ez = std::sqrt( r2Sqr ) * expandDist;
+		const float loX = tx - ex, hiX = tx + ex;
+		const float loY = ty - ey, hiY = ty + ey;
+		const float loZ = tz - ez, hiZ = tz + ez;
+		if( !std::isfinite( loX ) || !std::isfinite( hiX ) ||
+			!std::isfinite( loY ) || !std::isfinite( hiY ) ||
+			!std::isfinite( loZ ) || !std::isfinite( hiZ ) )
+		{
+			fallback();
+			return;
+		}
+
+		if( loX < minX ) minX = loX;
+		if( hiX > maxX ) maxX = hiX;
+		if( loY < minY ) minY = loY;
+		if( hiY > maxY ) maxY = hiY;
+		if( loZ < minZ ) minZ = loZ;
+		if( hiZ > maxZ ) maxZ = hiZ;
+	}
+
+	if( minX > maxX || minY > maxY || minZ > maxZ )
+	{
+		fallback();
+		return;
+	}
+
+	outBounds[0].Set( minX, minY, minZ );
+	outBounds[1].Set( maxX, maxY, maxZ );
+#endif
+}
+
+// Collapses a Cleared() dynamic model bounds to a finite zero-volume center point so callers such as
+// idBounds::FromTransformedBounds never invert [+1e30, -1e30] into [-1e30, +1e30].
+ID_INLINE void R_CollapseEmptyDynamicModelBounds( const idBounds& entBounds, const idJointMat* entJoints, int entNumJoints,
+												  const idBounds& refModelBounds, idBounds& ioBounds )
+{
+	if( !ioBounds.IsCleared() )
+	{
+		return;
+	}
+
+	auto vecFinite = []( const idVec3& v ) noexcept -> bool
+	{
+		return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+	};
+
+	idVec3 c = vec3_origin;
+	if( R_BoundsIsValidFinite( entBounds ) )
+	{
+		const idVec3 candidate = entBounds.GetCenter();
+		if( vecFinite( candidate ) )
+		{
+			c = candidate;
+			ioBounds[0] = c;
+			ioBounds[1] = c;
+			return;
+		}
+	}
+	if( entJoints != NULL && entNumJoints > 0 )
+	{
+		const idVec3 candidate = entJoints[0].GetTranslation();
+		if( vecFinite( candidate ) )
+		{
+			c = candidate;
+			ioBounds[0] = c;
+			ioBounds[1] = c;
+			return;
+		}
+	}
+	if( R_BoundsIsValidFinite( refModelBounds ) )
+	{
+		const idVec3 candidate = refModelBounds.GetCenter();
+		if( vecFinite( candidate ) )
+		{
+			c = candidate;
+			ioBounds[0] = c;
+			ioBounds[1] = c;
+			return;
+		}
+	}
+
+	ioBounds[0] = c;
+	ioBounds[1] = c;
 }
 
 // Dev-only WP-F2 audit helper implemented in Model_md5.cpp and invoked by ModelManager.cpp
@@ -1140,7 +1406,7 @@ public:
 	}
 
 	void						UpdateSurface( const struct renderEntity_s* ent, const idJointMat* joints,
-			const idJointMat* entJointsInverted, modelSurface_t* surf );
+			const idJointMat* entJointsInverted, int numJoints, modelSurface_t* surf, const idBounds* precomputedBounds = NULL );
 	void						CalculateBounds( const idJointMat* entJoints, idBounds& bounds ) const;
 	int							NearestJoint( int a, int b, int c ) const;
 

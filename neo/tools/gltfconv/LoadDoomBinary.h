@@ -18,4 +18,7 @@ bool LoadBmd5MeshBinary( const std::vector<uint8_t>& bytes, const std::string& s
 // Reads BFG binary MD5 anim: .bmd5anim (BMD v101).
 bool LoadBmd5AnimBinary( const std::vector<uint8_t>& bytes, const std::string& sourcePath, const std::string& clipName, AnimClip& outClip, std::string& outErr );
 
+// Reads BFG binary camera anim: .bcanim (ACB v100 and v101).
+bool LoadBcanimBinary( const std::vector<uint8_t>& bytes, const std::string& sourcePath, CameraAnimData& outCam, std::string& outErr );
+
 } // namespace gltfconv

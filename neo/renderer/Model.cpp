@@ -3219,7 +3219,8 @@ void idRenderModelStatic::FinishSurfaces( bool useMikktspace )
 		const bool preCleaned = surf->geometry->tangentsCalculated && surf->geometry->silIndexes != NULL;
 		if( !preCleaned )
 		{
-			R_CleanupTriangles( surf->geometry, surf->geometry->generateNormals, true, surf->shader->UseUnsmoothedTangents(), mikktspace );
+			const bool skipMirrored = R_DeformSkipsMirroredVertSplit( surf->shader );
+			R_CleanupTriangles( surf->geometry, surf->geometry->generateNormals, true, surf->shader->UseUnsmoothedTangents(), mikktspace, skipMirrored );
 		}
 		if( isStaticWorldModel || surf->shader->IsOccluder() )
 		{

@@ -697,28 +697,6 @@ static ID_INLINE uint32 TraceSkinOwnerBucket( const idRenderEntityLocal* owner )
 	return ( uint32 )( h >> 32 );
 }
 
-static ID_INLINE idBounds ComputePositionsBounds( const idVec3* positions, int numVerts )
-{
-	idBounds b;
-	b.Clear();
-	if( positions == NULL || numVerts <= 0 )
-	{
-		return b;
-	}
-	float minX = positions[0].x, minY = positions[0].y, minZ = positions[0].z;
-	float maxX = minX, maxY = minY, maxZ = minZ;
-	for( int i = 1; i < numVerts; i++ )
-	{
-		const idVec3& v = positions[i];
-		if( v.x < minX ) { minX = v.x; } else if( v.x > maxX ) { maxX = v.x; }
-		if( v.y < minY ) { minY = v.y; } else if( v.y > maxY ) { maxY = v.y; }
-		if( v.z < minZ ) { minZ = v.z; } else if( v.z > maxZ ) { maxZ = v.z; }
-	}
-	b[0].Set( minX, minY, minZ );
-	b[1].Set( maxX, maxY, maxZ );
-	return b;
-}
-
 class traceSkinCache_t
 {
 public:
@@ -1359,8 +1337,8 @@ void traceSkinPin_t::BindOwnedFallback( idVec3* inOwnedPositions, int inNumVerts
 ====================
 R_TraceSkinComputeJoints
 
-Computes outSkinMats[j] = posedJoints[j] * invDefaultPose[j] matching MD5/glTF
-TransformJoints, respecting com_simdMode and safely handling odd numJoints.
+Computes outSkinMats[j] = posedJoints[j] * invDefaultPose[j] via
+SIMDProcessor->MultiplyJoints, respecting com_simdMode and safely handling odd numJoints.
 ====================
 */
 void R_TraceSkinComputeJoints( idJointMat* outSkinMats, int numJoints,
@@ -1370,95 +1348,7 @@ void R_TraceSkinComputeJoints( idJointMat* outSkinMats, int numJoints,
 	{
 		return;
 	}
-
-	int i = 0;
-#if defined(USE_INTRINSICS_SSE)
-	if( !com_forceGenericSIMD.GetBool() && com_simdMode.GetInteger() > 0 )
-	{
-		const __m128 mask_keep_last = __m128c( _mm_set_epi32( ( int )0xFFFFFFFF, 0, 0, 0 ) );
-		float* outFloats = outSkinMats->ToFloatPtr();
-		const float* inFloats1 = posedJoints->ToFloatPtr();
-		const float* inFloats2 = invDefaultPose->ToFloatPtr();
-
-		for( ; i + 1 < numJoints; i += 2, inFloats1 += 2 * 12, inFloats2 += 2 * 12, outFloats += 2 * 12 )
-		{
-			__m128 m1a0 = _mm_loadu_ps( inFloats1 + 0 * 12 + 0 );
-			__m128 m1b0 = _mm_loadu_ps( inFloats1 + 0 * 12 + 4 );
-			__m128 m1c0 = _mm_loadu_ps( inFloats1 + 0 * 12 + 8 );
-			__m128 m1a1 = _mm_loadu_ps( inFloats1 + 1 * 12 + 0 );
-			__m128 m1b1 = _mm_loadu_ps( inFloats1 + 1 * 12 + 4 );
-			__m128 m1c1 = _mm_loadu_ps( inFloats1 + 1 * 12 + 8 );
-
-			__m128 m2a0 = _mm_loadu_ps( inFloats2 + 0 * 12 + 0 );
-			__m128 m2b0 = _mm_loadu_ps( inFloats2 + 0 * 12 + 4 );
-			__m128 m2c0 = _mm_loadu_ps( inFloats2 + 0 * 12 + 8 );
-			__m128 m2a1 = _mm_loadu_ps( inFloats2 + 1 * 12 + 0 );
-			__m128 m2b1 = _mm_loadu_ps( inFloats2 + 1 * 12 + 4 );
-			__m128 m2c1 = _mm_loadu_ps( inFloats2 + 1 * 12 + 8 );
-
-			__m128 tj0 = _mm_and_ps( m1a0, mask_keep_last );
-			__m128 tk0 = _mm_and_ps( m1b0, mask_keep_last );
-			__m128 tl0 = _mm_and_ps( m1c0, mask_keep_last );
-			__m128 tj1 = _mm_and_ps( m1a1, mask_keep_last );
-			__m128 tk1 = _mm_and_ps( m1b1, mask_keep_last );
-			__m128 tl1 = _mm_and_ps( m1c1, mask_keep_last );
-
-			__m128 ta0 = _mm_splat_ps( m1a0, 0 );
-			__m128 td0 = _mm_splat_ps( m1b0, 0 );
-			__m128 tg0 = _mm_splat_ps( m1c0, 0 );
-			__m128 ta1 = _mm_splat_ps( m1a1, 0 );
-			__m128 td1 = _mm_splat_ps( m1b1, 0 );
-			__m128 tg1 = _mm_splat_ps( m1c1, 0 );
-
-			__m128 ra0 = _mm_add_ps( tj0, _mm_mul_ps( ta0, m2a0 ) );
-			__m128 rd0 = _mm_add_ps( tk0, _mm_mul_ps( td0, m2a0 ) );
-			__m128 rg0 = _mm_add_ps( tl0, _mm_mul_ps( tg0, m2a0 ) );
-			__m128 ra1 = _mm_add_ps( tj1, _mm_mul_ps( ta1, m2a1 ) );
-			__m128 rd1 = _mm_add_ps( tk1, _mm_mul_ps( td1, m2a1 ) );
-			__m128 rg1 = _mm_add_ps( tl1, _mm_mul_ps( tg1, m2a1 ) );
-
-			__m128 tb0 = _mm_splat_ps( m1a0, 1 );
-			__m128 te0 = _mm_splat_ps( m1b0, 1 );
-			__m128 th0 = _mm_splat_ps( m1c0, 1 );
-			__m128 tb1 = _mm_splat_ps( m1a1, 1 );
-			__m128 te1 = _mm_splat_ps( m1b1, 1 );
-			__m128 th1 = _mm_splat_ps( m1c1, 1 );
-
-			__m128 rb0 = _mm_add_ps( ra0, _mm_mul_ps( tb0, m2b0 ) );
-			__m128 re0 = _mm_add_ps( rd0, _mm_mul_ps( te0, m2b0 ) );
-			__m128 rh0 = _mm_add_ps( rg0, _mm_mul_ps( th0, m2b0 ) );
-			__m128 rb1 = _mm_add_ps( ra1, _mm_mul_ps( tb1, m2b1 ) );
-			__m128 re1 = _mm_add_ps( rd1, _mm_mul_ps( te1, m2b1 ) );
-			__m128 rh1 = _mm_add_ps( rg1, _mm_mul_ps( th1, m2b1 ) );
-
-			__m128 tc0 = _mm_splat_ps( m1a0, 2 );
-			__m128 tf0 = _mm_splat_ps( m1b0, 2 );
-			__m128 ti0 = _mm_splat_ps( m1c0, 2 );
-			__m128 tf1 = _mm_splat_ps( m1b1, 2 );
-			__m128 ti1 = _mm_splat_ps( m1c1, 2 );
-			__m128 tc1 = _mm_splat_ps( m1a1, 2 );
-
-			__m128 rc0 = _mm_add_ps( rb0, _mm_mul_ps( tc0, m2c0 ) );
-			__m128 rf0 = _mm_add_ps( re0, _mm_mul_ps( tf0, m2c0 ) );
-			__m128 ri0 = _mm_add_ps( rh0, _mm_mul_ps( ti0, m2c0 ) );
-			__m128 rc1 = _mm_add_ps( rb1, _mm_mul_ps( tc1, m2c1 ) );
-			__m128 rf1 = _mm_add_ps( re1, _mm_mul_ps( tf1, m2c1 ) );
-			__m128 ri1 = _mm_add_ps( rh1, _mm_mul_ps( ti1, m2c1 ) );
-
-			_mm_storeu_ps( outFloats + 0 * 12 + 0, rc0 );
-			_mm_storeu_ps( outFloats + 0 * 12 + 4, rf0 );
-			_mm_storeu_ps( outFloats + 0 * 12 + 8, ri0 );
-			_mm_storeu_ps( outFloats + 1 * 12 + 0, rc1 );
-			_mm_storeu_ps( outFloats + 1 * 12 + 4, rf1 );
-			_mm_storeu_ps( outFloats + 1 * 12 + 8, ri1 );
-		}
-	}
-#endif
-
-	for( ; i < numJoints; i++ )
-	{
-		idJointMat::Multiply( outSkinMats[i], posedJoints[i], invDefaultPose[i] );
-	}
+	SIMDProcessor->MultiplyJoints( outSkinMats, posedJoints, invDefaultPose, numJoints );
 }
 
 void R_TraceSkinPositions( idVec3* outPositions, const idDrawVert* verts, int numVerts,
@@ -1511,8 +1401,17 @@ bool R_TraceSkinCache_AcquireSurface( const idRenderEntityLocal* owner, const id
 		return false;
 	}
 
-	R_TraceSkinPositions( computedPositions, verts, numVerts, skinMats, numJoints );
-	const idBounds exactBounds = ComputePositionsBounds( computedPositions, numVerts );
+	idBounds exactBounds;
+	exactBounds.Clear();
+	const bool useSIMD = !com_forceGenericSIMD.GetBool() && com_simdMode.GetInteger() > 0;
+	const bool validateZeroWeight = r_traceSkinZeroWeight.GetBool();
+	const bool count = g_clipProfile.GetInteger() > 0;
+	const uint64 startTicks = count ? ( uint64 )Sys_GetClockTicks() : 0;
+	SkinDrawVertPositions( computedPositions, verts, numVerts, skinMats, numJoints, useSIMD, validateZeroWeight, &exactBounds );
+	if( count )
+	{
+		localTraceCounts.ticks += ( uint64 )Sys_GetClockTicks() - startTicks;
+	}
 
 	if( !cacheEligible )
 	{

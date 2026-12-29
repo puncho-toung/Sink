@@ -353,7 +353,7 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 		def->cachedDynamicModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel );
 		def->dynamicModelGpuSkinned = r_useGPUSkinning.GetBool();
 
-		if( def->cachedDynamicModel != NULL && r_checkBounds.GetBool() )
+		if( def->cachedDynamicModel != NULL && r_checkBounds.GetBool() && !( def->dynamicModelGpuSkinned && def->parms.numJoints > 0 ) )
 		{
 			idBounds b = def->cachedDynamicModel->Bounds();
 			if(	b[0][0] < def->localReferenceBounds[0][0] - CHECK_BOUNDS_EPSILON ||
@@ -1996,30 +1996,99 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 		// labelled every later one with the first's
 		SCOPED_PROFILE_EVENT( "R_AddSingleModel_Surface" );
 
+		// RB: added check wether GPU skinning is available at all
+		const bool gpuSkinned = ( tri->staticModelWithJoints != NULL && r_useGPUSkinning.GetBool() );
+
 		// debugging tool to make sure we have the correct pre-calculated bounds
 		if( r_checkBounds.GetBool() )
 		{
-			for( int j = 0; j < tri->numVerts; j++ )
+			if( gpuSkinned )
 			{
-				int k;
-				for( k = 0; k < 3; k++ )
+				const idJointMat* jointsInverted = tri->staticModelWithJoints->jointsInverted;
+				const int numInvertedJoints = tri->staticModelWithJoints->numInvertedJoints;
+				if( jointsInverted != NULL && numInvertedJoints > 0 && tri->verts != NULL )
 				{
-					if( tri->verts[j].xyz[k] > tri->bounds[1][k] + CHECK_BOUNDS_EPSILON
-							|| tri->verts[j].xyz[k] < tri->bounds[0][k] - CHECK_BOUNDS_EPSILON )
+					for( int j = 0; j < tri->numVerts; j++ )
 					{
-						common->Printf( "bad tri->bounds on %s:%s\n", entityDef->parms.hModel->Name(), shader->GetName() );
-						break;
-					}
-					if( tri->verts[j].xyz[k] > entityDef->localReferenceBounds[1][k] + CHECK_BOUNDS_EPSILON
-							|| tri->verts[j].xyz[k] < entityDef->localReferenceBounds[0][k] - CHECK_BOUNDS_EPSILON )
-					{
-						common->Printf( "bad referenceBounds on %s:%s\n", entityDef->parms.hModel->Name(), shader->GetName() );
-						break;
+						const idDrawVert& vert = tri->verts[j];
+						bool activeJointInvalid = false;
+						bool allJointsInBounds = true;
+						for( int w = 0; w < 4; w++ )
+						{
+							if( ( int )vert.color[w] >= numInvertedJoints )
+							{
+								allJointsInBounds = false;
+								if( vert.color2[w] > 0 )
+								{
+									activeJointInvalid = true;
+								}
+							}
+						}
+						if( activeJointInvalid )
+						{
+							common->Printf( "bad joint index on %s:%s\n", entityDef->parms.hModel->Name(), shader->GetName() );
+							break;
+						}
+						idDrawVert safeVert = vert;
+						if( !allJointsInBounds )
+						{
+							for( int w = 0; w < 4; w++ )
+							{
+								if( safeVert.color2[w] == 0 && ( int )safeVert.color[w] >= numInvertedJoints )
+								{
+									safeVert.color[w] = 0;
+								}
+							}
+						}
+
+						const idVec3 vPos = idDrawVert::GetSkinnedDrawVertPosition( allJointsInBounds ? vert : safeVert, jointsInverted );
+						int k;
+						for( k = 0; k < 3; k++ )
+						{
+							if( vPos[k] > tri->bounds[1][k] + CHECK_BOUNDS_EPSILON
+									|| vPos[k] < tri->bounds[0][k] - CHECK_BOUNDS_EPSILON )
+							{
+								common->Printf( "bad tri->bounds on %s:%s\n", entityDef->parms.hModel->Name(), shader->GetName() );
+								break;
+							}
+							if( vPos[k] > entityDef->localReferenceBounds[1][k] + CHECK_BOUNDS_EPSILON
+									|| vPos[k] < entityDef->localReferenceBounds[0][k] - CHECK_BOUNDS_EPSILON )
+							{
+								common->Printf( "bad referenceBounds on %s:%s\n", entityDef->parms.hModel->Name(), shader->GetName() );
+								break;
+							}
+						}
+						if( k != 3 )
+						{
+							break;
+						}
 					}
 				}
-				if( k != 3 )
+			}
+			else
+			{
+				for( int j = 0; j < tri->numVerts; j++ )
 				{
-					break;
+					int k;
+					for( k = 0; k < 3; k++ )
+					{
+						if( tri->verts[j].xyz[k] > tri->bounds[1][k] + CHECK_BOUNDS_EPSILON
+								|| tri->verts[j].xyz[k] < tri->bounds[0][k] - CHECK_BOUNDS_EPSILON )
+						{
+							common->Printf( "bad tri->bounds on %s:%s\n", entityDef->parms.hModel->Name(), shader->GetName() );
+							break;
+						}
+						if( tri->verts[j].xyz[k] > entityDef->localReferenceBounds[1][k] + CHECK_BOUNDS_EPSILON
+								|| tri->verts[j].xyz[k] < entityDef->localReferenceBounds[0][k] - CHECK_BOUNDS_EPSILON )
+						{
+							common->Printf( "bad referenceBounds on %s:%s\n", entityDef->parms.hModel->Name(), shader->GetName() );
+							break;
+						}
+					}
+					if( k != 3 )
+					{
+						break;
+					}
 				}
 			}
 		}
@@ -2040,9 +2109,6 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 		}
 		bool surfaceDirectlyVisible = modelIsVisible && !idRenderMatrix::CullBoundsToMVP( cullMVP, surfCullBounds );	//puncho - F-FRONTEND-ND
 
-		// RB: added check wether GPU skinning is available at all
-		const bool gpuSkinned = ( tri->staticModelWithJoints != NULL && r_useGPUSkinning.GetBool() );
-
 		//const char* shaderName = shader->GetName();
 		//if( idStr::Cmp( shaderName, "textures/rock/sharprock_dark") == 0 )
 		//{
@@ -2052,7 +2118,8 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 #if defined(USE_INTRINSICS_SSE)
 		if( surfaceDirectlyVisible && mocEnabled && surfDraws )
 		{
-			idBounds surfaceBounds = gpuSkinned ? entityDef->localReferenceBounds : surfCullBounds;
+			const bool mocUseEntityBounds = gpuSkinned && ( surfCullBounds.IsCleared() || shader->Deform() != DFRM_NONE );
+			idBounds surfaceBounds = mocUseEntityBounds ? entityDef->localReferenceBounds : surfCullBounds;
 
 			// renderer upgrade F6: off its own occluder depth ( r_mocSurfaceMargin ), expanded before near-camera test
 			// and scaled per local axis for uniform world-space margin.
@@ -2063,7 +2130,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			}
 
 			const bool viewInsideSurface = ( r_mocFixes.GetInteger() & 4 ) ?
-				R_MocBoxNearCamera( surfaceBounds, mocCam ) : tri->bounds.ContainsPoint( localViewOrigin );
+				R_MocBoxNearCamera( surfaceBounds, mocCam ) : surfaceBounds.ContainsPoint( localViewOrigin );
 
 			if( !viewInsideSurface )
 			{

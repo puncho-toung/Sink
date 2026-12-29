@@ -2198,7 +2198,7 @@ R_CleanupTriangles
 FIXME: allow createFlat and createSmooth normals, as well as explicit
 =================
 */
-void R_CleanupTriangles( srfTriangles_t* tri, bool createNormals, bool identifySilEdges, bool useUnsmoothedTangents, bool useMikktspace )
+void R_CleanupTriangles( srfTriangles_t* tri, bool createNormals, bool identifySilEdges, bool useUnsmoothedTangents, bool useMikktspace, bool skipMirroredVertSplit )
 {
 	R_RangeCheckIndexes( tri );
 
@@ -2213,7 +2213,19 @@ void R_CleanupTriangles( srfTriangles_t* tri, bool createNormals, bool identifyS
 //	R_RemoveUnusedVerts( tri );
 
 	// bust vertexes that share a mirrored edge into separate vertexes
-	R_DuplicateMirroredVertexes( tri );
+	if( !skipMirroredVertSplit )
+	{
+		R_DuplicateMirroredVertexes( tri );
+	}
+	else
+	{
+		if( tri->mirroredVerts != NULL && !tri->referencedIndexes )
+		{
+			Mem_Free( tri->mirroredVerts );
+		}
+		tri->numMirroredVerts = 0;
+		tri->mirroredVerts = NULL;
+	}
 
 	R_CreateDupVerts( tri );
 
@@ -3026,7 +3038,7 @@ MikkTSpace across the unsplit mesh) and partitions a single staging side into
 */
 static void R_FinalizeStagingPass( idList<idDrawVert, TAG_MODEL>& verts, idList<int, TAG_MODEL>& indexes,
 		bool generateNormals, bool useUnsmoothedTangents, bool useMikktspace, bool fastLoad,
-		const idMaterial* shader, idRenderModel* outModel, int& nextSurfId )
+		const idMaterial* shader, idRenderModel* outModel, int& nextSurfId, bool skipMirroredVertSplit )
 {
 	// ---- full 32-bit cleanup before chunking into R16_UINT surfaces ----
 	if( !fastLoad )
@@ -3056,7 +3068,10 @@ static void R_FinalizeStagingPass( idList<idDrawVert, TAG_MODEL>& verts, idList<
 		}
 
 		// b. 32-bit mirror split, keeping silRemap aligned with the appended verts
-		R_StagingDuplicateMirroredVertexes( verts, indexes, silRemap );
+		if( !skipMirroredVertSplit )
+		{
+			R_StagingDuplicateMirroredVertexes( verts, indexes, silRemap );
+		}
 
 		// dupVerts pairs (i, silRemap[i]) for the normal smoothing below
 		int dupCount = 0;
@@ -3281,7 +3296,7 @@ static void R_FinalizeStagingPass( idList<idDrawVert, TAG_MODEL>& verts, idList<
 
 void R_FinalizeStagingTrianglesToChunks( idList<idDrawVert, TAG_MODEL>& verts, idList<int, TAG_MODEL>& indexes,
 		bool generateNormals, bool useUnsmoothedTangents, bool useMikktspace, bool fastLoad,
-		const idMaterial* shader, idRenderModel* outModel, int& nextSurfId )
+		const idMaterial* shader, idRenderModel* outModel, int& nextSurfId, bool skipMirroredVertSplit )
 {
 	if( verts.Num() == 0 || indexes.Num() < 3 )
 	{
@@ -3294,21 +3309,24 @@ void R_FinalizeStagingTrianglesToChunks( idList<idDrawVert, TAG_MODEL>& verts, i
 	if( !fastLoad )
 	{
 		// estimate the mirror split in one quick pass over the triangle polarities
-		idTempArray<byte> polarity( verts.Num() );
-		memset( polarity.Ptr(), 0, verts.Num() );
-		for( int i = 0; i + 2 < indexes.Num(); i += 3 )
-		{
-			const byte bit = R_StagingFaceNegativePolarity( verts, indexes.Ptr(), i ) ? 2 : 1;
-			polarity[indexes[i + 0]] |= bit;
-			polarity[indexes[i + 1]] |= bit;
-			polarity[indexes[i + 2]] |= bit;
-		}
 		int estimatedMirroredVerts = 0;
-		for( int i = 0; i < verts.Num(); i++ )
+		if( !skipMirroredVertSplit )
 		{
-			if( ( polarity[i] & 3 ) == 3 )
+			idTempArray<byte> polarity( verts.Num() );
+			memset( polarity.Ptr(), 0, verts.Num() );
+			for( int i = 0; i + 2 < indexes.Num(); i += 3 )
 			{
-				estimatedMirroredVerts++;
+				const byte bit = R_StagingFaceNegativePolarity( verts, indexes.Ptr(), i ) ? 2 : 1;
+				polarity[indexes[i + 0]] |= bit;
+				polarity[indexes[i + 1]] |= bit;
+				polarity[indexes[i + 2]] |= bit;
+			}
+			for( int i = 0; i < verts.Num(); i++ )
+			{
+				if( ( polarity[i] & 3 ) == 3 )
+				{
+					estimatedMirroredVerts++;
+				}
 			}
 		}
 
@@ -3364,11 +3382,11 @@ void R_FinalizeStagingTrianglesToChunks( idList<idDrawVert, TAG_MODEL>& verts, i
 		}
 	}
 
-	R_FinalizeStagingPass( verts, indexes, generateNormals, useUnsmoothedTangents, useMikktspace, fastLoad, shader, outModel, nextSurfId );
+	R_FinalizeStagingPass( verts, indexes, generateNormals, useUnsmoothedTangents, useMikktspace, fastLoad, shader, outModel, nextSurfId, skipMirroredVertSplit );
 
 	if( createBackSides )
 	{
-		R_FinalizeStagingPass( backVerts, backIndexes, generateNormals, useUnsmoothedTangents, useMikktspace, fastLoad, shader, outModel, nextSurfId );
+		R_FinalizeStagingPass( backVerts, backIndexes, generateNormals, useUnsmoothedTangents, useMikktspace, fastLoad, shader, outModel, nextSurfId, skipMirroredVertSplit );
 	}
 }
 
@@ -3386,7 +3404,7 @@ R_BuildDeformInfo
 ===================
 */
 deformInfo_t* R_BuildDeformInfo( int numVerts, const idDrawVert* verts, int numIndexes, const int* indexes,
-								 bool useUnsmoothedTangents )
+								 bool useUnsmoothedTangents, bool skipMirroredVertSplit )
 {
 	srfTriangles_t	tri;
 	memset( &tri, 0, sizeof( srfTriangles_t ) );
@@ -3406,7 +3424,10 @@ deformInfo_t* R_BuildDeformInfo( int numVerts, const idDrawVert* verts, int numI
 
 	R_RangeCheckIndexes( &tri );
 	R_CreateSilIndexes( &tri );
-	R_DuplicateMirroredVertexes( &tri );		// split mirror points into multiple points
+	if( !skipMirroredVertSplit )
+	{
+		R_DuplicateMirroredVertexes( &tri );		// split mirror points into multiple points
+	}
 	R_CreateDupVerts( &tri );
 	if( useUnsmoothedTangents )
 	{

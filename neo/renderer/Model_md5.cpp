@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "RenderCommon.h"
 #include "Model_local.h"
 #include "TraceSkinCache.h"
+#include "../idlib/geometry/DrawVert_intrinsics.h"
 
 #if defined(USE_INTRINSICS_SSE)
 static const __m128 vector_float_posInfinity		= { idMath::INFINITUM, idMath::INFINITUM, idMath::INFINITUM, idMath::INFINITUM };
@@ -458,8 +459,9 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 
 	// build the deformInfo and collect a final base pose with the mirror
 	// seam verts properly including the bone weights
+	const bool skipMirrored = R_DeformSkipsMirroredVertSplit( shader );
 	deformInfo = R_BuildDeformInfo( texCoords.Num(), basePose, tris.Num(), tris.Ptr(),
-									shader->UseUnsmoothedTangents() );
+									shader->UseUnsmoothedTangents(), skipMirrored );
 
 	for( int i = 0; i < deformInfo->numOutputVerts; i++ )
 	{
@@ -476,53 +478,52 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 }
 
 /*
-============
-TransformVertsAndTangents
-============
-*/
-void TransformVertsAndTangents( idDrawVert* targetVerts, const int numVerts, const idDrawVert* baseVerts, const idJointMat* joints )
-{
-	for( int i = 0; i < numVerts; i++ )
-	{
-		const idDrawVert& base = baseVerts[i];
-
-		const idJointMat& j0 = joints[base.color[0]];
-		const idJointMat& j1 = joints[base.color[1]];
-		const idJointMat& j2 = joints[base.color[2]];
-		const idJointMat& j3 = joints[base.color[3]];
-
-		const float w0 = base.color2[0] * ( 1.0f / 255.0f );
-		const float w1 = base.color2[1] * ( 1.0f / 255.0f );
-		const float w2 = base.color2[2] * ( 1.0f / 255.0f );
-		const float w3 = base.color2[3] * ( 1.0f / 255.0f );
-
-		idJointMat accum;
-		idJointMat::Mul( accum, j0, w0 );
-		idJointMat::Mad( accum, j1, w1 );
-		idJointMat::Mad( accum, j2, w2 );
-		idJointMat::Mad( accum, j3, w3 );
-
-		targetVerts[i].xyz = accum * idVec4( base.xyz.x, base.xyz.y, base.xyz.z, 1.0f );
-		targetVerts[i].SetNormal( accum * base.GetNormal() );
-		targetVerts[i].SetTangent( accum * base.GetTangent() );
-		targetVerts[i].tangent[3] = base.tangent[3];
-	}
-}
-
-/*
 ====================
 idMD5Mesh::UpdateSurface
 ====================
 */
 void idMD5Mesh::UpdateSurface( const struct renderEntity_s* ent, const idJointMat* entJoints,
-							   const idJointMat* entJointsInverted, modelSurface_t* surf )
+							   const idJointMat* entJointsInverted, int numJoints, modelSurface_t* surf,
+							   const idBounds* precomputedBounds )
 {
+	( void )ent;
 
 	tr.pc.c_deformedSurfaces++;
 	tr.pc.c_deformedVerts += deformInfo->numOutputVerts;
 	tr.pc.c_deformedIndexes += deformInfo->numIndexes;
 
 	surf->shader = shader;
+
+	const bool useGpuSkinning = r_useGPUSkinning.GetBool();
+
+	if( useGpuSkinning &&
+		surf->geometry != NULL &&
+		surf->geometry->referencedVerts &&
+		surf->geometry->referencedIndexes &&
+		surf->geometry->verts == deformInfo->verts &&
+		surf->geometry->indexes == deformInfo->indexes &&
+		surf->geometry->silIndexes == deformInfo->silIndexes &&
+		surf->geometry->numVerts == deformInfo->numOutputVerts &&
+		surf->geometry->numIndexes == deformInfo->numIndexes )
+	{
+		srfTriangles_t* tri = surf->geometry;
+		tri->numMirroredVerts = deformInfo->numMirroredVerts;
+		tri->mirroredVerts = deformInfo->mirroredVerts;
+		tri->numDupVerts = deformInfo->numDupVerts;
+		tri->dupVerts = deformInfo->dupVerts;
+		tri->indexCache = deformInfo->staticIndexCache;
+		tri->ambientCache = deformInfo->staticAmbientCache;
+		tri->pprPlanarityCache = 0;
+		if( precomputedBounds != NULL )
+		{
+			tri->bounds = *precomputedBounds;
+		}
+		else
+		{
+			CalculateBounds( entJoints, tri->bounds );
+		}
+		return;
+	}
 
 	if( surf->geometry != NULL )
 	{
@@ -559,32 +560,50 @@ void idMD5Mesh::UpdateSurface( const struct renderEntity_s* ent, const idJointMa
 	tri->numVerts = deformInfo->numOutputVerts;
 
 	// RB: added check wether GPU skinning is available at all
-	if( r_useGPUSkinning.GetBool() )
+	if( useGpuSkinning )
 	{
-		if( tri->verts != NULL && tri->verts != deformInfo->verts )
+		if( tri->verts != NULL && tri->verts != deformInfo->verts && !tri->referencedVerts )
 		{
 			R_FreeStaticTriSurfVerts( tri );
 		}
 		tri->verts = deformInfo->verts;
 		tri->ambientCache = deformInfo->staticAmbientCache;
 		tri->referencedVerts = true;
+		if( precomputedBounds != NULL )
+		{
+			tri->bounds = *precomputedBounds;
+		}
+		else
+		{
+			CalculateBounds( entJoints, tri->bounds );
+		}
 	}
 	else
 	{
-		if( tri->verts == NULL || tri->verts == deformInfo->verts )
+		if( tri->verts == NULL || tri->verts == deformInfo->verts || tri->referencedVerts )
 		{
 			tri->verts = NULL;
 			R_AllocStaticTriSurfVerts( tri, deformInfo->numOutputVerts );
 			assert( tri->verts != NULL );	// quiet analyze warning
-			memcpy( tri->verts, deformInfo->verts, deformInfo->numOutputVerts * sizeof( deformInfo->verts[0] ) );	// copy over the texture coordinates
+			tri->referencedVerts = false;
 		}
-		TransformVertsAndTangents( tri->verts, deformInfo->numOutputVerts, deformInfo->verts, entJointsInverted );
-		tri->referencedVerts = false;
+		idBounds exactBounds;
+		const bool exactOk = SkinDrawVertsAndTangents( tri->verts, deformInfo->numOutputVerts, deformInfo->verts, entJointsInverted, numJoints, &exactBounds );
+		if( exactOk )
+		{
+			tri->bounds = exactBounds;
+		}
+		else if( precomputedBounds != NULL )
+		{
+			tri->bounds = *precomputedBounds;
+		}
+		else
+		{
+			tri->bounds.Clear();
+		}
 	}
 	tri->tangentsCalculated = true;
 	tri->pprPlanarityCache = 0;
-
-	CalculateBounds( entJoints, tri->bounds );
 }
 
 /*
@@ -594,6 +613,12 @@ idMD5Mesh::CalculateBounds
 */
 void idMD5Mesh::CalculateBounds( const idJointMat* entJoints, idBounds& bounds ) const
 {
+	if( numMeshJoints <= 0 || meshJoints == NULL || entJoints == NULL )
+	{
+		bounds.Clear();
+		return;
+	}
+
 #if defined(USE_INTRINSICS_SSE)
 
 	__m128 minX = vector_float_posInfinity;
@@ -605,9 +630,9 @@ void idMD5Mesh::CalculateBounds( const idJointMat* entJoints, idBounds& bounds )
 	for( int i = 0; i < numMeshJoints; i++ )
 	{
 		const idJointMat& joint = entJoints[meshJoints[i]];
-		__m128 x = _mm_load_ps( joint.ToFloatPtr() + 0 * 4 );
-		__m128 y = _mm_load_ps( joint.ToFloatPtr() + 1 * 4 );
-		__m128 z = _mm_load_ps( joint.ToFloatPtr() + 2 * 4 );
+		__m128 x = _mm_loadu_ps( joint.ToFloatPtr() + 0 * 4 );
+		__m128 y = _mm_loadu_ps( joint.ToFloatPtr() + 1 * 4 );
+		__m128 z = _mm_loadu_ps( joint.ToFloatPtr() + 2 * 4 );
 		minX = _mm_min_ps( minX, x );
 		minY = _mm_min_ps( minY, y );
 		minZ = _mm_min_ps( minZ, z );
@@ -2585,6 +2610,10 @@ idBounds idRenderModelMD5::Bounds( const renderEntity_t* ent ) const
 		// this is the bounds for the reference pose
 		return bounds;
 	}
+	if( ent->callback == NULL && ent->joints == NULL && ent->bounds == bounds_zero )
+	{
+		return bounds;
+	}
 
 	return ent->bounds;
 }
@@ -2643,109 +2672,6 @@ void idRenderModelMD5::DrawJoints( const renderEntity_t* ent, const viewDef_t* v
 
 /*
 ====================
-TransformJoints
-====================
-*/
-static void TransformJoints( idJointMat* __restrict outJoints, const int numJoints, const idJointMat* __restrict inJoints1, const idJointMat* __restrict inJoints2 )
-{
-
-	float* outFloats = outJoints->ToFloatPtr();
-	const float* inFloats1 = inJoints1->ToFloatPtr();
-	const float* inFloats2 = inJoints2->ToFloatPtr();
-
-	assert_16_byte_aligned( outFloats );
-	assert_16_byte_aligned( inFloats1 );
-	assert_16_byte_aligned( inFloats2 );
-
-#if defined(USE_INTRINSICS_SSE)
-
-	const __m128 mask_keep_last = __m128c( _mm_set_epi32( 0xFFFFFFFF, 0x00000000, 0x00000000, 0x00000000 ) );
-
-	for( int i = 0; i < numJoints; i += 2, inFloats1 += 2 * 12, inFloats2 += 2 * 12, outFloats += 2 * 12 )
-	{
-		__m128 m1a0 = _mm_load_ps( inFloats1 + 0 * 12 + 0 );
-		__m128 m1b0 = _mm_load_ps( inFloats1 + 0 * 12 + 4 );
-		__m128 m1c0 = _mm_load_ps( inFloats1 + 0 * 12 + 8 );
-		__m128 m1a1 = _mm_load_ps( inFloats1 + 1 * 12 + 0 );
-		__m128 m1b1 = _mm_load_ps( inFloats1 + 1 * 12 + 4 );
-		__m128 m1c1 = _mm_load_ps( inFloats1 + 1 * 12 + 8 );
-
-		__m128 m2a0 = _mm_load_ps( inFloats2 + 0 * 12 + 0 );
-		__m128 m2b0 = _mm_load_ps( inFloats2 + 0 * 12 + 4 );
-		__m128 m2c0 = _mm_load_ps( inFloats2 + 0 * 12 + 8 );
-		__m128 m2a1 = _mm_load_ps( inFloats2 + 1 * 12 + 0 );
-		__m128 m2b1 = _mm_load_ps( inFloats2 + 1 * 12 + 4 );
-		__m128 m2c1 = _mm_load_ps( inFloats2 + 1 * 12 + 8 );
-
-		__m128 tj0 = _mm_and_ps( m1a0, mask_keep_last );
-		__m128 tk0 = _mm_and_ps( m1b0, mask_keep_last );
-		__m128 tl0 = _mm_and_ps( m1c0, mask_keep_last );
-		__m128 tj1 = _mm_and_ps( m1a1, mask_keep_last );
-		__m128 tk1 = _mm_and_ps( m1b1, mask_keep_last );
-		__m128 tl1 = _mm_and_ps( m1c1, mask_keep_last );
-
-		__m128 ta0 = _mm_splat_ps( m1a0, 0 );
-		__m128 td0 = _mm_splat_ps( m1b0, 0 );
-		__m128 tg0 = _mm_splat_ps( m1c0, 0 );
-		__m128 ta1 = _mm_splat_ps( m1a1, 0 );
-		__m128 td1 = _mm_splat_ps( m1b1, 0 );
-		__m128 tg1 = _mm_splat_ps( m1c1, 0 );
-
-		__m128 ra0 = _mm_add_ps( tj0, _mm_mul_ps( ta0, m2a0 ) );
-		__m128 rd0 = _mm_add_ps( tk0, _mm_mul_ps( td0, m2a0 ) );
-		__m128 rg0 = _mm_add_ps( tl0, _mm_mul_ps( tg0, m2a0 ) );
-		__m128 ra1 = _mm_add_ps( tj1, _mm_mul_ps( ta1, m2a1 ) );
-		__m128 rd1 = _mm_add_ps( tk1, _mm_mul_ps( td1, m2a1 ) );
-		__m128 rg1 = _mm_add_ps( tl1, _mm_mul_ps( tg1, m2a1 ) );
-
-		__m128 tb0 = _mm_splat_ps( m1a0, 1 );
-		__m128 te0 = _mm_splat_ps( m1b0, 1 );
-		__m128 th0 = _mm_splat_ps( m1c0, 1 );
-		__m128 tb1 = _mm_splat_ps( m1a1, 1 );
-		__m128 te1 = _mm_splat_ps( m1b1, 1 );
-		__m128 th1 = _mm_splat_ps( m1c1, 1 );
-
-		__m128 rb0 = _mm_add_ps( ra0, _mm_mul_ps( tb0, m2b0 ) );
-		__m128 re0 = _mm_add_ps( rd0, _mm_mul_ps( te0, m2b0 ) );
-		__m128 rh0 = _mm_add_ps( rg0, _mm_mul_ps( th0, m2b0 ) );
-		__m128 rb1 = _mm_add_ps( ra1, _mm_mul_ps( tb1, m2b1 ) );
-		__m128 re1 = _mm_add_ps( rd1, _mm_mul_ps( te1, m2b1 ) );
-		__m128 rh1 = _mm_add_ps( rg1, _mm_mul_ps( th1, m2b1 ) );
-
-		__m128 tc0 = _mm_splat_ps( m1a0, 2 );
-		__m128 tf0 = _mm_splat_ps( m1b0, 2 );
-		__m128 ti0 = _mm_splat_ps( m1c0, 2 );
-		__m128 tf1 = _mm_splat_ps( m1b1, 2 );
-		__m128 ti1 = _mm_splat_ps( m1c1, 2 );
-		__m128 tc1 = _mm_splat_ps( m1a1, 2 );
-
-		__m128 rc0 = _mm_add_ps( rb0, _mm_mul_ps( tc0, m2c0 ) );
-		__m128 rf0 = _mm_add_ps( re0, _mm_mul_ps( tf0, m2c0 ) );
-		__m128 ri0 = _mm_add_ps( rh0, _mm_mul_ps( ti0, m2c0 ) );
-		__m128 rc1 = _mm_add_ps( rb1, _mm_mul_ps( tc1, m2c1 ) );
-		__m128 rf1 = _mm_add_ps( re1, _mm_mul_ps( tf1, m2c1 ) );
-		__m128 ri1 = _mm_add_ps( rh1, _mm_mul_ps( ti1, m2c1 ) );
-
-		_mm_store_ps( outFloats + 0 * 12 + 0, rc0 );
-		_mm_store_ps( outFloats + 0 * 12 + 4, rf0 );
-		_mm_store_ps( outFloats + 0 * 12 + 8, ri0 );
-		_mm_store_ps( outFloats + 1 * 12 + 0, rc1 );
-		_mm_store_ps( outFloats + 1 * 12 + 4, rf1 );
-		_mm_store_ps( outFloats + 1 * 12 + 8, ri1 );
-	}
-
-#else
-
-	for( int i = 0; i < numJoints; i++ )
-	{
-		idJointMat::Multiply( outJoints[i], inJoints1[i], inJoints2[i] );
-	}
-
-#endif
-}
-
-/*
-====================
 idRenderModelMD5::InstantiateDynamicModel
 ====================
 */
@@ -2764,6 +2690,12 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 	{
 		common->DWarning( "model %s instantiated while purged", Name() );
 		LoadModel();
+	}
+
+	if( joints.Num() == 0 )
+	{
+		delete cachedModel;
+		return NULL;
 	}
 
 	if( !ent->joints )
@@ -2817,7 +2749,8 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 	}
 
 	// update the GPU joints array
-	const int numInvertedJoints = SIMD_ROUND_JOINTS( joints.Num() );
+	const int numJoints = joints.Num();
+	const int numInvertedJoints = SIMD_ROUND_JOINTS( numJoints );
 	if( staticModel->jointsInverted == NULL )
 	{
 		staticModel->numInvertedJoints = numInvertedJoints;
@@ -2829,7 +2762,8 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 		assert( staticModel->numInvertedJoints == numInvertedJoints );
 	}
 
-	TransformJoints( staticModel->jointsInverted, joints.Num(), ent->joints, invertedDefaultPose.Ptr() );
+	SIMDProcessor->MultiplyJoints( staticModel->jointsInverted, ent->joints, invertedDefaultPose.Ptr(), numJoints );
+	SIMD_INIT_LAST_JOINT( staticModel->jointsInverted, numJoints );
 
 	// create all the surfaces
 	// surfaces are looked up by id through an index table instead of the O( S^2 )
@@ -2840,20 +2774,46 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 	const int numMeshes = meshes.Num();
 	const int numStaticSurfs = staticModel->surfaces.Num();
 
-	// Steady-state fast path: zero allocations when every mesh already maps 1:1 and stays active
-	bool fastPath = ( numStaticSurfs == numMeshes );
-	for( int i = 0; fastPath && i < numMeshes; i++ )
+	auto resolveMeshBounds = [&]( int meshIdx, idBounds& outBounds )
 	{
-		if( staticModel->surfaces[i].id != i )
+		if( R_ComputePosedSurfaceSkinBounds( GetSurfaceSkinBounds( meshIdx ), ent->joints, numJoints, ent->numJoints, outBounds ) )
 		{
-			fastPath = false;
-			break;
+			return;
 		}
-		const idMaterial* shader = R_RemapShaderBySkin( meshes[i].shader, ent->customSkin, ent->customShader );
-		if( !shader || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+		R_ComputeWholeSkeletonFallbackBounds( ent->joints, numJoints, meshes[meshIdx].maxJointVertDist, ent->bounds, bounds, outBounds );
+	};
+
+	const bool useGpuSkinning = r_useGPUSkinning.GetBool();
+	const bool hasRemap = ( ent->customSkin != NULL || ent->customShader != NULL );
+
+	static const int STACK_SURFS = 64;
+	byte activeStack[STACK_SURFS];
+	byte* active = ( numMeshes <= STACK_SURFS ) ? activeStack : ( byte* )R_FrameAlloc( numMeshes * ( int )sizeof( byte ), FRAME_ALLOC_UNKNOWN );
+
+	// Single-pass active visibility/geometry check + steady-state 1:1 fastPath test
+	bool fastPath = ( numStaticSurfs == numMeshes );
+	for( int i = 0; i < numMeshes; i++ )
+	{
+		const deformInfo_t* deform = meshes[i].deformInfo;
+		if( deform == NULL || deform->verts == NULL || deform->indexes == NULL || deform->numOutputVerts <= 0 || deform->numIndexes <= 0 )
+		{
+			active[i] = 0;
+			fastPath = false;
+			continue;
+		}
+		const idMaterial* shader = hasRemap
+			? R_RemapShaderBySkin( meshes[i].shader, ent->customSkin, ent->customShader )
+			: meshes[i].shader;
+		if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+		{
+			active[i] = 0;
+			fastPath = false;
+			continue;
+		}
+		active[i] = 1;
+		if( fastPath && staticModel->surfaces[i].id != i )
 		{
 			fastPath = false;
-			break;
 		}
 	}
 
@@ -2863,12 +2823,26 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 		for( int i = 0; i < numMeshes; i++ )
 		{
 			modelSurface_t* surf = &staticModel->surfaces[i];
-			meshes[i].UpdateSurface( ent, ent->joints, staticModel->jointsInverted, surf );
+			if( useGpuSkinning )
+			{
+				idBounds surfBounds;
+				resolveMeshBounds( i, surfBounds );
+				meshes[i].UpdateSurface( ent, ent->joints, staticModel->jointsInverted, numJoints, surf, &surfBounds );
+			}
+			else
+			{
+				meshes[i].UpdateSurface( ent, ent->joints, staticModel->jointsInverted, numJoints, surf, NULL );
+				if( surf->geometry->bounds.IsCleared() )
+				{
+					resolveMeshBounds( i, surf->geometry->bounds );
+				}
+			}
 			assert( surf->geometry != NULL );	// to get around compiler warning
 			instVerts += ( uint64 )surf->geometry->numVerts;
 			surf->geometry->staticModelWithJoints = staticModel;
 			staticModel->bounds.AddBounds( surf->geometry->bounds );
 		}
+		R_CollapseEmptyDynamicModelBounds( ent->bounds, ent->joints, ent->numJoints, bounds, staticModel->bounds );
 		staticModel->SetHasShadowProxySurfaces( hasShadowProxySurfaces );
 		if( unlikely( skinProfile ) )
 		{
@@ -2879,19 +2853,15 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 
 	// General path (first instantiation or custom-skin visibility change): 64-entry stack arrays with
 	// thread-safe R_FrameAlloc fallback (zero heap allocs / zero allocator contention in parallel jobs).
-	static const int STACK_SURFS = 64;
 	int surfIndexByIdStack[STACK_SURFS];
-	const idMaterial* resolvedShadersStack[STACK_SURFS];
 	byte keepSurfStack[STACK_SURFS];
 
 	int* surfIndexById = ( numMeshes <= STACK_SURFS ) ? surfIndexByIdStack : ( int* )R_FrameAlloc( numMeshes * ( int )sizeof( int ), FRAME_ALLOC_UNKNOWN );
-	const idMaterial** resolvedShaders = ( numMeshes <= STACK_SURFS ) ? resolvedShadersStack : ( const idMaterial** )R_FrameAlloc( numMeshes * ( int )sizeof( const idMaterial* ), FRAME_ALLOC_UNKNOWN );
 	byte* keepSurf = ( numStaticSurfs <= STACK_SURFS ) ? keepSurfStack : ( byte* )R_FrameAlloc( numStaticSurfs * ( int )sizeof( byte ), FRAME_ALLOC_UNKNOWN );
 
 	for( int i = 0; i < numMeshes; i++ )
 	{
 		surfIndexById[i] = -1;
-		resolvedShaders[i] = NULL;
 	}
 	for( int s = 0; s < numStaticSurfs; s++ )
 	{
@@ -2904,27 +2874,20 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 		}
 	}
 
-	// pass 1: resolve the shaders and drop the surfaces that end up as a nodraw due to skin remapping
+	// pass 1: drop surfaces that are inactive (nodraw due to skin remapping or missing geometry)
 	bool anyDeleted = false;
 	for( int i = 0; i < numMeshes; i++ )
 	{
-		const idMaterial* shader = R_RemapShaderBySkin( meshes[i].shader, ent->customSkin, ent->customShader );
-
-		if( !shader || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+		if( !active[i] )
 		{
-			resolvedShaders[i] = NULL;
-
-			if( surfIndexById[i] >= 0 )
+			const int s = surfIndexById[i];
+			if( s >= 0 )
 			{
-				R_FreeStaticTriSurf( staticModel->surfaces[surfIndexById[i]].geometry );
-				staticModel->surfaces[surfIndexById[i]].geometry = NULL;
-				keepSurf[surfIndexById[i]] = 0;
+				R_FreeStaticTriSurf( staticModel->surfaces[s].geometry );
+				staticModel->surfaces[s].geometry = NULL;
+				keepSurf[s] = 0;
 				anyDeleted = true;
 			}
-		}
-		else
-		{
-			resolvedShaders[i] = shader;
 		}
 	}
 
@@ -2963,7 +2926,7 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 	uint64 instVerts = 0;
 	for( int i = 0; i < numMeshes; i++ )
 	{
-		if( resolvedShaders[i] == NULL )
+		if( !active[i] )
 		{
 			continue;
 		}
@@ -2983,7 +2946,20 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 			surf->id = i;
 		}
 
-		meshes[i].UpdateSurface( ent, ent->joints, staticModel->jointsInverted, surf );
+		if( useGpuSkinning )
+		{
+			idBounds surfBounds;
+			resolveMeshBounds( i, surfBounds );
+			meshes[i].UpdateSurface( ent, ent->joints, staticModel->jointsInverted, numJoints, surf, &surfBounds );
+		}
+		else
+		{
+			meshes[i].UpdateSurface( ent, ent->joints, staticModel->jointsInverted, numJoints, surf, NULL );
+			if( surf->geometry->bounds.IsCleared() )
+			{
+				resolveMeshBounds( i, surf->geometry->bounds );
+			}
+		}
 		assert( surf->geometry != NULL );	// to get around compiler warning
 		instVerts += ( uint64 )surf->geometry->numVerts;
 
@@ -2993,6 +2969,7 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 		staticModel->bounds.AddBounds( surf->geometry->bounds );
 	}
 
+	R_CollapseEmptyDynamicModelBounds( ent->bounds, ent->joints, ent->numJoints, bounds, staticModel->bounds );
 	staticModel->SetHasShadowProxySurfaces( hasShadowProxySurfaces );
 	if( unlikely( skinProfile ) )
 	{
@@ -3363,15 +3340,19 @@ void R_AuditSkinnedSurfaceVerts( const char* modelName, int surfIdx, const idDra
 					break;
 				}
 				inSsb[jIdx] = true;
-				if( posedJoints != NULL )
-				{
-					posedSurfaceBounds.AddPoint( posedJoints[jIdx].GetTranslation() );
-				}
 				prevJ = jIdx;
 			}
 			if( ssbValid && posedJoints != NULL )
 			{
-				posedSurfaceBounds.ExpandSelf( ssb->maxDist + 1e-3f );
+				if( !R_ComputePosedSurfaceSkinBounds( ssb, posedJoints, numJoints, numJoints, posedSurfaceBounds ) )
+				{
+					report( "R_ComputePosedSurfaceSkinBounds failed on trusted surfaceSkinBounds", surfIdx, numJoints );
+					ssbValid = false;
+				}
+				else
+				{
+					posedSurfaceBounds.ExpandSelf( 1e-3f );
+				}
 			}
 		}
 	}
@@ -3509,6 +3490,8 @@ void idRenderModelMD5::AuditSkinnedInvariants( int& outSurfaces, int& outVerts, 
 	const int numJoints = joints.Num();
 	idJointMat posedJoints[256];
 	idJointMat skinMats[256];
+	idJointMat scaledPosedJoints[256];
+	idJointMat scaledSkinMats[256];
 	const bool havePose = ( invPose != NULL && numJoints > 0 && numJoints <= 256 );
 	if( havePose )
 	{
@@ -3516,9 +3499,23 @@ void idRenderModelMD5::AuditSkinnedInvariants( int& outSurfaces, int& outVerts, 
 		{
 			const float ang = 15.0f + 7.0f * ( float )j;
 			const idAngles ea( ang * 0.5f, ang, ang * 0.25f );
-			posedJoints[j].SetRotation( ea.ToMat3() );
-			posedJoints[j].SetTranslation( idVec3( 10.0f * idMath::Sin( ( float )j ), 10.0f * idMath::Cos( ( float )j ), 5.0f * idMath::Sin( 2.0f * ( float )j ) ) );
+			const idMat3 rot = ea.ToMat3();
+			const idVec3 trans( 10.0f * idMath::Sin( ( float )j ), 10.0f * idMath::Cos( ( float )j ), 5.0f * idMath::Sin( 2.0f * ( float )j ) );
+			posedJoints[j].SetRotation( rot );
+			posedJoints[j].SetTranslation( trans );
 			idJointMat::Multiply( skinMats[j], posedJoints[j], invPose[j] );
+
+			// Non-uniform scale + shear synthetic pose to verify scale-aware R_ComputePosedSurfaceSkinBounds
+			const float sx = 1.5f + 0.25f * ( float )( j % 3 );
+			const float sy = 0.6f + 0.4f * ( float )( ( j + 1 ) % 3 );
+			const float sz = 2.25f + 0.35f * ( float )( ( j + 2 ) % 3 );
+			idMat3 scaledBasis;
+			scaledBasis[0] = rot[0] * sx;
+			scaledBasis[1] = rot[1] * sy + rot[0] * 0.15f;
+			scaledBasis[2] = rot[2] * sz;
+			scaledPosedJoints[j].SetRotation( scaledBasis );
+			scaledPosedJoints[j].SetTranslation( trans );
+			idJointMat::Multiply( scaledSkinMats[j], scaledPosedJoints[j], invPose[j] );
 		}
 	}
 
@@ -3528,10 +3525,22 @@ void idRenderModelMD5::AuditSkinnedInvariants( int& outSurfaces, int& outVerts, 
 		const deformInfo_t* deform = meshes[i].deformInfo;
 		const idDrawVert* verts = ( deform != NULL ) ? deform->verts : NULL;
 		const int numVerts = ( deform != NULL ) ? deform->numOutputVerts : 0;
+		const surfaceSkinBounds_t* ssb = GetSurfaceSkinBounds( i );
+		const int preViolations = outViolations;
 		R_AuditSkinnedSurfaceVerts( Name(), i, verts, numVerts, invPose,
 									havePose ? posedJoints : NULL, havePose ? skinMats : NULL,
-									numJoints, GetSurfaceSkinBounds( i ),
+									numJoints, ssb,
 									outVerts, outViolations, outUntrusted, maxLogRemaining );
+
+		if( havePose && outViolations == preViolations && ssb != NULL && !ssb->untrusted )
+		{
+			int scratchVerts = 0;
+			int scratchUntrusted = 0;
+			R_AuditSkinnedSurfaceVerts( Name(), i, verts, numVerts, invPose,
+										scaledPosedJoints, scaledSkinMats,
+										numJoints, ssb,
+										scratchVerts, outViolations, scratchUntrusted, maxLogRemaining );
+		}
 	}
 }
 

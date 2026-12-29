@@ -34,6 +34,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include <nvrhi/utils.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <limits.h>
 #include <new>
 
@@ -2207,26 +2208,43 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 	}
 #endif
 
+	auto cmpFiniteDist = []( float a, float b ) -> int
+	{
+		const bool fa = std::isfinite( a );
+		const bool fb = std::isfinite( b );
+		if( fa != fb )
+		{
+			return fa ? -1 : 1;
+		}
+		if( fa && a != b )
+		{
+			return ( a < b ) ? -1 : 1;
+		}
+		return 0;
+	};
+
 	if( animOffscreenCands.Num() > 0 )
 	{
-		for( int i = 0; i < animOffscreenCands.Num(); i++ )
-		{
-			int best = i;
-			for( int j = i + 1; j < animOffscreenCands.Num(); j++ )
-			{
-				const bool betterPlayer = animOffscreenCands[j].isPlayerSuppressed && !animOffscreenCands[best].isPlayerSuppressed;
-				const bool samePlayer = ( animOffscreenCands[j].isPlayerSuppressed == animOffscreenCands[best].isPlayerSuppressed );
-				if( betterPlayer || ( samePlayer && animOffscreenCands[j].distSq < animOffscreenCands[best].distSq ) )
-				{
-					best = j;
-				}
-			}
-			if( best != i )
-			{
-				SwapValues( animOffscreenCands[i], animOffscreenCands[best] );
-			}
-		}
 		const int poseCap = Min( animOffscreenCands.Num(), SSR_RT_MAX_OFFSCREEN_POSES_PER_FRAME );
+		if( animOffscreenCands.Num() > 1 )
+		{
+			auto offscreenCmp = [&]( const ssrRtAnimCand_t& a, const ssrRtAnimCand_t& b ) -> bool
+			{
+				if( a.isPlayerSuppressed != b.isPlayerSuppressed )
+				{
+					return a.isPlayerSuppressed;
+				}
+				const int dc = cmpFiniteDist( a.distSq, b.distSq );
+				if( dc != 0 )
+				{
+					return dc < 0;
+				}
+				const int ia = ( a.edef != NULL ) ? a.edef->index : INT_MAX;
+				const int ib = ( b.edef != NULL ) ? b.edef->index : INT_MAX;
+				return ia < ib;
+			};
+			std::partial_sort( animOffscreenCands.Ptr(), animOffscreenCands.Ptr() + poseCap, animOffscreenCands.Ptr() + animOffscreenCands.Num(), offscreenCmp );
+		}
 		for( int i = 0; i < poseCap; i++ )
 		{
 			ssrRtAnimCand_t c = animOffscreenCands[i];
@@ -2244,20 +2262,20 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 
 	if( animReadyCands.Num() > 0 )
 	{
-		for( int i = 0; i < animReadyCands.Num(); i++ )
+		if( animReadyCands.Num() > 1 )
 		{
-			int best = i;
-			for( int j = i + 1; j < animReadyCands.Num(); j++ )
+			auto readyCmp = [&]( const ssrRtAnimCand_t& a, const ssrRtAnimCand_t& b ) -> bool
 			{
-				if( animReadyCands[j].distSq < animReadyCands[best].distSq )
+				const int dc = cmpFiniteDist( a.distSq, b.distSq );
+				if( dc != 0 )
 				{
-					best = j;
+					return dc < 0;
 				}
-			}
-			if( best != i )
-			{
-				SwapValues( animReadyCands[i], animReadyCands[best] );
-			}
+				const int ia = ( a.edef != NULL ) ? a.edef->index : INT_MAX;
+				const int ib = ( b.edef != NULL ) ? b.edef->index : INT_MAX;
+				return ia < ib;
+			};
+			std::sort( animReadyCands.Ptr(), animReadyCands.Ptr() + animReadyCands.Num(), readyCmp );
 		}
 
 		const int lodBias = idMath::ClampInt( 0, 3, r_ssrRtAnimLodBias.GetInteger() );

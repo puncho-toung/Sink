@@ -547,5 +547,94 @@ void VPCALL idSIMD_SSE::UntransformJoints( idJointMat* jointMats, const int* par
 	}
 }
 
+/*
+============
+idSIMD_SSE::MultiplyJoints
+
+idJointMat::Multiply on pairs of joints. Loads both pairs before storing for aliasing safety,
+adds t1 last with -0.0f in xyz lanes for bit-exact parity with idSIMD_Generic, and delegates
+any odd trailing joint to idSIMD_Generic with zero out-of-bounds reads.
+============
+*/
+void VPCALL idSIMD_SSE::MultiplyJoints( idJointMat* outJoints, const idJointMat* inJoints1, const idJointMat* inJoints2, const int numJoints )
+{
+	if( numJoints <= 0 || outJoints == NULL || inJoints1 == NULL || inJoints2 == NULL )
+	{
+		return;
+	}
+
+	const __m128 vector_float_mask_keep_last	= _mm_castsi128_ps( _mm_set_epi32( -1, 0, 0, 0 ) );
+	const __m128 vector_float_neg_zero_xyz		= _mm_set_ps( 0.0f, -0.0f, -0.0f, -0.0f );
+
+	float* outFloats = outJoints->ToFloatPtr();
+	const float* inFloats1 = inJoints1->ToFloatPtr();
+	const float* inFloats2 = inJoints2->ToFloatPtr();
+
+	int i = 0;
+	for( ; i < numJoints - 1; i += 2, inFloats1 += 2 * 12, inFloats2 += 2 * 12, outFloats += 2 * 12 )
+	{
+		const __m128 m1a0 = _mm_loadu_ps( inFloats1 + 0 * 12 + 0 );
+		const __m128 m1b0 = _mm_loadu_ps( inFloats1 + 0 * 12 + 4 );
+		const __m128 m1c0 = _mm_loadu_ps( inFloats1 + 0 * 12 + 8 );
+		const __m128 m1a1 = _mm_loadu_ps( inFloats1 + 1 * 12 + 0 );
+		const __m128 m1b1 = _mm_loadu_ps( inFloats1 + 1 * 12 + 4 );
+		const __m128 m1c1 = _mm_loadu_ps( inFloats1 + 1 * 12 + 8 );
+
+		const __m128 m2a0 = _mm_loadu_ps( inFloats2 + 0 * 12 + 0 );
+		const __m128 m2b0 = _mm_loadu_ps( inFloats2 + 0 * 12 + 4 );
+		const __m128 m2c0 = _mm_loadu_ps( inFloats2 + 0 * 12 + 8 );
+		const __m128 m2a1 = _mm_loadu_ps( inFloats2 + 1 * 12 + 0 );
+		const __m128 m2b1 = _mm_loadu_ps( inFloats2 + 1 * 12 + 4 );
+		const __m128 m2c1 = _mm_loadu_ps( inFloats2 + 1 * 12 + 8 );
+
+		const __m128 tj0 = _mm_or_ps( _mm_and_ps( m1a0, vector_float_mask_keep_last ), vector_float_neg_zero_xyz );
+		const __m128 tk0 = _mm_or_ps( _mm_and_ps( m1b0, vector_float_mask_keep_last ), vector_float_neg_zero_xyz );
+		const __m128 tl0 = _mm_or_ps( _mm_and_ps( m1c0, vector_float_mask_keep_last ), vector_float_neg_zero_xyz );
+		const __m128 tj1 = _mm_or_ps( _mm_and_ps( m1a1, vector_float_mask_keep_last ), vector_float_neg_zero_xyz );
+		const __m128 tk1 = _mm_or_ps( _mm_and_ps( m1b1, vector_float_mask_keep_last ), vector_float_neg_zero_xyz );
+		const __m128 tl1 = _mm_or_ps( _mm_and_ps( m1c1, vector_float_mask_keep_last ), vector_float_neg_zero_xyz );
+
+		__m128 r0a = _mm_mul_ps( _mm_splat_ps( m1a0, 0 ), m2a0 );
+		__m128 r0b = _mm_mul_ps( _mm_splat_ps( m1b0, 0 ), m2a0 );
+		__m128 r0c = _mm_mul_ps( _mm_splat_ps( m1c0, 0 ), m2a0 );
+		__m128 r1a = _mm_mul_ps( _mm_splat_ps( m1a1, 0 ), m2a1 );
+		__m128 r1b = _mm_mul_ps( _mm_splat_ps( m1b1, 0 ), m2a1 );
+		__m128 r1c = _mm_mul_ps( _mm_splat_ps( m1c1, 0 ), m2a1 );
+
+		r0a = _mm_madd_ps( _mm_splat_ps( m1a0, 1 ), m2b0, r0a );
+		r0b = _mm_madd_ps( _mm_splat_ps( m1b0, 1 ), m2b0, r0b );
+		r0c = _mm_madd_ps( _mm_splat_ps( m1c0, 1 ), m2b0, r0c );
+		r1a = _mm_madd_ps( _mm_splat_ps( m1a1, 1 ), m2b1, r1a );
+		r1b = _mm_madd_ps( _mm_splat_ps( m1b1, 1 ), m2b1, r1b );
+		r1c = _mm_madd_ps( _mm_splat_ps( m1c1, 1 ), m2b1, r1c );
+
+		r0a = _mm_madd_ps( _mm_splat_ps( m1a0, 2 ), m2c0, r0a );
+		r0b = _mm_madd_ps( _mm_splat_ps( m1b0, 2 ), m2c0, r0b );
+		r0c = _mm_madd_ps( _mm_splat_ps( m1c0, 2 ), m2c0, r0c );
+		r1a = _mm_madd_ps( _mm_splat_ps( m1a1, 2 ), m2c1, r1a );
+		r1b = _mm_madd_ps( _mm_splat_ps( m1b1, 2 ), m2c1, r1b );
+		r1c = _mm_madd_ps( _mm_splat_ps( m1c1, 2 ), m2c1, r1c );
+
+		r0a = _mm_add_ps( r0a, tj0 );
+		r0b = _mm_add_ps( r0b, tk0 );
+		r0c = _mm_add_ps( r0c, tl0 );
+		r1a = _mm_add_ps( r1a, tj1 );
+		r1b = _mm_add_ps( r1b, tk1 );
+		r1c = _mm_add_ps( r1c, tl1 );
+
+		_mm_storeu_ps( outFloats + 0 * 12 + 0, r0a );
+		_mm_storeu_ps( outFloats + 0 * 12 + 4, r0b );
+		_mm_storeu_ps( outFloats + 0 * 12 + 8, r0c );
+		_mm_storeu_ps( outFloats + 1 * 12 + 0, r1a );
+		_mm_storeu_ps( outFloats + 1 * 12 + 4, r1b );
+		_mm_storeu_ps( outFloats + 1 * 12 + 8, r1c );
+	}
+
+	if( i < numJoints )
+	{
+		idSIMD_Generic::MultiplyJoints( outJoints + i, inJoints1 + i, inJoints2 + i, numJoints - i );
+	}
+}
+
 #endif // #if defined(USE_INTRINSICS_SSE)
 

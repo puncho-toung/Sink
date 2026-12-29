@@ -41,9 +41,11 @@ public:
 	std::vector<std::string> ListFiles( const std::string& prefix, const std::string& ext ) const;
 	std::vector<std::string> ListAllFiles() const;
 
-	// Resolves raw source asset first, else BFG precompiled container asset (generated/rendermodels/..., generated/anim/...).
+	// Resolves raw source asset first, else BFG precompiled container asset (generated/rendermodels/..., generated/anim/..., generated/cameraanim/...).
 	bool ResolveModel( const std::string& requestedPath, std::string& outResolvedVfsPath, bool& outIsBinary ) const;
 	bool ResolveAnim( const std::string& requestedPath, std::string& outResolvedVfsPath, bool& outIsBinary ) const;
+	bool ResolveCamera( const std::string& requestedPath, std::string& outResolvedVfsPath, bool& outIsBinary,
+		const std::string& unambiguousAnimKey = "" ) const;
 
 	size_t EntryCount() const { return m_entries.size(); }
 

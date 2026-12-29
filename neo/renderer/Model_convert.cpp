@@ -158,9 +158,10 @@ static void FinalizeStagingGroups( idRenderModelStatic* model, idList<stagingGro
 	for( int i = 0; i < groups.Num(); i++ )
 	{
 		stagingGroup_t& group = groups[i];
+		const bool skipMirrored = R_DeformSkipsMirroredVertSplit( group.shader );
 		R_FinalizeStagingTrianglesToChunks( group.verts, group.indexes, group.generateNormals,
 											group.shader->UseUnsmoothedTangents(), fileMikktspace || group.shader->UseMikkTSpace(),
-											fastLoad, group.shader, model, nextSurfId );
+											fastLoad, group.shader, model, nextSurfId, skipMirrored );
 	}
 }
 

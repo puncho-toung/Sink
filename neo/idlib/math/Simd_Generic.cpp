@@ -243,3 +243,22 @@ void VPCALL idSIMD_Generic::UntransformJoints( idJointMat* jointMats, const int*
 		jointMats[i] /= jointMats[parents[i]];
 	}
 }
+
+/*
+============
+idSIMD_Generic::MultiplyJoints
+============
+*/
+void VPCALL idSIMD_Generic::MultiplyJoints( idJointMat* outJoints, const idJointMat* inJoints1, const idJointMat* inJoints2, const int numJoints )
+{
+	if( numJoints <= 0 || outJoints == NULL || inJoints1 == NULL || inJoints2 == NULL )
+	{
+		return;
+	}
+	for( int i = 0; i < numJoints; i++ )
+	{
+		idJointMat tmp;
+		idJointMat::Multiply( tmp, inJoints1[i], inJoints2[i] );
+		outJoints[i] = tmp;
+	}
+}

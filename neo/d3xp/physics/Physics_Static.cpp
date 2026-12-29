@@ -37,6 +37,82 @@ END_CLASS
 
 /*
 ================
+PhysicsStatic_IsFiniteVec3
+================
+*/
+static bool PhysicsStatic_IsFiniteVec3( const idVec3& v )
+{
+	return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+}
+
+/*
+================
+SanitizeBoundStaticAxis
+
+Ensures runtime-bound static physics axes remain finite, unit-length,
+orthogonal, and right-handed so parent-transform composition never drifts
+or leaks degenerate/non-orthonormal matrices into collision/sunkJolt.
+================
+*/
+static void SanitizeBoundStaticAxis( idMat3& axis )
+{
+	for( int i = 0; i < 3; ++i )
+	{
+		if( !PhysicsStatic_IsFiniteVec3( axis[i] ) )
+		{
+			axis = mat3_identity;
+			return;
+		}
+	}
+
+	const float len0Sq = axis[0].LengthSqr();
+	const float len1Sq = axis[1].LengthSqr();
+	if( !std::isfinite( len0Sq ) || !std::isfinite( len1Sq ) || len0Sq <= 1e-12f || len1Sq <= 1e-12f )
+	{
+		axis = mat3_identity;
+		return;
+	}
+
+	axis[0].Normalize();
+	axis[1].Normalize();
+	const float crossLenSq = axis[0].Cross( axis[1] ).LengthSqr();
+	if( !std::isfinite( crossLenSq ) || crossLenSq <= 1e-12f )
+	{
+		axis = mat3_identity;
+		return;
+	}
+
+	axis.OrthoNormalizeSelf();
+	if( axis.FixDegeneracies() )
+	{
+		axis.OrthoNormalizeSelf();
+	}
+
+	for( int i = 0; i < 3; ++i )
+	{
+		const float rowLenSq = axis[i].LengthSqr();
+		if( !PhysicsStatic_IsFiniteVec3( axis[i] ) || !std::isfinite( rowLenSq ) || rowLenSq <= 1e-12f )
+		{
+			axis = mat3_identity;
+			return;
+		}
+	}
+
+	if( ( axis[0].Cross( axis[1] ) * axis[2] ) <= 0.0f )
+	{
+		axis[2] = axis[0].Cross( axis[1] );
+		const float zLenSq = axis[2].LengthSqr();
+		if( !PhysicsStatic_IsFiniteVec3( axis[2] ) || !std::isfinite( zLenSq ) || zLenSq <= 1e-12f )
+		{
+			axis = mat3_identity;
+			return;
+		}
+		axis[2].Normalize();
+	}
+}
+
+/*
+================
 idPhysics_Static::idPhysics_Static
 ================
 */
@@ -281,6 +357,10 @@ bool idPhysics_Static::Evaluate( int timeStepMSec, int endTimeMSec )
 
 		self->GetMasterPosition( masterOrigin, masterAxis );
 		current.origin = masterOrigin + current.localOrigin * masterAxis;
+		if( !PhysicsStatic_IsFiniteVec3( current.origin ) )
+		{
+			current.origin = PhysicsStatic_IsFiniteVec3( oldOrigin ) ? oldOrigin : vec3_origin;
+		}
 		if( isOrientated )
 		{
 			current.axis = current.localAxis * masterAxis;
@@ -289,6 +369,7 @@ bool idPhysics_Static::Evaluate( int timeStepMSec, int endTimeMSec )
 		{
 			current.axis = current.localAxis;
 		}
+		SanitizeBoundStaticAxis( current.axis );
 		if( clipModel )
 		{
 			clipModel->Link( gameLocal.clip, self, 0, current.origin, current.axis );
@@ -480,10 +561,19 @@ void idPhysics_Static::SetAxis( const idMat3& newAxis, int id )
 
 	current.localAxis = newAxis;
 
-	if( hasMaster && isOrientated )
+	if( hasMaster )
 	{
-		self->GetMasterPosition( masterOrigin, masterAxis );
-		current.axis = newAxis * masterAxis;
+		SanitizeBoundStaticAxis( current.localAxis );
+		if( isOrientated )
+		{
+			self->GetMasterPosition( masterOrigin, masterAxis );
+			current.axis = current.localAxis * masterAxis;
+		}
+		else
+		{
+			current.axis = current.localAxis;
+		}
+		SanitizeBoundStaticAxis( current.axis );
 	}
 	else
 	{
@@ -646,7 +736,17 @@ void idPhysics_Static::Rotate( const idRotation& rotation, int id )
 	{
 		self->GetMasterPosition( masterOrigin, masterAxis );
 		current.localAxis *= rotation.ToMat3();
+		SanitizeBoundStaticAxis( current.localAxis );
+		SanitizeBoundStaticAxis( current.axis );
 		current.localOrigin = ( current.origin - masterOrigin ) * masterAxis.Transpose();
+		if( !PhysicsStatic_IsFiniteVec3( current.localOrigin ) )
+		{
+			current.localOrigin = vec3_origin;
+		}
+		if( !PhysicsStatic_IsFiniteVec3( current.origin ) )
+		{
+			current.origin = masterOrigin;
+		}
 	}
 	else
 	{
@@ -1002,6 +1102,10 @@ void idPhysics_Static::SetMaster( idEntity* master, const bool orientated )
 			// transform from world space to master space
 			self->GetMasterPosition( masterOrigin, masterAxis );
 			current.localOrigin = ( current.origin - masterOrigin ) * masterAxis.Transpose();
+			if( !PhysicsStatic_IsFiniteVec3( current.localOrigin ) )
+			{
+				current.localOrigin = vec3_origin;
+			}
 			if( orientated )
 			{
 				current.localAxis = current.axis * masterAxis.Transpose();
@@ -1010,8 +1114,22 @@ void idPhysics_Static::SetMaster( idEntity* master, const bool orientated )
 			{
 				current.localAxis = current.axis;
 			}
+			SanitizeBoundStaticAxis( current.localAxis );
+			current.axis = orientated ? ( current.localAxis * masterAxis ) : current.localAxis;
+			SanitizeBoundStaticAxis( current.axis );
 			hasMaster = true;
 			isOrientated = orientated;
+			if( clipModel )
+			{
+				if( clipModel->IsLinked() )
+				{
+					clipModel->Link( gameLocal.clip, self, 0, current.origin, current.axis );
+				}
+				else
+				{
+					clipModel->SetPosition( current.origin, current.axis );
+				}
+			}
 			// WP-AD5: bound static entities move with their master and must not leave ghost OBBs
 			if( self != NULL && self->IsType( idStaticEntity::Type ) )
 			{

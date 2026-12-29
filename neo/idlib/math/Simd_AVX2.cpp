@@ -163,4 +163,18 @@ void VPCALL idSIMD_AVX2::UntransformJoints( idJointMat* jointMats, const int* pa
 	SimdAVX2_UntransformJoints( jointMats->ToFloatPtr(), parents, firstJoint, lastJoint );
 }
 
+/*
+============
+idSIMD_AVX2::MultiplyJoints
+============
+*/
+void VPCALL idSIMD_AVX2::MultiplyJoints( idJointMat* outJoints, const idJointMat* inJoints1, const idJointMat* inJoints2, const int numJoints )
+{
+	if( numJoints <= 0 || outJoints == NULL || inJoints1 == NULL || inJoints2 == NULL )
+	{
+		return;
+	}
+	SimdAVX2_MultiplyJoints( outJoints->ToFloatPtr(), inJoints1->ToFloatPtr(), inJoints2->ToFloatPtr(), numJoints );
+}
+
 #endif // #if defined( ID_SIMD_HAVE_AVX2 )

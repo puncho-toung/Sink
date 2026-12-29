@@ -88,27 +88,64 @@ Vec3 LoadVec3( const float v[3] ) { return Vec3( v[0], v[1], v[2] ); }
 bool ValidPoint( const float v[3] )
 {
 	constexpr float limit = 65504.0f / SJ_METERS;
-	return v && std::abs( v[0] ) <= limit && std::abs( v[1] ) <= limit && std::abs( v[2] ) <= limit;
+	return v &&
+		std::isfinite( v[0] ) && std::isfinite( v[1] ) && std::isfinite( v[2] ) &&
+		std::abs( v[0] ) <= limit && std::abs( v[1] ) <= limit && std::abs( v[2] ) <= limit;
 }
 
-bool Pose( const sjColliderEdit_t& e, Vec3& position, Quat& rotation )
+bool ValidAxisFinite( const float a[3][3] )
 {
-	if ( !ValidPoint( e.origin ) ) return false;
+	for ( int i = 0; i < 3; ++i )
+		for ( int j = 0; j < 3; ++j )
+			if ( !std::isfinite( a[i][j] ) ) return false;
+	return true;
+}
+
+bool Pose( const sjColliderEdit_t& e, Vec3& position, Quat& rotation, const char*& poseErr )
+{
+	if ( !ValidPoint( e.origin ) )
+	{
+		poseErr = "pose origin out of bounds";
+		return false;
+	}
 	position = LoadVec3( e.origin ) * SJ_METERS;
+	if ( !ValidAxisFinite( e.axis ) )
+	{
+		poseErr = "pose axis non-unit";
+		return false;
+	}
 	const Vec3 x = LoadVec3( e.axis[0] ), y = LoadVec3( e.axis[1] ), z = LoadVec3( e.axis[2] );
 	// Reject scale, skew and handedness changes. Normalizing the quaternion
 	// only removes accumulated roundoff from a native rotation.
-	if ( !x.IsNormalized( .001f ) || !y.IsNormalized( .001f ) || !z.IsNormalized( .001f ) ||
-		 !x.Cross( y ).IsClose( z, 1.0e-6f ) || !( std::abs( x.Dot( y ) ) < .001f ) ) return false;
+	if ( !x.IsNormalized( .001f ) || !y.IsNormalized( .001f ) || !z.IsNormalized( .001f ) )
+	{
+		poseErr = "pose axis non-unit";
+		return false;
+	}
+	if ( !( std::abs( x.Dot( y ) ) < .001f ) )
+	{
+		poseErr = "pose axis non-orthogonal";
+		return false;
+	}
+	if ( !x.Cross( y ).IsClose( z, 1.0e-6f ) )
+	{
+		poseErr = "pose axis handedness/cross";
+		return false;
+	}
 	rotation = Mat44( Vec4( x, 0 ), Vec4( y, 0 ), Vec4( z, 0 ), Vec4( 0, 0, 0, 1 ) ).GetQuaternion().Normalized();
-	return rotation.IsNormalized();
+	if ( !rotation.IsNormalized() )
+	{
+		poseErr = "pose invalid quaternion";
+		return false;
+	}
+	return true;
 }
 }
 
 sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, unsigned map,
 						   const sjColliderEdit_t* edits, unsigned count, float hz, const char*& error, sjRigidFrame_t* frame )
 {
-	error = "invalid collider batch";
+	error = "invalid batch header";
 	auto& physics = world.physics;
 	auto& bodies = physics.GetBodyInterface();
 	if ( !map || !SJ_ValidRate( hz ) || ( count && !edits ) || count > SJ_CLIP_SLOTS ) return { sjUpdateResult_t::Rejected };
@@ -127,9 +164,17 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 		const auto& e = edits[i];
 		const sjUpdateResult_t rejected{ sjUpdateResult_t::Rejected, e.slot };
 		if ( e.serial < SJ_CLIP_SLOTS || e.serial % SJ_CLIP_SLOTS != e.slot ||
-			 e.shape.map != map || ( i && edits[i-1].slot >= e.slot ) ) return rejected;
+			 e.shape.map != map || ( i && edits[i-1].slot >= e.slot ) )
+		{
+			error = "invalid slot serial";
+			return rejected;
+		}
 		const slot_t* old = e.slot < slots.size() ? &slots[e.slot] : nullptr;
-		if ( old && e.serial < old->edit.serial ) return rejected;
+		if ( old && e.serial < old->edit.serial )
+		{
+			error = "invalid slot serial";
+			return rejected;
+		}
 		const bool live = old && !old->body.IsInvalid();
 		if ( !e.shape.index )
 		{
@@ -137,10 +182,18 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 			continue;
 		}
 		if ( e.shape.index > assets.size() || ( !e.contents && e.motion != SJ_RIGID ) || !e.spawn ||
-			 ( e.motion != SJ_FIXED && e.motion != SJ_MOVER && e.motion != SJ_PROXY && e.motion != SJ_RIGID ) ||
-			 !Pose( e, pending[i].position, pending[i].rotation ) ) return rejected;
+			 ( e.motion != SJ_FIXED && e.motion != SJ_MOVER && e.motion != SJ_PROXY && e.motion != SJ_RIGID ) )
+		{
+			error = "invalid shape/contents/motion";
+			return rejected;
+		}
+		if ( !Pose( e, pending[i].position, pending[i].rotation, error ) ) return rejected;
 		if ( old && old->edit.serial == e.serial && old->edit.shape.index &&
-			( e.spawn != old->edit.spawn || e.shape.index != old->edit.shape.index ) ) return rejected;
+			( e.spawn != old->edit.spawn || e.shape.index != old->edit.shape.index ) )
+		{
+			error = "immutable shape or spawn changed";
+			return rejected;
+		}
 		auto& p = pending[i];
 		p.create = !live || old->edit.serial != e.serial || old->edit.motion != e.motion;
 		p.invalidate = !p.create && ( e.owner != old->edit.owner || e.group != old->edit.group ||
@@ -148,7 +201,11 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 		if ( e.motion == SJ_RIGID )
 		{
 			p.freshRigid = !live || old->edit.serial != e.serial || old->edit.motion != SJ_RIGID;
-			if ( !PrepareRigid( e, old, p ) ) return rejected;
+			if ( !PrepareRigid( e, old, p ) )
+			{
+				error = "invalid rigid input";
+				return rejected;
+			}
 			gravityChanged |= p.create || LoadVec3( e.rigid->gravity ) != LoadVec3( old->rigid.gravity );
 			rigidBatch = rigidEdits = true;
 		}

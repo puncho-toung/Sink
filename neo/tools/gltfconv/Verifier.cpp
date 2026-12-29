@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -153,6 +155,7 @@ struct JsonParser
 {
 	const std::string& src;
 	size_t pos = 0;
+	bool depthExceeded = false;
 
 	void SkipWs()
 	{
@@ -216,8 +219,56 @@ struct JsonParser
 		}
 		return false;
 	}
-	void SkipValue()
+	bool ParseInt( int& out )
 	{
+		SkipWs();
+		if( pos >= src.size() ) return false;
+		const char* start = src.c_str() + pos;
+		char* endPtr = nullptr;
+		long v = std::strtol( start, &endPtr, 10 );
+		if( endPtr == start ) return false;
+		if( *endPtr == '.' || *endPtr == 'e' || *endPtr == 'E' ) return false;
+		pos = static_cast<size_t>( endPtr - src.c_str() );
+		out = static_cast<int>( v );
+		return true;
+	}
+	bool ParseFloat( float& out )
+	{
+		SkipWs();
+		if( pos >= src.size() ) return false;
+		const char* start = src.c_str() + pos;
+		char* endPtr = nullptr;
+		float v = std::strtof( start, &endPtr );
+		if( endPtr == start || !std::isfinite( v ) ) return false;
+		pos = static_cast<size_t>( endPtr - src.c_str() );
+		out = v;
+		return true;
+	}
+	bool ParseBool( bool& out )
+	{
+		SkipWs();
+		if( pos + 4 <= src.size() && src.compare( pos, 4, "true" ) == 0 )
+		{
+			pos += 4;
+			out = true;
+			return true;
+		}
+		if( pos + 5 <= src.size() && src.compare( pos, 5, "false" ) == 0 )
+		{
+			pos += 5;
+			out = false;
+			return true;
+		}
+		return false;
+	}
+	void SkipValue( int depth = 0 )
+	{
+		if( depth > 64 )
+		{
+			depthExceeded = true;
+			pos = src.size();
+			return;
+		}
 		SkipWs();
 		if( pos >= src.size() ) return;
 		char c = src[pos];
@@ -229,9 +280,10 @@ struct JsonParser
 			while( pos < src.size() )
 			{
 				std::string k;
-				ParseString( k );
+				if( !ParseString( k ) ) { pos = src.size(); return; }
 				Consume( ':' );
-				SkipValue();
+				SkipValue( depth + 1 );
+				if( depthExceeded ) return;
 				if( Consume( ',' ) ) continue;
 				Consume( '}' );
 				break;
@@ -243,7 +295,8 @@ struct JsonParser
 			if( Consume( ']' ) ) return;
 			while( pos < src.size() )
 			{
-				SkipValue();
+				SkipValue( depth + 1 );
+				if( depthExceeded ) return;
 				if( Consume( ',' ) ) continue;
 				Consume( ']' );
 				break;
@@ -259,21 +312,140 @@ struct JsonParser
 	}
 };
 
+struct CgltfGuard
+{
+	cgltf_data* data = nullptr;
+	~CgltfGuard() { if( data ) cgltf_free( data ); }
+};
+
+std::string ExtractExtrasJson( const cgltf_data* data, const cgltf_extras& extras )
+{
+	if( !data || extras.end_offset <= extras.start_offset ) return "";
+	cgltf_size exSz = 0;
+	if( cgltf_copy_extras_json( data, &extras, nullptr, &exSz ) != cgltf_result_success || exSz <= 1 ) return "";
+	std::string exStr( exSz, '\0' );
+	if( cgltf_copy_extras_json( data, &extras, &exStr[0], &exSz ) != cgltf_result_success ) return "";
+	while( !exStr.empty() && exStr.back() == '\0' ) exStr.pop_back();
+	return exStr;
+}
+
+struct RbdoomCameraExtras
+{
+	bool found = false;
+	bool hasFps = false;
+	bool hasFrames = false;
+	bool hasCuts = false;
+	bool hasFov = false;
+	int fps = 0;
+	int frames = 0;
+	std::vector<int> cuts;
+	std::vector<float> fov;
+};
+
+bool ParseRbdoomCameraExtras( const std::string& exStr, RbdoomCameraExtras& out )
+{
+	out = RbdoomCameraExtras{};
+	JsonParser jp{ exStr, 0, false };
+	if( !jp.Consume( '{' ) ) return false;
+	if( jp.Consume( '}' ) ) return true;
+	while( jp.pos < exStr.size() )
+	{
+		std::string k;
+		if( !jp.ParseString( k ) || !jp.Consume( ':' ) ) return false;
+		if( k == "rbdoom_camera" )
+		{
+			if( !jp.Consume( '{' ) ) return false;
+			out.found = true;
+			if( !jp.Consume( '}' ) )
+			{
+				while( jp.pos < exStr.size() )
+				{
+					std::string ck;
+					if( !jp.ParseString( ck ) || !jp.Consume( ':' ) ) return false;
+					if( ck == "fps" )
+					{
+						if( !jp.ParseInt( out.fps ) ) return false;
+						out.hasFps = true;
+					}
+					else if( ck == "frames" )
+					{
+						if( !jp.ParseInt( out.frames ) ) return false;
+						out.hasFrames = true;
+					}
+					else if( ck == "cuts" )
+					{
+						if( !jp.Consume( '[' ) ) return false;
+						out.hasCuts = true;
+						if( !jp.Consume( ']' ) )
+						{
+							while( jp.pos < exStr.size() )
+							{
+								int cVal = 0;
+								if( !jp.ParseInt( cVal ) ) return false;
+								out.cuts.push_back( cVal );
+								if( jp.Consume( ',' ) ) continue;
+								if( !jp.Consume( ']' ) ) return false;
+								break;
+							}
+						}
+					}
+					else if( ck == "fov" )
+					{
+						if( !jp.Consume( '[' ) ) return false;
+						out.hasFov = true;
+						if( !jp.Consume( ']' ) )
+						{
+							while( jp.pos < exStr.size() )
+							{
+								float fVal = 0.0f;
+								if( !jp.ParseFloat( fVal ) ) return false;
+								out.fov.push_back( fVal );
+								if( jp.Consume( ',' ) ) continue;
+								if( !jp.Consume( ']' ) ) return false;
+								break;
+							}
+						}
+					}
+					else
+					{
+						jp.SkipValue();
+						if( jp.depthExceeded ) return false;
+					}
+					if( jp.Consume( ',' ) ) continue;
+					if( !jp.Consume( '}' ) ) return false;
+					break;
+				}
+			}
+		}
+		else
+		{
+			jp.SkipValue();
+			if( jp.depthExceeded ) return false;
+		}
+		if( jp.Consume( ',' ) ) continue;
+		if( !jp.Consume( '}' ) ) return false;
+		break;
+	}
+	return !jp.depthExceeded;
+}
+
 struct ManifestStaticEntry { std::string source; std::string glb; };
 struct ManifestClipEntry { std::string source; std::string clip; };
 struct ManifestSkinnedEntry { std::string source; std::string glb; std::vector<ManifestClipEntry> clips; };
 struct ManifestLibEntry { std::string glb; std::vector<ManifestClipEntry> clips; };
+struct ManifestCameraEntry { std::string source; std::string glb; bool isBinary = false; };
 
 struct ParsedManifest
 {
 	std::vector<ManifestStaticEntry> statics;
 	std::vector<ManifestSkinnedEntry> skinned;
 	std::vector<ManifestLibEntry> libs;
+	std::vector<ManifestCameraEntry> cameras;
 };
 
 bool ParseManifestJson( const std::string& json, ParsedManifest& out )
 {
-	JsonParser p{ json, 0 };
+	JsonParser p{ json, 0, false };
 	if( !p.Consume( '{' ) ) return false;
 	if( p.Consume( '}' ) ) return true;
 	while( p.pos < json.size() )
@@ -296,7 +468,7 @@ bool ParseManifestJson( const std::string& json, ParsedManifest& out )
 							if( !p.ParseString( fk ) || !p.Consume( ':' ) ) return false;
 							if( fk == "source" ) { if( !p.ParseString( e.source ) ) return false; }
 							else if( fk == "glb" ) { if( !p.ParseString( e.glb ) ) return false; }
-							else p.SkipValue();
+							else { p.SkipValue(); if( p.depthExceeded ) return false; }
 							if( p.Consume( ',' ) ) continue;
 							if( !p.Consume( '}' ) ) return false;
 							break;
@@ -340,7 +512,7 @@ bool ParseManifestJson( const std::string& json, ParsedManifest& out )
 												if( !p.ParseString( ck ) || !p.Consume( ':' ) ) return false;
 												if( ck == "source" ) { if( !p.ParseString( ce.source ) ) return false; }
 												else if( ck == "clip" ) { if( !p.ParseString( ce.clip ) ) return false; }
-												else p.SkipValue();
+												else { p.SkipValue(); if( p.depthExceeded ) return false; }
 												if( p.Consume( ',' ) ) continue;
 												if( !p.Consume( '}' ) ) return false;
 												break;
@@ -353,7 +525,7 @@ bool ParseManifestJson( const std::string& json, ParsedManifest& out )
 									}
 								}
 							}
-							else p.SkipValue();
+							else { p.SkipValue(); if( p.depthExceeded ) return false; }
 							if( p.Consume( ',' ) ) continue;
 							if( !p.Consume( '}' ) ) return false;
 							break;
@@ -373,15 +545,45 @@ bool ParseManifestJson( const std::string& json, ParsedManifest& out )
 				}
 			}
 		}
+		else if( key == "cameraModels" && p.Consume( '[' ) )
+		{
+			if( !p.Consume( ']' ) )
+			{
+				while( p.pos < json.size() )
+				{
+					ManifestCameraEntry e;
+					if( p.Consume( '{' ) && !p.Consume( '}' ) )
+					{
+						while( p.pos < json.size() )
+						{
+							std::string fk;
+							if( !p.ParseString( fk ) || !p.Consume( ':' ) ) return false;
+							if( fk == "source" ) { if( !p.ParseString( e.source ) ) return false; }
+							else if( fk == "glb" ) { if( !p.ParseString( e.glb ) ) return false; }
+							else if( fk == "isBinary" ) { if( !p.ParseBool( e.isBinary ) ) return false; }
+							else { p.SkipValue(); if( p.depthExceeded ) return false; }
+							if( p.Consume( ',' ) ) continue;
+							if( !p.Consume( '}' ) ) return false;
+							break;
+						}
+					}
+					if( !e.glb.empty() ) out.cameras.push_back( std::move( e ) );
+					if( p.Consume( ',' ) ) continue;
+					if( !p.Consume( ']' ) ) return false;
+					break;
+				}
+			}
+		}
 		else
 		{
 			p.SkipValue();
+			if( p.depthExceeded ) return false;
 		}
 		if( p.Consume( ',' ) ) continue;
 		p.Consume( '}' );
 		break;
 	}
-	return true;
+	return !p.depthExceeded;
 }
 
 std::string LoadGlbCgltf( const std::string& path, cgltf_data** outData )
@@ -1061,6 +1263,220 @@ bool VerifyAnimClipsRoundTrip( const std::vector<AnimClip>& expectedClips, const
 	return true;
 }
 
+bool VerifyCameraRoundTrip( const CameraAnimData& expected, const std::string& glbPath, std::string& outErr )
+{
+	if( expected.frames.empty() )
+	{
+		outErr = "Expected camera has zero frames";
+		return false;
+	}
+	if( expected.frameRate <= 0 )
+	{
+		outErr = "Expected camera has invalid frameRate: " + std::to_string( expected.frameRate );
+		return false;
+	}
+
+	CgltfGuard guard;
+	outErr = LoadGlbCgltf( glbPath, &guard.data );
+	if( !guard.data ) return false;
+
+	cgltf_result vres = cgltf_validate( guard.data );
+	if( vres != cgltf_result_success )
+	{
+		outErr = "cgltf_validate failed with error " + std::to_string( static_cast<int>( vres ) );
+		return false;
+	}
+
+	const cgltf_data* data = guard.data;
+	if( data->cameras_count < 1 )
+	{
+		outErr = "Camera GLB has no cameras";
+		return false;
+	}
+	if( data->nodes_count < 1 || data->nodes[0].camera == nullptr )
+	{
+		outErr = "Camera GLB nodes[0] missing attached camera";
+		return false;
+	}
+	if( data->animations_count < 1 )
+	{
+		outErr = "Camera GLB has no animations";
+		return false;
+	}
+
+	const size_t nf = expected.frames.size();
+	std::string exJson = ExtractExtrasJson( data, data->asset.extras );
+	if( exJson.empty() )
+	{
+		outErr = "Camera GLB missing asset.extras JSON";
+		return false;
+	}
+	RbdoomCameraExtras camEx;
+	if( !ParseRbdoomCameraExtras( exJson, camEx ) || !camEx.found )
+	{
+		outErr = "Camera GLB missing or invalid asset.extras.rbdoom_camera";
+		return false;
+	}
+	if( !camEx.hasFps || camEx.fps != expected.frameRate )
+	{
+		outErr = "Camera extras fps mismatch: expected " + std::to_string( expected.frameRate ) +
+			", got " + std::to_string( camEx.fps );
+		return false;
+	}
+	if( !camEx.hasFrames || camEx.frames != static_cast<int>( nf ) )
+	{
+		outErr = "Camera extras frames mismatch: expected " + std::to_string( nf ) +
+			", got " + std::to_string( camEx.frames );
+		return false;
+	}
+	if( !camEx.hasCuts || camEx.cuts != expected.cuts )
+	{
+		outErr = "Camera extras cuts mismatch (expected " + std::to_string( expected.cuts.size() ) +
+			" cuts, got " + std::to_string( camEx.cuts.size() ) + ")";
+		return false;
+	}
+	if( !camEx.hasFov || camEx.fov.size() != nf )
+	{
+		outErr = "Camera extras fov count mismatch: expected " + std::to_string( nf ) +
+			", got " + std::to_string( camEx.fov.size() );
+		return false;
+	}
+
+	const cgltf_animation& anim = data->animations[0];
+	const cgltf_animation_sampler* tSampler = nullptr;
+	const cgltf_animation_sampler* rSampler = nullptr;
+	for( cgltf_size c = 0; c < anim.channels_count; ++c )
+	{
+		const cgltf_animation_channel& ch = anim.channels[c];
+		if( ch.target_node != &data->nodes[0] || !ch.sampler ) continue;
+		if( ch.target_path == cgltf_animation_path_type_translation ) tSampler = ch.sampler;
+		else if( ch.target_path == cgltf_animation_path_type_rotation ) rSampler = ch.sampler;
+	}
+	if( !tSampler || !tSampler->input || !tSampler->output )
+	{
+		outErr = "Camera GLB animations[0] missing translation channel on nodes[0]";
+		return false;
+	}
+	if( !rSampler || !rSampler->input || !rSampler->output )
+	{
+		outErr = "Camera GLB animations[0] missing rotation channel on nodes[0]";
+		return false;
+	}
+	if( tSampler->interpolation == cgltf_interpolation_type_cubic_spline ||
+		rSampler->interpolation == cgltf_interpolation_type_cubic_spline )
+	{
+		outErr = "Unexpected cubic_spline interpolation on camera animation";
+		return false;
+	}
+	if( tSampler->input->type != cgltf_type_scalar || rSampler->input->type != cgltf_type_scalar ||
+		tSampler->output->type != cgltf_type_vec3 || rSampler->output->type != cgltf_type_vec4 )
+	{
+		outErr = "Unexpected accessor types on camera animation samplers";
+		return false;
+	}
+	if( tSampler->input->count != nf || tSampler->output->count != nf ||
+		rSampler->input->count != nf || rSampler->output->count != nf )
+	{
+		outErr = "Camera keyframe count mismatch: expected " + std::to_string( nf ) +
+			", got tIn=" + std::to_string( tSampler->input->count ) +
+			" tOut=" + std::to_string( tSampler->output->count ) +
+			" rIn=" + std::to_string( rSampler->input->count ) +
+			" rOut=" + std::to_string( rSampler->output->count );
+		return false;
+	}
+
+	std::vector<float> tTimes( nf ), rTimes( nf );
+	std::vector<float> tVals( nf * 3 ), rVals( nf * 4 );
+	if( cgltf_accessor_unpack_floats( tSampler->input, tTimes.data(), nf ) != nf ||
+		cgltf_accessor_unpack_floats( rSampler->input, rTimes.data(), nf ) != nf ||
+		cgltf_accessor_unpack_floats( tSampler->output, tVals.data(), nf * 3 ) != nf * 3 ||
+		cgltf_accessor_unpack_floats( rSampler->output, rVals.data(), nf * 4 ) != nf * 4 )
+	{
+		outErr = "Failed to unpack camera animation accessor floats";
+		return false;
+	}
+
+	const float fpsF = static_cast<float>( expected.frameRate );
+	for( size_t f = 0; f < nf; ++f )
+	{
+		const float expTime = static_cast<float>( f ) / fpsF;
+		if( !std::isfinite( tTimes[f] ) || std::fabs( tTimes[f] - expTime ) > 1e-4f ||
+			!std::isfinite( rTimes[f] ) || std::fabs( rTimes[f] - expTime ) > 1e-4f )
+		{
+			outErr = "Camera timestamp mismatch at frame " + std::to_string( f ) +
+				" (expected " + std::to_string( expTime ) + ", got t=" + std::to_string( tTimes[f] ) +
+				" r=" + std::to_string( rTimes[f] ) + ")";
+			return false;
+		}
+
+		const float gx = tVals[f * 3 + 0];
+		const float gy = tVals[f * 3 + 1];
+		const float gz = tVals[f * 3 + 2];
+		if( !std::isfinite( gx ) || !std::isfinite( gy ) || !std::isfinite( gz ) )
+		{
+			outErr = "Non-finite camera translation at frame " + std::to_string( f );
+			return false;
+		}
+		const Vec3 gotT = GltfToDoomVec3( { gx, gy, gz } );
+		const Vec3& expT = expected.frames[f].t;
+		const float maxPosErr = std::max( {
+			std::fabs( gotT.x - expT.x ),
+			std::fabs( gotT.y - expT.y ),
+			std::fabs( gotT.z - expT.z )
+		} );
+		if( maxPosErr > 1e-2f )
+		{
+			outErr = "Camera translation mismatch at frame " + std::to_string( f ) +
+				" (maxCompErr=" + std::to_string( maxPosErr ) + ")";
+			return false;
+		}
+
+		const float* rg = &rVals[f * 4];
+		const float rqLen = std::sqrt( rg[0] * rg[0] + rg[1] * rg[1] + rg[2] * rg[2] + rg[3] * rg[3] );
+		if( !std::isfinite( rqLen ) || std::fabs( rqLen - 1.0f ) > 1e-2f )
+		{
+			outErr = "Non-unit camera rotation quaternion at frame " + std::to_string( f );
+			return false;
+		}
+		const Quat gotQ = GltfCamQuatToDoomQuat( rg );
+		const Quat& expQ = expected.frames[f].q;
+		const double gLen = std::sqrt(
+			static_cast<double>( gotQ.x ) * gotQ.x +
+			static_cast<double>( gotQ.y ) * gotQ.y +
+			static_cast<double>( gotQ.z ) * gotQ.z +
+			static_cast<double>( gotQ.w ) * gotQ.w );
+		const double eLen = std::sqrt(
+			static_cast<double>( expQ.x ) * expQ.x +
+			static_cast<double>( expQ.y ) * expQ.y +
+			static_cast<double>( expQ.z ) * expQ.z +
+			static_cast<double>( expQ.w ) * expQ.w );
+		const double qDot = ( gLen > 1e-12 && eLen > 1e-12 )
+			? std::fabs( (
+				static_cast<double>( expQ.x ) * gotQ.x +
+				static_cast<double>( expQ.y ) * gotQ.y +
+				static_cast<double>( expQ.z ) * gotQ.z +
+				static_cast<double>( expQ.w ) * gotQ.w ) / ( gLen * eLen ) )
+			: 0.0;
+		if( !std::isfinite( qDot ) || qDot < 0.999999 )
+		{
+			outErr = "Camera rotation mismatch at frame " + std::to_string( f ) +
+				" (|dot|=" + std::to_string( qDot ) + ")";
+			return false;
+		}
+
+		const float gotFov = camEx.fov[f];
+		const float expFov = expected.frames[f].fov;
+		if( !std::isfinite( gotFov ) || std::fabs( expFov - gotFov ) > 1e-3f )
+		{
+			outErr = "Camera FOV mismatch at frame " + std::to_string( f ) +
+				" (expected " + std::to_string( expFov ) + ", got " + std::to_string( gotFov ) + ")";
+			return false;
+		}
+	}
+
+	return true;
+}
+
 bool VerifyManifestAndDefs( const std::string& manifestPath, const std::string& baseDir, const std::string& outDir,
 	VerifySummary& outSummary, std::string& outErr )
 {
@@ -1192,32 +1608,111 @@ bool VerifyManifestAndDefs( const std::string& manifestPath, const std::string& 
 		outSummary.filesPassed++;
 	}
 
-	// Stage 3b: Verify all shadowed .def references resolve to existing GLBs & clips
-	std::unordered_map<std::string, std::unordered_set<std::string>> glbClipCache;
-	auto hasClipInGlb = [&]( const std::string& glbRel, const std::string& clipName ) -> bool
+	for( const auto& camEntry : man.cameras )
 	{
-		auto it = glbClipCache.find( glbRel );
-		if( it == glbClipCache.end() )
+		outSummary.filesChecked++;
+		outSummary.camerasChecked++;
+		const std::string glbDisk = ( outRoot / camEntry.glb ).string();
+		std::string verr;
+		std::vector<uint8_t> srcBytes;
+		CameraAnimData expectedCam;
+		if( !vfs.ReadFile( camEntry.source, srcBytes ) )
 		{
-			std::unordered_set<std::string> set;
-			const fs::path p = outRoot / glbRel;
-			if( fs::exists( p ) )
-			{
-				cgltf_data* d = nullptr;
-				std::string err = LoadGlbCgltf( p.string(), &d );
-				if( d )
-				{
-					for( cgltf_size a = 0; a < d->animations_count; ++a )
-					{
-						if( d->animations[a].name ) set.insert( ToLowerAscii( d->animations[a].name ) );
-					}
-					cgltf_free( d );
-				}
-			}
-			it = glbClipCache.emplace( glbRel, std::move( set ) ).first;
+			outSummary.filesFailed++;
+			outSummary.camerasFailed++;
+			outSummary.errors.push_back( camEntry.glb + ": failed reading source camera from VFS: " + camEntry.source );
+			continue;
 		}
-		if( clipName.empty() ) return fs::exists( outRoot / glbRel );
-		return it->second.find( ToLowerAscii( clipName ) ) != it->second.end();
+		if( !LoadCameraFromBytes( srcBytes, camEntry.source, camEntry.isBinary, expectedCam, verr ) ||
+			!VerifyCameraRoundTrip( expectedCam, glbDisk, verr ) )
+		{
+			outSummary.filesFailed++;
+			outSummary.camerasFailed++;
+			outSummary.errors.push_back( camEntry.glb + ": " + verr );
+			continue;
+		}
+		outSummary.filesPassed++;
+	}
+
+	// Stage 3b: Verify all shadowed .def references resolve to existing GLBs & clips
+	struct GlbVerifyInfo
+	{
+		bool exists = false;
+		size_t camerasCount = 0;
+		size_t animsCount = 0;
+		std::unordered_set<std::string> clipNames;
+	};
+	std::unordered_map<std::string, GlbVerifyInfo> glbInfoCache;
+	auto getGlbInfo = [&]( const std::string& glbRel ) -> const GlbVerifyInfo&
+	{
+		auto it = glbInfoCache.find( glbRel );
+		if( it != glbInfoCache.end() )
+		{
+			return it->second;
+		}
+		GlbVerifyInfo info;
+		std::vector<uint8_t> bytes;
+		const fs::path p = outRoot / glbRel;
+		std::error_code fsec;
+		bool loadedBytes = false;
+		if( fs::exists( p, fsec ) && !fsec )
+		{
+			loadedBytes = ConvVfs::ReadDiskFile( p.string(), bytes );
+		}
+		else if( vfs.Exists( glbRel ) )
+		{
+			loadedBytes = vfs.ReadFile( glbRel, bytes );
+		}
+		if( loadedBytes && !bytes.empty() )
+		{
+			cgltf_options opts = {};
+			cgltf_data* d = nullptr;
+			if( cgltf_parse( &opts, bytes.data(), bytes.size(), &d ) == cgltf_result_success && d )
+			{
+				info.exists = true;
+				info.camerasCount = static_cast<size_t>( d->cameras_count );
+				info.animsCount = static_cast<size_t>( d->animations_count );
+				for( cgltf_size a = 0; a < d->animations_count; ++a )
+				{
+					if( d->animations[a].name )
+					{
+						info.clipNames.insert( ToLowerAscii( d->animations[a].name ) );
+					}
+				}
+				cgltf_free( d );
+			}
+		}
+		return glbInfoCache.emplace( glbRel, std::move( info ) ).first->second;
+	};
+
+	auto clipExistsInInfo = []( const GlbVerifyInfo& info, const std::string& clipName ) -> bool
+	{
+		if( !info.exists ) return false;
+		if( clipName.empty() ) return true;
+		if( info.clipNames.find( ToLowerAscii( clipName ) ) != info.clipNames.end() )
+		{
+			return true;
+		}
+		bool allDigits = true;
+		for( unsigned char c : clipName )
+		{
+			if( !std::isdigit( c ) )
+			{
+				allDigits = false;
+				break;
+			}
+		}
+		if( allDigits )
+		{
+			errno = 0;
+			char* end = nullptr;
+			const unsigned long long idx = std::strtoull( clipName.c_str(), &end, 10 );
+			if( errno != ERANGE && end != clipName.c_str() && *end == '\0' && idx < info.animsCount )
+			{
+				return true;
+			}
+		}
+		return false;
 	};
 
 	const fs::path defDir = outRoot / "def";
@@ -1231,72 +1726,291 @@ bool VerifyManifestAndDefs( const std::string& manifestPath, const std::string& 
 			std::vector<uint8_t> db;
 			if( !ConvVfs::ReadDiskFile( it->path().string(), db ) ) continue;
 			std::string text( reinterpret_cast<const char*>( db.data() ), db.size() );
-			size_t pos = 0;
-			while( pos < text.size() )
+			const std::vector<DefTok> toks = TokenizeDef( text );
+
+			auto isPunct = []( const DefTok& t, const char* s ) -> bool
 			{
-				if( text[pos] == '/' && pos + 1 < text.size() )
+				return !t.quoted && t.val == s;
+			};
+			auto isKeyword = []( const DefTok& t, const char* lowerKw ) -> bool
+			{
+				return !t.quoted && ToLowerAscii( t.val ) == lowerKw;
+			};
+			auto skipBraces = [&]( size_t openIdx ) -> size_t
+			{
+				int depth = 1;
+				size_t idx = openIdx + 1;
+				while( idx < toks.size() && depth > 0 )
 				{
-					if( text[pos + 1] == '/' )
+					if( !toks[idx].quoted )
 					{
-						pos += 2;
-						while( pos < text.size() && text[pos] != '\n' ) ++pos;
-						continue;
+						if( toks[idx].val == "{" ) ++depth;
+						else if( toks[idx].val == "}" ) --depth;
 					}
-					if( text[pos + 1] == '*' )
-					{
-						pos += 2;
-						while( pos + 1 < text.size() && !( text[pos] == '*' && text[pos + 1] == '/' ) ) ++pos;
-						pos = std::min( text.size(), pos + 2 );
-						continue;
-					}
+					++idx;
 				}
-				if( text[pos] != '"' )
-				{
-					++pos;
-					continue;
-				}
-				size_t endq = pos + 1;
-				while( endq < text.size() && text[endq] != '"' )
-				{
-					if( text[endq] == '\\' && endq + 1 < text.size() ) endq += 2;
-					else ++endq;
-				}
-				if( endq >= text.size() ) break;
-				std::string quoted = text.substr( pos + 1, endq - pos - 1 );
-				pos = endq + 1;
-				std::string qLower = ToLowerAscii( quoted );
-				size_t hashPos = qLower.find( ".glb#" );
+				return idx;
+			};
+			const std::string defFileName = it->path().filename().string();
+			auto checkGeneralGlbRef = [&]( const std::string& rawVal )
+			{
+				const std::string valTrim = TrimAscii( rawVal );
+				const std::string valLower = ToLowerAscii( valTrim );
+				const size_t hashPos = valLower.find( ".glb#" );
 				if( hashPos != std::string::npos )
 				{
-					std::string glbRel = CanonicalPath( quoted.substr( 0, hashPos + 4 ) );
-					std::string clip = quoted.substr( hashPos + 5 );
-					if( glbRel.empty() || !hasClipInGlb( glbRel, clip ) )
+					const std::string glbRel = CanonicalPath( valTrim.substr( 0, hashPos + 4 ) );
+					const std::string clip = TrimAscii( valTrim.substr( hashPos + 5 ) );
+					if( glbRel.empty() || !clipExistsInInfo( getGlbInfo( glbRel ), clip ) )
 					{
 						outSummary.defRefsMissing++;
-						outSummary.errors.push_back( it->path().filename().string() + ": missing ref " + quoted );
+						outSummary.errors.push_back( defFileName + ": missing ref " + rawVal );
 					}
 				}
-				else if( EndsWithNoCase( quoted, ".glb" ) && quoted.find( '/' ) != std::string::npos )
+				else if( EndsWithNoCase( valTrim, ".glb" ) && valTrim.find_first_of( "/\\" ) != std::string::npos )
 				{
-					std::string glbRel = CanonicalPath( quoted );
-					if( glbRel.empty() || ( !fs::exists( outRoot / glbRel ) && !vfs.Exists( glbRel ) ) )
+					const std::string glbRel = CanonicalPath( valTrim );
+					if( glbRel.empty() || !getGlbInfo( glbRel ).exists )
 					{
 						outSummary.defRefsMissing++;
-						outSummary.errors.push_back( it->path().filename().string() + ": missing mesh " + quoted );
+						outSummary.errors.push_back( defFileName + ": missing mesh " + rawVal );
 					}
 				}
+			};
+			auto checkCameraGlbRef = [&]( const std::string& rawVal ) -> bool
+			{
+				const std::string valTrim = TrimAscii( rawVal );
+				const std::string valLower = ToLowerAscii( valTrim );
+				const size_t hashPos = valLower.find( ".glb#" );
+				if( hashPos != std::string::npos )
+				{
+					const std::string glbRel = CanonicalPath( valTrim.substr( 0, hashPos + 4 ) );
+					const std::string clip = TrimAscii( valTrim.substr( hashPos + 5 ) );
+					const GlbVerifyInfo& info = getGlbInfo( glbRel );
+					if( glbRel.empty() || !info.exists || info.camerasCount == 0 || !clipExistsInInfo( info, clip ) )
+					{
+						outSummary.defRefsMissing++;
+						outSummary.errors.push_back( defFileName + ": missing or invalid camera " + rawVal );
+					}
+					return true;
+				}
+				if( EndsWithNoCase( valTrim, ".glb" ) )
+				{
+					const std::string glbRel = CanonicalPath( valTrim );
+					const GlbVerifyInfo& info = getGlbInfo( glbRel );
+					if( glbRel.empty() || !info.exists || info.camerasCount == 0 )
+					{
+						outSummary.defRefsMissing++;
+						outSummary.errors.push_back( defFileName + ": missing or invalid camera " + rawVal );
+					}
+					return true;
+				}
+				return false;
+			};
+
+			size_t ti = 0;
+			while( ti < toks.size() )
+			{
+				if( isPunct( toks[ti], "{" ) )
+				{
+					const size_t bodyEnd = skipBraces( ti );
+					const size_t bodyClose = ( bodyEnd > ti + 1 && isPunct( toks[bodyEnd - 1], "}" ) ) ? ( bodyEnd - 1 ) : bodyEnd;
+					for( size_t b = ti + 1; b < bodyClose; ++b )
+					{
+						if( toks[b].quoted ) checkGeneralGlbRef( toks[b].val );
+					}
+					ti = bodyEnd;
+					continue;
+				}
+
+				const bool isEntityDef = isKeyword( toks[ti], "entitydef" );
+				// Consume <declType> and <declName> so entityDefs named model/sound/skin/material/export are never misclassified
+				size_t cur = ti + 1;
+				if( cur < toks.size() && !isPunct( toks[cur], "{" ) )
+				{
+					++cur;
+				}
+				while( cur < toks.size() && !isPunct( toks[cur], "{" ) &&
+					!isKeyword( toks[cur], "model" ) &&
+					!isKeyword( toks[cur], "entitydef" ) )
+				{
+					++cur;
+				}
+				if( cur >= toks.size() ) break;
+				if( !isPunct( toks[cur], "{" ) )
+				{
+					ti = cur;
+					continue;
+				}
+
+				const size_t bodyEnd = skipBraces( cur );
+				const size_t bodyClose = ( bodyEnd > cur + 1 && isPunct( toks[bodyEnd - 1], "}" ) ) ? ( bodyEnd - 1 ) : bodyEnd;
+				if( isEntityDef )
+				{
+					size_t b = cur + 1;
+					while( b < bodyClose )
+					{
+						if( isPunct( toks[b], "{" ) )
+						{
+							const size_t subEnd = skipBraces( b );
+							const size_t subClose = ( subEnd > b + 1 && isPunct( toks[subEnd - 1], "}" ) ) ? ( subEnd - 1 ) : subEnd;
+							for( size_t s = b + 1; s < subClose; ++s )
+							{
+								if( toks[s].quoted ) checkGeneralGlbRef( toks[s].val );
+							}
+							b = subEnd;
+							continue;
+						}
+						if( b + 1 < bodyClose && toks[b].quoted &&
+							!isPunct( toks[b + 1], "{" ) && !isPunct( toks[b + 1], "}" ) )
+						{
+							const std::string keyLower = ToLowerAscii( TrimAscii( toks[b].val ) );
+							const bool isCamKey = ( keyLower == "anim" ||
+								keyLower.compare( 0, 5, "anim " ) == 0 ||
+								keyLower.compare( 0, 5, "anim." ) == 0 );
+							if( isCamKey )
+							{
+								if( !checkCameraGlbRef( toks[b + 1].val ) && toks[b + 1].quoted )
+								{
+									checkGeneralGlbRef( toks[b + 1].val );
+								}
+							}
+							else if( toks[b + 1].quoted )
+							{
+								checkGeneralGlbRef( toks[b + 1].val );
+							}
+							b += 2;
+							continue;
+						}
+						if( toks[b].quoted )
+						{
+							checkGeneralGlbRef( toks[b].val );
+						}
+						++b;
+					}
+				}
+				else
+				{
+					for( size_t b = cur + 1; b < bodyClose; ++b )
+					{
+						if( toks[b].quoted )
+						{
+							checkGeneralGlbRef( toks[b].val );
+						}
+					}
+				}
+				ti = bodyEnd;
 			}
 		}
 	}
 
-	return outSummary.filesFailed == 0 && outSummary.clipsFailed == 0 && outSummary.defRefsMissing == 0;
+	// Stage 3c: Verify all shadowed binary .preload manifests in outRoot
+	{
+		std::error_code pec;
+		if( fs::exists( outRoot, pec ) && !pec )
+		{
+			for( fs::recursive_directory_iterator it( outRoot, fs::directory_options::skip_permission_denied, pec );
+				 !pec && it != fs::recursive_directory_iterator(); )
+			{
+				std::error_code entryEc;
+				if( it->is_regular_file( entryEc ) && !entryEc && EndsWithNoCase( it->path().string(), ".preload" ) )
+				{
+					outSummary.preloadsChecked++;
+					const std::string relPreload = fs::relative( it->path(), outRoot, entryEc ).generic_string();
+					const std::string label = ( !entryEc && !relPreload.empty() ) ? relPreload : it->path().filename().string();
+
+					std::vector<uint8_t> bytes;
+					if( !ConvVfs::ReadDiskFile( it->path().string(), bytes ) || bytes.size() < 8 )
+					{
+						outSummary.preloadErrors++;
+						outSummary.errors.push_back( label + ": unreadable or truncated .preload file" );
+					}
+					else
+					{
+						size_t pos = 0;
+						auto readBEI32 = [&]( int32_t& out ) -> bool
+						{
+							if( pos + 4 > bytes.size() ) return false;
+							const uint32_t u = ( static_cast<uint32_t>( bytes[pos] ) << 24 ) |
+								( static_cast<uint32_t>( bytes[pos + 1] ) << 16 ) |
+								( static_cast<uint32_t>( bytes[pos + 2] ) << 8 ) |
+								static_cast<uint32_t>( bytes[pos + 3] );
+							pos += 4;
+							std::memcpy( &out, &u, sizeof( out ) );
+							return true;
+						};
+						auto readDoomStr = [&]( std::string& out ) -> bool
+						{
+							if( pos + 4 > bytes.size() ) return false;
+							const uint32_t u = static_cast<uint32_t>( bytes[pos] ) |
+								( static_cast<uint32_t>( bytes[pos + 1] ) << 8 ) |
+								( static_cast<uint32_t>( bytes[pos + 2] ) << 16 ) |
+								( static_cast<uint32_t>( bytes[pos + 3] ) << 24 );
+							pos += 4;
+							int32_t len = 0;
+							std::memcpy( &len, &u, sizeof( len ) );
+							if( len < 0 || pos + static_cast<size_t>( len ) > bytes.size() ) return false;
+							out.assign( reinterpret_cast<const char*>( bytes.data() + pos ), static_cast<size_t>( len ) );
+							pos += static_cast<size_t>( len );
+							return true;
+						};
+
+						int32_t numEntries = 0;
+						std::string manifestName;
+						bool parseOk = readBEI32( numEntries ) &&
+							numEntries >= 0 &&
+							numEntries <= 1000000 &&
+							readDoomStr( manifestName ) &&
+							static_cast<size_t>( numEntries ) <= ( bytes.size() - pos ) / 24u;
+
+						for( int32_t ei = 0; parseOk && ei < numEntries; ++ei )
+						{
+							int32_t resType = 0;
+							std::string entryName;
+							if( !readBEI32( resType ) || !readDoomStr( entryName ) || pos + 16 > bytes.size() )
+							{
+								parseOk = false;
+								break;
+							}
+							pos += 16;
+
+							if( resType == 1 && EndsWithNoCase( entryName, ".glb" ) )
+							{
+								const std::string canon = CanonicalPath( entryName );
+								std::error_code fsec;
+								if( canon.empty() || ( !fs::exists( outRoot / canon, fsec ) && !vfs.Exists( canon ) ) )
+								{
+									outSummary.preloadErrors++;
+									outSummary.errors.push_back( label + ": missing preloaded model " + entryName );
+								}
+							}
+						}
+
+						if( !parseOk || pos != bytes.size() )
+						{
+							outSummary.preloadErrors++;
+							outSummary.errors.push_back( label + ": invalid or truncated .preload structure (pos=" +
+								std::to_string( pos ) + ", size=" + std::to_string( bytes.size() ) + ")" );
+						}
+					}
+				}
+				std::error_code stepEc;
+				it.increment( stepEc );
+				if( stepEc ) break;
+			}
+		}
+	}
+
+	return outSummary.filesFailed == 0 && outSummary.clipsFailed == 0 && outSummary.camerasFailed == 0 &&
+		outSummary.defRefsMissing == 0 && outSummary.preloadErrors == 0;
 }
 
 bool InspectGltfFile( const std::string& gltfPath, std::string& outErr )
 {
-	cgltf_data* data = nullptr;
-	outErr = LoadGlbCgltf( gltfPath, &data );
-	if( !data ) return false;
+	CgltfGuard guard;
+	outErr = LoadGlbCgltf( gltfPath, &guard.data );
+	if( !guard.data ) return false;
+	cgltf_data* data = guard.data;
 
 	cgltf_result vres = cgltf_validate( data );
 	std::cout << "File: " << gltfPath << "\n";
@@ -1304,6 +2018,7 @@ bool InspectGltfFile( const std::string& gltfPath, std::string& outErr )
 		<< " (code=" << static_cast<int>( vres ) << ")\n";
 	std::cout << "  meshes=" << data->meshes_count << " materials=" << data->materials_count
 		<< " nodes=" << data->nodes_count << " skins=" << data->skins_count
+		<< " cameras=" << data->cameras_count
 		<< " animations=" << data->animations_count << "\n";
 
 	for( cgltf_size m = 0; m < data->materials_count; ++m )
@@ -1313,6 +2028,44 @@ bool InspectGltfFile( const std::string& gltfPath, std::string& outErr )
 	if( data->skins_count > 0 )
 	{
 		std::cout << "  skin[0] joints=" << data->skins[0].joints_count << "\n";
+	}
+	for( cgltf_size c = 0; c < data->cameras_count; ++c )
+	{
+		const cgltf_camera& cam = data->cameras[c];
+		std::cout << "  camera[" << c << "]: " << ( cam.name ? cam.name : "<unnamed>" );
+		if( cam.type == cgltf_camera_type_perspective )
+		{
+			const auto& p = cam.data.perspective;
+			std::cout << " perspective yfov=" << p.yfov;
+			if( p.has_aspect_ratio ) std::cout << " aspect=" << p.aspect_ratio;
+			std::cout << " znear=" << p.znear;
+			if( p.has_zfar ) std::cout << " zfar=" << p.zfar;
+		}
+		else if( cam.type == cgltf_camera_type_orthographic )
+		{
+			const auto& o = cam.data.orthographic;
+			std::cout << " orthographic xmag=" << o.xmag << " ymag=" << o.ymag
+				<< " znear=" << o.znear << " zfar=" << o.zfar;
+		}
+		std::cout << "\n";
+	}
+	std::string exJson = ExtractExtrasJson( data, data->asset.extras );
+	if( !exJson.empty() )
+	{
+		RbdoomCameraExtras camEx;
+		if( ParseRbdoomCameraExtras( exJson, camEx ) && camEx.found )
+		{
+			std::cout << "  rbdoom_camera: fps=" << camEx.fps
+				<< " frames=" << camEx.frames
+				<< " cuts=" << camEx.cuts.size()
+				<< " fovSamples=" << camEx.fov.size();
+			if( !camEx.fov.empty() )
+			{
+				auto mm = std::minmax_element( camEx.fov.begin(), camEx.fov.end() );
+				std::cout << " fovRange=[" << *mm.first << "," << *mm.second << "]";
+			}
+			std::cout << "\n";
+		}
 	}
 	for( cgltf_size a = 0; a < data->animations_count; ++a )
 	{
@@ -1332,7 +2085,6 @@ bool InspectGltfFile( const std::string& gltfPath, std::string& outErr )
 			<< " channels=" << ca->channels_count << " duration=" << maxT << "s\n";
 	}
 
-	cgltf_free( data );
 	return vres == cgltf_result_success;
 }
 

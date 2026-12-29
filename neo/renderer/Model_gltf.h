@@ -114,7 +114,7 @@ private:
 	void						ClearGLTFData();
 	void						BuildSurfaceSkinBounds();
 	bool						LoadUbcBglbModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp );
-	void						UpdateSurface( const struct renderEntity_s* ent, const idBounds& jointBounds, const idJointMat* entJointsInverted, modelSurface_t* surf, const modelSurface_t& sourceSurf );
+	void						UpdateSurface( const struct renderEntity_s* ent, const idBounds& surfBounds, const idJointMat* entJointsInverted, modelSurface_t* surf, const modelSurface_t& sourceSurf );
 	void						DrawJoints( const struct renderEntity_s* ent, const viewDef_t* view );
 
 	int							rootID;

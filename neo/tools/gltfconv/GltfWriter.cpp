@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -246,6 +247,62 @@ struct PrimDesc
 	bool hasMaterial = false;
 	std::vector<std::pair<std::string, size_t>> attrs; // {name, accIdx}
 };
+
+bool PackAndWriteGlb( const cgltf_data& data, BinBuilder& bin, const std::string& outPath, std::string& outErr )
+{
+	cgltf_options writeOpts = {};
+	const cgltf_size jsonWithNul = cgltf_write( &writeOpts, nullptr, 0, &data );
+	if( jsonWithNul <= 1 )
+	{
+		outErr = "cgltf_write failed sizing JSON";
+		return false;
+	}
+	std::string jsonBuf( jsonWithNul, '\0' );
+	const cgltf_size written = cgltf_write( &writeOpts, &jsonBuf[0], jsonWithNul, &data );
+	if( written != jsonWithNul )
+	{
+		outErr = "cgltf_write second-pass length mismatch";
+		return false;
+	}
+	jsonBuf.resize( jsonWithNul - 1 ); // strip trailing NUL
+	while( jsonBuf.size() % 4 != 0 ) jsonBuf.push_back( ' ' );
+	bin.Pad4();
+
+	const bool emitBinChunk = !bin.bytes.empty();
+	const uint64_t totalLen64 = 12ull + 8ull + static_cast<uint64_t>( jsonBuf.size() ) +
+		( emitBinChunk ? ( 8ull + static_cast<uint64_t>( bin.bytes.size() ) ) : 0ull );
+	if( totalLen64 > static_cast<uint64_t>( std::numeric_limits<uint32_t>::max() ) )
+	{
+		outErr = "GLB exceeds 4 GiB container limit";
+		return false;
+	}
+	const uint32_t totalLen = static_cast<uint32_t>( totalLen64 );
+
+	std::vector<uint8_t> glb;
+	glb.reserve( totalLen );
+	// Header
+	WriteLE32( glb, 0x46546C67u ); // glTF
+	WriteLE32( glb, 2u );
+	WriteLE32( glb, totalLen );
+	// Chunk 0: JSON
+	WriteLE32( glb, static_cast<uint32_t>( jsonBuf.size() ) );
+	WriteLE32( glb, 0x4E4F534Au ); // JSON
+	glb.insert( glb.end(), jsonBuf.begin(), jsonBuf.end() );
+	// Chunk 1: BIN
+	if( emitBinChunk )
+	{
+		WriteLE32( glb, static_cast<uint32_t>( bin.bytes.size() ) );
+		WriteLE32( glb, 0x004E4942u ); // BIN\0
+		glb.insert( glb.end(), bin.bytes.begin(), bin.bytes.end() );
+	}
+
+	if( !ConvVfs::WriteDiskFile( outPath, glb.data(), glb.size() ) )
+	{
+		outErr = "Failed to write GLB file: " + outPath;
+		return false;
+	}
+	return true;
+}
 
 bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<Joint>& skeleton,
 	const std::vector<AnimClip>& clips, const std::string& outPath, const GlbWriteOptions& opts, std::string& outErr,
@@ -1145,53 +1202,7 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 	data.animations_count = cAnims.size();
 
 	// 5. Serialize JSON with cgltf_write and pack GLB 2.0
-	cgltf_options writeOpts = {};
-	const cgltf_size jsonWithNul = cgltf_write( &writeOpts, nullptr, 0, &data );
-	if( jsonWithNul <= 1 )
-	{
-		outErr = "cgltf_write failed sizing JSON";
-		return false;
-	}
-	std::string jsonBuf( jsonWithNul, '\0' );
-	cgltf_write( &writeOpts, &jsonBuf[0], jsonWithNul, &data );
-	jsonBuf.resize( jsonWithNul - 1 ); // strip trailing NUL
-	while( jsonBuf.size() % 4 != 0 ) jsonBuf.push_back( ' ' );
-	bin.Pad4();
-
-	const bool emitBinChunk = !bin.bytes.empty();
-	const uint64_t totalLen64 = 12ull + 8ull + static_cast<uint64_t>( jsonBuf.size() ) +
-		( emitBinChunk ? ( 8ull + static_cast<uint64_t>( bin.bytes.size() ) ) : 0ull );
-	if( totalLen64 > static_cast<uint64_t>( std::numeric_limits<uint32_t>::max() ) )
-	{
-		outErr = "GLB exceeds 4 GiB container limit";
-		return false;
-	}
-	const uint32_t totalLen = static_cast<uint32_t>( totalLen64 );
-
-	std::vector<uint8_t> glb;
-	glb.reserve( totalLen );
-	// Header
-	WriteLE32( glb, 0x46546C67u ); // glTF
-	WriteLE32( glb, 2u );
-	WriteLE32( glb, totalLen );
-	// Chunk 0: JSON
-	WriteLE32( glb, static_cast<uint32_t>( jsonBuf.size() ) );
-	WriteLE32( glb, 0x4E4F534Au ); // JSON
-	glb.insert( glb.end(), jsonBuf.begin(), jsonBuf.end() );
-	// Chunk 1: BIN
-	if( emitBinChunk )
-	{
-		WriteLE32( glb, static_cast<uint32_t>( bin.bytes.size() ) );
-		WriteLE32( glb, 0x004E4942u ); // BIN\0
-		glb.insert( glb.end(), bin.bytes.begin(), bin.bytes.end() );
-	}
-
-	if( !ConvVfs::WriteDiskFile( outPath, glb.data(), glb.size() ) )
-	{
-		outErr = "Failed to write GLB file: " + outPath;
-		return false;
-	}
-	return true;
+	return PackAndWriteGlb( data, bin, outPath, outErr );
 }
 
 } // namespace
@@ -1212,6 +1223,217 @@ bool WriteAnimLibraryGlb( const std::vector<Joint>& skeleton, const std::vector<
 		return false;
 	}
 	return WriteGlbInternal( nullptr, skeleton, clips, outPath, opts, outErr, outEmittedClipNames );
+}
+
+bool WriteCameraGlb( const CameraAnimData& cam, const std::string& outPath, const GlbWriteOptions& opts, std::string& outErr )
+{
+	if( cam.frameRate <= 0 )
+	{
+		outErr = "WriteCameraGlb: invalid frameRate";
+		return false;
+	}
+	if( cam.frames.empty() )
+	{
+		outErr = "WriteCameraGlb: empty camera frames";
+		return false;
+	}
+
+	const size_t nf = cam.frames.size();
+	std::string camName = SanitizeGltfName( cam.name );
+	if( camName.empty() )
+	{
+		camName = "camera";
+	}
+
+	// Sort and deduplicate valid cut frame indices in [1, nf - 1]
+	std::vector<int> sortedCuts;
+	sortedCuts.reserve( cam.cuts.size() );
+	for( int c : cam.cuts )
+	{
+		if( c >= 1 && static_cast<size_t>( c ) < nf )
+		{
+			sortedCuts.push_back( c );
+		}
+	}
+	std::sort( sortedCuts.begin(), sortedCuts.end() );
+	sortedCuts.erase( std::unique( sortedCuts.begin(), sortedCuts.end() ), sortedCuts.end() );
+
+	// 1. Build binary track buffers (timestamps, translations, rotations)
+	std::vector<float> times( nf );
+	std::vector<Vec3> trans( nf );
+	std::vector<float> rots( nf * 4 );
+
+	float prevQ[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+	for( size_t f = 0; f < nf; ++f )
+	{
+		times[f] = static_cast<float>( f ) / static_cast<float>( cam.frameRate );
+		trans[f] = DoomToGltfVec3( SanitizeVec3( cam.frames[f].t ) );
+
+		float qg[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+		DoomCamQuatToGltfQuat( cam.frames[f].q, qg );
+		if( f > 0 )
+		{
+			const float dot = prevQ[0] * qg[0] + prevQ[1] * qg[1] + prevQ[2] * qg[2] + prevQ[3] * qg[3];
+			if( dot < 0.0f )
+			{
+				qg[0] = -qg[0];
+				qg[1] = -qg[1];
+				qg[2] = -qg[2];
+				qg[3] = -qg[3];
+			}
+		}
+		std::memcpy( prevQ, qg, sizeof( prevQ ) );
+		std::memcpy( &rots[f * 4], qg, sizeof( qg ) );
+	}
+
+	BinBuilder bin;
+	bin.views.reserve( 3 );
+	bin.accessors.reserve( 3 );
+
+	const float tMin = times.front();
+	const float tMax = times.back();
+	const size_t timeBv = bin.AddView( times.data(), times.size() * sizeof( float ), cgltf_buffer_view_type_invalid );
+	const size_t timeAcc = bin.AddAccessor( timeBv, cgltf_component_type_r_32f, cgltf_type_scalar, nf, false, true, &tMin, &tMax );
+
+	const size_t transBv = bin.AddView( trans.data(), trans.size() * sizeof( Vec3 ), cgltf_buffer_view_type_invalid );
+	const size_t transAcc = bin.AddAccessor( transBv, cgltf_component_type_r_32f, cgltf_type_vec3, nf );
+
+	const size_t rotBv = bin.AddView( rots.data(), rots.size() * sizeof( float ), cgltf_buffer_view_type_invalid );
+	const size_t rotAcc = bin.AddAccessor( rotBv, cgltf_component_type_r_32f, cgltf_type_vec4, nf );
+
+	// 2. Assemble cgltf_data with stable stack/vector addresses (no further reallocations)
+	cgltf_data data = {};
+	data.asset.version = const_cast<char*>( "2.0" );
+	data.asset.generator = const_cast<char*>( "rbgltfconv" );
+
+	std::string extrasJson;
+	if( opts.embedExtrasMetadata )
+	{
+		std::ostringstream oss;
+		oss << "{\"rbdoom_fps\":" << cam.frameRate
+			<< ",\"rbdoom_frames\":" << nf
+			<< ",\"rbdoom_camera\":{\"fps\":" << cam.frameRate
+			<< ",\"frames\":" << nf
+			<< ",\"cuts\":[";
+		for( size_t i = 0; i < sortedCuts.size(); ++i )
+		{
+			if( i > 0 ) oss << ",";
+			oss << sortedCuts[i];
+		}
+		oss << "],\"fov\":[";
+		for( size_t f = 0; f < nf; ++f )
+		{
+			if( f > 0 ) oss << ",";
+			float fval = SanitizeFinite( cam.frames[f].fov, 90.0f );
+			if( fval == 0.0f ) fval = 0.0f;
+			char fbuf[32];
+			std::snprintf( fbuf, sizeof( fbuf ), "%.9g", static_cast<double>( fval ) );
+			for( char* p = fbuf; *p != '\0'; ++p )
+			{
+				if( *p == ',' ) *p = '.';
+			}
+			oss << fbuf;
+		}
+		oss << "]}}";
+		extrasJson = oss.str();
+		data.file_data = const_cast<char*>( extrasJson.data() );
+		data.asset.extras.start_offset = 0;
+		data.asset.extras.end_offset = extrasJson.size();
+	}
+
+	cgltf_buffer buffer = {};
+	buffer.size = bin.bytes.size();
+	buffer.uri = nullptr; // Null URI required for GLB binary chunk
+	data.buffers = &buffer;
+	data.buffers_count = 1;
+
+	for( cgltf_buffer_view& bv : bin.views )
+	{
+		bv.buffer = &buffer;
+	}
+	data.buffer_views = bin.views.data();
+	data.buffer_views_count = bin.views.size();
+
+	for( cgltf_accessor& acc : bin.accessors )
+	{
+		const size_t vIdx = static_cast<size_t>( acc.stride );
+		acc.stride = 0;
+		acc.buffer_view = &bin.views[vIdx];
+	}
+	data.accessors = bin.accessors.data();
+	data.accessors_count = bin.accessors.size();
+
+	// Camera[0]
+	constexpr float kPi = 3.14159265358979323846f;
+	constexpr float kAspect = 4.0f / 3.0f;
+	const float fov0Deg = std::max( 1.0f, std::min( 179.0f, SanitizeFinite( cam.frames[0].fov, 90.0f ) ) );
+	const float yfov = 2.0f * std::atan( std::tan( fov0Deg * 0.5f * ( kPi / 180.0f ) ) / kAspect );
+
+	cgltf_camera camera = {};
+	camera.name = const_cast<char*>( camName.c_str() );
+	camera.type = cgltf_camera_type_perspective;
+	camera.data.perspective.has_aspect_ratio = true;
+	camera.data.perspective.aspect_ratio = kAspect;
+	camera.data.perspective.yfov = yfov;
+	camera.data.perspective.has_zfar = false;
+	camera.data.perspective.znear = 3.0f;
+	data.cameras = &camera;
+	data.cameras_count = 1;
+
+	// Node[0]
+	cgltf_node node = {};
+	node.name = const_cast<char*>( camName.c_str() );
+	node.camera = &camera;
+	node.has_translation = true;
+	node.translation[0] = trans[0].x;
+	node.translation[1] = trans[0].y;
+	node.translation[2] = trans[0].z;
+	node.has_rotation = true;
+	std::memcpy( node.rotation, rots.data(), sizeof( node.rotation ) );
+	node.has_scale = false;
+	node.scale[0] = node.scale[1] = node.scale[2] = 1.0f;
+	data.nodes = &node;
+	data.nodes_count = 1;
+
+	// Scene[0]
+	cgltf_node* sceneNodes[1] = { &node };
+	cgltf_scene scene = {};
+	scene.name = const_cast<char*>( "Scene" );
+	scene.nodes = sceneNodes;
+	scene.nodes_count = 1;
+	data.scenes = &scene;
+	data.scenes_count = 1;
+	data.scene = &scene;
+
+	// Animation[0]
+	cgltf_animation_sampler samplers[2] = {};
+	samplers[0].input = &bin.accessors[timeAcc];
+	samplers[0].output = &bin.accessors[transAcc];
+	samplers[0].interpolation = cgltf_interpolation_type_linear;
+
+	samplers[1].input = &bin.accessors[timeAcc];
+	samplers[1].output = &bin.accessors[rotAcc];
+	samplers[1].interpolation = cgltf_interpolation_type_linear;
+
+	cgltf_animation_channel channels[2] = {};
+	channels[0].sampler = &samplers[0];
+	channels[0].target_node = &node;
+	channels[0].target_path = cgltf_animation_path_type_translation;
+
+	channels[1].sampler = &samplers[1];
+	channels[1].target_node = &node;
+	channels[1].target_path = cgltf_animation_path_type_rotation;
+
+	cgltf_animation anim = {};
+	anim.name = const_cast<char*>( camName.c_str() );
+	anim.samplers = samplers;
+	anim.samplers_count = 2;
+	anim.channels = channels;
+	anim.channels_count = 2;
+	data.animations = &anim;
+	data.animations_count = 1;
+
+	return PackAndWriteGlb( data, bin, outPath, outErr );
 }
 
 } // namespace gltfconv
