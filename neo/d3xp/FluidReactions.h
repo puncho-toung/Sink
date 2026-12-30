@@ -80,6 +80,7 @@ struct sjFluidReactionSpan_t
 };
 
 const sjFluidReactionConfig_t&	SJ_FluidGetReactionConfig();
+void							SJ_FluidResetDeclsCache();
 
 // Canonical density ordering: bottom (heaviest) to top (lightest)
 const sjFluidElement_t*			SJ_FluidGetDensityOrderBottomToTop();

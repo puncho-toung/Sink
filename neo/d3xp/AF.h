@@ -113,7 +113,7 @@ public:
 	}
 	bool					WithdrawAFClipsForSJRestore();
 	bool					RestoreSJRagdoll();
-	bool					EnsureClientPoseActive();
+	bool					EnsureClientPoseActive( bool solidClips = true );
 	void					InvalidatePoseCache();
 	void					SetConstraintPosition( const char* name, const idVec3& pos );
 
@@ -159,6 +159,7 @@ protected:
 	bool					hasBindConstraints;	// true if the bind constraints have been added
 	uint32_t				lastSJPoseSerial;	// transient pose serial last applied from sjPhysics (not serialized)
 	bool					clipsWithdrawnForSJRestore; // transient guard across SJ_FinishRestore (not serialized)
+	int8					savedSJBackend;		// -1 = pre-1443 legacy save, 0 = native idPhysics_AF, 1 = idPhysics_SJRagdoll
 
 protected:
 	void					SetBase( idAFBody* body, const idJointMat* joints );

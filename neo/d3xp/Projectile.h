@@ -149,6 +149,8 @@ protected:
 	int						thrust_end;
 	float					damagePower;
 	float					fluidNormDist;
+	bool					sjIsBulletOrHitscan;		// transient cache (computed in Spawn/Restore/Launch)
+	int						sjFluidStimulus;			// transient cache (computed in Spawn/Restore/Launch)
 
 	renderLight_t			renderLight;
 	qhandle_t				lightDefHandle;				// handle to renderer light def
@@ -179,6 +181,8 @@ protected:
 	} projectileState_t;
 
 	projectileState_t		state;
+
+	bool					StepFluidInteraction( const idVec3& fallbackPrevOrg, float dtSec );
 
 private:
 

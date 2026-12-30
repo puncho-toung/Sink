@@ -9,16 +9,21 @@ namespace
 {
 #define REQUIRE( x ) do { if ( !( x ) ) { std::fprintf( stderr, "%s:%d failed %s\n", __FILE__, __LINE__, #x ); return false; } } while ( false )
 
-sjTraceInput_t Cube24()
+sjTraceInput_t MakeBoxTrace( float hx, float hy, float hz )
 {
 	return { 1, 8, 12, 6, true,
-		{ { -12, -12, -12 }, { 12, -12, -12 }, { 12, 12, -12 }, { -12, 12, -12 },
-		  { -12, -12, 12 }, { 12, -12, 12 }, { 12, 12, 12 }, { -12, 12, 12 } },
+		{ { -hx, -hy, -hz }, { hx, -hy, -hz }, { hx, hy, -hz }, { -hx, hy, -hz },
+		  { -hx, -hy,  hz }, { hx, -hy,  hz }, { hx, hy,  hz }, { -hx, hy,  hz } },
 		{ {}, { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 }, { 4, 5 }, { 5, 6 }, { 6, 7 }, { 7, 4 },
 		  { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 } },
 		{ { { 0, 0, -1 }, 4, { -4, -3, -2, -1 } }, { { 0, 0, 1 }, 4, { 5, 6, 7, 8 } },
 		  { { 0, -1, 0 }, 4, { 1, 10, -5, -9 } }, { { 1, 0, 0 }, 4, { 2, 11, -6, -10 } },
 		  { { 0, 1, 0 }, 4, { 3, 12, -7, -11 } }, { { -1, 0, 0 }, 4, { 4, 9, -8, -12 } } } };
+}
+
+sjTraceInput_t Cube24()
+{
+	return MakeBoxTrace( 12.0f, 12.0f, 12.0f );
 }
 
 sjRigidInput_t MakeCubeRigid( float massLb )
@@ -537,6 +542,236 @@ bool TestBuoyancySaveRestoreParityAndMultiFloaterSleep()
 
 	return true;
 }
+
+bool TestHollowVesselRightingAndExternalLoad()
+{
+	const char* error = nullptr;
+
+	// 1. Hollow 5-part open-top vessel (24x24x16 u, 1.5 u metal walls, 140 lb):
+	//    Walls alone displace ~102 lb (< 140 lb), while outer hull displaces ~333 lb.
+	//    Upright floats cleanly on cavity air; inverted loses cavity air and sinks to the floor.
+	{
+		sjShapeRef_t cube{};
+		REQUIRE( LoadFloorMap( cube ) );
+		const unsigned map = cube.map;
+
+		sjShapeRef_t bottomShape{}, wallYShape{}, wallXShape{};
+		REQUIRE( SJ_TraceCollider( map, MakeBoxTrace( 12.0f, 12.0f, 0.75f ), bottomShape, error ) );
+		REQUIRE( SJ_TraceCollider( map, MakeBoxTrace( 12.0f, 0.75f, 7.25f ), wallYShape, error ) );
+		REQUIRE( SJ_TraceCollider( map, MakeBoxTrace( 0.75f, 10.5f, 7.25f ), wallXShape, error ) );
+
+		auto makePart = []( sjShapeRef_t shape, unsigned partId, float ox, float oy, float oz )
+		{
+			sjCompoundPart_t p{};
+			p.shape = shape;
+			p.partId = partId;
+			p.origin[0] = ox;
+			p.origin[1] = oy;
+			p.origin[2] = oz;
+			p.axis[0][0] = p.axis[1][1] = p.axis[2][2] = 1.0f;
+			p.contents = 1u;
+			p.material = 19;
+			return p;
+		};
+		sjCompoundPart_t parts[5] = {
+			makePart( bottomShape, 0,  0.0f,   0.0f, 0.75f ),
+			makePart( wallYShape,  1,  0.0f, -11.25f, 8.75f ),
+			makePart( wallYShape,  2,  0.0f,  11.25f, 8.75f ),
+			makePart( wallXShape,  3, -11.25f, 0.0f, 8.75f ),
+			makePart( wallXShape,  4,  11.25f, 0.0f, 8.75f )
+		};
+		sjShapeRef_t vesselShape{};
+		REQUIRE( SJ_CompoundCollider( map, parts, 5, vesselShape, error ) && SJ_CanSimulate( vesselShape ) );
+
+		fluidState_t fluid{};
+		fluid.surfaceZ = 64.0f;
+		fluid.relDensity = 1.0f;
+		SJ_SetFluidQueryCallback( map, TestFluidQuery, &fluid );
+
+		auto makeVesselRigid = []()
+		{
+			sjRigidInput_t r{};
+			r.mass = 140.0f;
+			r.center[2] = 6.0f;
+			r.inertia[0][0] = 140.0f * ( 24.0f * 24.0f + 16.0f * 16.0f ) / 12.0f;
+			r.inertia[1][1] = 140.0f * ( 24.0f * 24.0f + 16.0f * 16.0f ) / 12.0f;
+			r.inertia[2][2] = 140.0f * ( 24.0f * 24.0f + 24.0f * 24.0f ) / 12.0f;
+			r.gravity[2] = -1066.0f;
+			r.mask = 3u;
+			r.hasBuoyancyHull = true;
+			r.buoyancyOpenTop = true;
+			r.buoyancyRimLocalZ = 16.0f;
+			r.buoyancyInternalLiquidU3 = 0.0f;
+			r.buoyancyHullMin[0] = -12.0f; r.buoyancyHullMin[1] = -12.0f; r.buoyancyHullMin[2] = 0.0f;
+			r.buoyancyHullMax[0] =  12.0f; r.buoyancyHullMax[1] =  12.0f; r.buoyancyHullMax[2] = 16.0f;
+			return r;
+		};
+
+		auto rUpright = makeVesselRigid();
+		auto rInverted = makeVesselRigid();
+		sjColliderEdit_t edits[2] = {
+			PlaceCube( vesselShape, 1, &rUpright, 60.0f ),
+			PlaceCube( vesselShape, 2, &rInverted, 64.0f )
+		};
+		edits[0].origin[0] = -64.0f;
+		edits[1].origin[0] =  64.0f;
+		// Invert vessel 2 upside down (180 deg around X) so rim faces down -> alphaAir == 0.
+		edits[1].axis[1][1] = -1.0f;
+		edits[1].axis[2][2] = -1.0f;
+		REQUIRE( SJ_UpdateColliders( map, edits, 2, 60.0f, error ) );
+
+		sjRigidFrame_t frame{};
+		float uprightZ = 0.0f, invertedZ = 1000.0f;
+		for ( int t = 0; t < 240; ++t )
+		{
+			REQUIRE( SJ_StepColliders( map, nullptr, 0, 60.0f, frame, error ) );
+			for ( unsigned i = 0; i < frame.numPoses; ++i )
+			{
+				if ( frame.poses[i].serial == edits[0].serial ) uprightZ = frame.poses[i].origin[2];
+				if ( frame.poses[i].serial == edits[1].serial ) invertedZ = frame.poses[i].origin[2];
+			}
+		}
+		// Upright equilibrium draft ~6.73 u -> originZ ~57.3 u; inverted sinks to floor (originZ ~16 u).
+		REQUIRE( uprightZ > 52.0f && uprightZ < 62.5f );
+		REQUIRE( invertedZ < 22.0f );
+
+		SJ_SetFluidQueryCallback( map, nullptr, nullptr );
+		REQUIRE( SJ_FreeMap() );
+	}
+
+	// 2. External standing-weight load on a floating crate (NM-8):
+	//    Must wake, sink under load, and never prematurely sleep/reset force while weighted.
+	{
+		sjShapeRef_t cube{};
+		REQUIRE( LoadFloorMap( cube ) );
+		const unsigned map = cube.map;
+		fluidState_t fluid{};
+		fluid.surfaceZ = 64.0f;
+		fluid.relDensity = 1.0f;
+		SJ_SetFluidQueryCallback( map, TestFluidQuery, &fluid );
+
+		auto wood = MakeCubeRigid( 250.0f );
+		auto edit = PlaceCube( cube, 1, &wood, 70.0f );
+		REQUIRE( SJ_UpdateColliders( map, &edit, 1, 60.0f, error ) );
+
+		sjRigidFrame_t frame{};
+		float unloadedZ = 0.0f;
+		for ( int t = 0; t < 150; ++t )
+		{
+			REQUIRE( SJ_StepColliders( map, nullptr, 0, 60.0f, frame, error ) );
+			if ( frame.numPoses > 0 ) unloadedZ = frame.poses[0].origin[2];
+			bool asleep = false;
+			if ( SJ_QueryRigidAsleep( edit.serial, asleep ) && asleep ) break;
+		}
+		REQUIRE( std::abs( unloadedZ - 64.0f ) < 4.0f );
+
+		float loadedZ = unloadedZ;
+		for ( int t = 0; t < 90; ++t )
+		{
+			sjActorWeight_t w{};
+			w.rigidSerial = edit.serial;
+			w.point[0] = 0.0f;
+			w.point[1] = 0.0f;
+			w.point[2] = loadedZ + 12.0f;
+			w.force[2] = -250.0f * 1066.0f;
+			w.wakeSupport = true;
+			REQUIRE( SJ_QueueActorWeight( map, w ) );
+			REQUIRE( SJ_StepColliders( map, nullptr, 0, 60.0f, frame, error ) );
+			REQUIRE( frame.numPoses == 1 && !frame.poses[0].sleeping );
+			loadedZ = frame.poses[0].origin[2];
+		}
+		bool asleepAfterLoad = true;
+		REQUIRE( SJ_QueryRigidAsleep( edit.serial, asleepAfterLoad ) && !asleepAfterLoad );
+		REQUIRE( loadedZ < unloadedZ - 6.0f );
+
+		SJ_SetFluidQueryCallback( map, nullptr, nullptr );
+		REQUIRE( SJ_FreeMap() );
+	}
+
+	// 3. Tilted wooden plank righting (NM-6) + edge-on vs broadside anisotropic drag (NM-9).
+	{
+		sjShapeRef_t cube{};
+		REQUIRE( LoadFloorMap( cube ) );
+		const unsigned map = cube.map;
+		sjShapeRef_t plankShape{};
+		REQUIRE( SJ_TraceCollider( map, MakeBoxTrace( 24.0f, 8.0f, 2.0f ), plankShape, error ) && SJ_CanSimulate( plankShape ) );
+
+		fluidState_t fluid{};
+		fluid.surfaceZ = 64.0f;
+		fluid.relDensity = 1.0f;
+		SJ_SetFluidQueryCallback( map, TestFluidQuery, &fluid );
+
+		// Part A: 48x16x4 u plank (55 lb, ~half submerged) tilted 45 deg around Y rights itself flat.
+		sjRigidInput_t rPlank{};
+		rPlank.mass = 55.0f;
+		rPlank.inertia[0][0] = 55.0f * ( 16.0f * 16.0f + 4.0f * 4.0f ) / 12.0f;
+		rPlank.inertia[1][1] = 55.0f * ( 48.0f * 48.0f + 4.0f * 4.0f ) / 12.0f;
+		rPlank.inertia[2][2] = 55.0f * ( 48.0f * 48.0f + 16.0f * 16.0f ) / 12.0f;
+		rPlank.gravity[2] = -1066.0f;
+		rPlank.mask = 3u;
+
+		auto plankEdit = PlaceCube( plankShape, 1, &rPlank, 64.0f );
+		const float c45 = std::cos( 0.78539816f );
+		const float s45 = std::sin( 0.78539816f );
+		plankEdit.axis[0][0] =  c45; plankEdit.axis[0][2] = -s45;
+		plankEdit.axis[2][0] =  s45; plankEdit.axis[2][2] =  c45;
+		REQUIRE( SJ_UpdateColliders( map, &plankEdit, 1, 60.0f, error ) );
+
+		sjRigidFrame_t frame{};
+		float finalUpZ = 0.0f;
+		for ( int t = 0; t < 180; ++t )
+		{
+			REQUIRE( SJ_StepColliders( map, nullptr, 0, 60.0f, frame, error ) );
+			if ( frame.numPoses > 0 ) finalUpZ = std::abs( frame.poses[0].axis[2][2] );
+		}
+		REQUIRE( finalUpZ > 0.96f );
+		SJ_SetFluidQueryCallback( map, nullptr, nullptr );
+		REQUIRE( SJ_FreeMap() );
+
+		// Part B: Fully submerged neutrally buoyant planks moving edge-on vs broadside in +X.
+		REQUIRE( LoadFloorMap( cube ) );
+		const unsigned map2 = cube.map;
+		REQUIRE( SJ_TraceCollider( map2, MakeBoxTrace( 24.0f, 8.0f, 2.0f ), plankShape, error ) );
+		fluid.surfaceZ = 160.0f;
+		SJ_SetFluidQueryCallback( map2, TestFluidQuery, &fluid );
+
+		sjRigidInput_t rEdge = rPlank;
+		rEdge.mass = 111.0f;
+		rEdge.inertia[0][0] = 111.0f * ( 16.0f * 16.0f + 4.0f * 4.0f ) / 12.0f;
+		rEdge.inertia[1][1] = 111.0f * ( 48.0f * 48.0f + 4.0f * 4.0f ) / 12.0f;
+		rEdge.inertia[2][2] = 111.0f * ( 48.0f * 48.0f + 16.0f * 16.0f ) / 12.0f;
+		rEdge.linear[0] = 150.0f;
+		sjRigidInput_t rBroad = rEdge;
+
+		sjColliderEdit_t drags[2] = {
+			PlaceCube( plankShape, 1, &rEdge, 64.0f ),
+			PlaceCube( plankShape, 2, &rBroad, 64.0f )
+		};
+		drags[0].origin[1] = -64.0f;
+		drags[1].origin[1] =  64.0f;
+		// Rotate plank 2 by 90 deg around Y so its wide 48x16 face meets the +X flow broadside.
+		drags[1].axis[0][0] =  0.0f; drags[1].axis[0][2] = -1.0f;
+		drags[1].axis[2][0] =  1.0f; drags[1].axis[2][2] =  0.0f;
+		REQUIRE( SJ_UpdateColliders( map2, drags, 2, 60.0f, error ) );
+
+		float edgeX = 0.0f, broadX = 0.0f;
+		for ( int t = 0; t < 30; ++t )
+		{
+			REQUIRE( SJ_StepColliders( map2, nullptr, 0, 60.0f, frame, error ) );
+			for ( unsigned i = 0; i < frame.numPoses; ++i )
+			{
+				if ( frame.poses[i].serial == drags[0].serial ) edgeX = frame.poses[i].origin[0];
+				if ( frame.poses[i].serial == drags[1].serial ) broadX = frame.poses[i].origin[0];
+			}
+		}
+		REQUIRE( edgeX > broadX * 1.5f );
+
+		SJ_SetFluidQueryCallback( map2, nullptr, nullptr );
+		REQUIRE( SJ_FreeMap() );
+	}
+
+	return true;
+}
 }
 
 int main()
@@ -546,6 +781,7 @@ int main()
 	if ( !TestCurrentPushFromRest() ) return 1;
 	if ( !TestLightPropAddedMassStability() ) return 1;
 	if ( !TestBuoyancySaveRestoreParityAndMultiFloaterSleep() ) return 1;
+	if ( !TestHollowVesselRightingAndExternalLoad() ) return 1;
 	std::printf( "sj_buoyancy_tests: all passed\n" );
 	return 0;
 }

@@ -82,7 +82,7 @@ bool SJ_LoadMapEx( const sjMapInput_t& input, int concurrency, unsigned maxBodie
 		return false;
 	}
 	error = "physics world";
-	if ( !next->world.Init( *next->runtime, maxBodies ) ) return false;
+	if ( !next->world.Init( *next->runtime, maxBodies, true ) ) return false;
 	if ( next->mesh.Shape() )
 	{
 		error = "static body";
@@ -544,6 +544,16 @@ void SJ_SetFluidQueryCallback( unsigned map, sjFluidQueryFn_t fn, void* user )
 	}
 }
 
+void SJ_SetFluidQueryStamp( unsigned map, std::uint64_t stamp )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	if ( active && active->stats.generation == map )
+	{
+		active->entities.SetFluidQueryStamp( stamp );
+	}
+}
+
 void SJ_SeedFluidSleepState( unsigned map )
 {
 	std::lock_guard<std::mutex> guard( owner );
@@ -552,4 +562,21 @@ void SJ_SeedFluidSleepState( unsigned map )
 	{
 		active->entities.SeedFluidSleepState( active->world.physics );
 	}
+}
+
+bool SJ_GetRagdollDefPartMasses( unsigned map, unsigned defIndex, float* outMassesLb, unsigned maxParts, unsigned& outCount )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	outCount = 0;
+	if ( !active || active->stats.generation != map ) return false;
+	return active->entities.Ragdolls().GetDefPartMasses( defIndex, outMassesLb, maxParts, outCount );
+}
+
+bool SJ_SetRagdollPartMass( unsigned map, unsigned handle, int partIdx, float massLb )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	if ( !active || active->stats.generation != map ) return false;
+	return active->entities.Ragdolls().SetPartMass( active->world.physics, handle, partIdx, massLb );
 }

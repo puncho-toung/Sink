@@ -64,6 +64,7 @@ idAF::idAF()
 	hasBindConstraints = false;
 	lastSJPoseSerial = 0;
 	clipsWithdrawnForSJRestore = false;
+	savedSJBackend = -1;
 }
 
 /*
@@ -101,6 +102,7 @@ void idAF::Save( idSaveGame* savefile ) const
 	savefile->WriteBool( isLoaded );
 	savefile->WriteBool( isActive );
 	savefile->WriteStaticObject( physicsObj );
+	savefile->WriteSignedChar( static_cast<signed char>( sjPhysics != NULL ? 1 : 0 ) );
 }
 
 /*
@@ -117,6 +119,7 @@ void idAF::Restore( idRestoreGame* savefile )
 	}
 	lastSJPoseSerial = 0;
 	clipsWithdrawnForSJRestore = false;
+	savedSJBackend = -1;
 
 	savefile->ReadObject( reinterpret_cast<idClass*&>( self ) );
 	savefile->ReadString( name );
@@ -142,6 +145,17 @@ void idAF::Restore( idRestoreGame* savefile )
 	}
 
 	savefile->ReadStaticObject( physicsObj );
+
+	if( savefile->GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V6 )
+	{
+		signed char backend = -1;
+		savefile->ReadSignedChar( backend );
+		savedSJBackend = static_cast<int8>( backend );
+	}
+	else
+	{
+		savedSJBackend = -1;
+	}
 
 	if( self )
 	{
@@ -179,7 +193,30 @@ bool idAF::WithdrawAFClipsForSJRestore()
 	}
 
 	const idDeclAF* file = static_cast<const idDeclAF*>( declManager->FindType( DECL_AF, name, false ) );
-	if( !idPhysics_SJRagdoll::IsEligible( self, file, physicsObj, hasBindConstraints ) )
+	bool wantSJ = false;
+	if( savedSJBackend == 0 )
+	{
+		wantSJ = false;
+	}
+	else if( savedSJBackend == 1 )
+	{
+		wantSJ = idPhysics_SJRagdoll::IsEligible( self, file, physicsObj, hasBindConstraints, true, true );
+	}
+	else
+	{
+		// Pre-1443 legacy save: preserve native AFs that already have SJ_PROXY records in pendingBlob.
+		if( SJ_SavedBlobHasProxyForEntity( self ) )
+		{
+			wantSJ = false;
+		}
+		else
+		{
+			wantSJ = idPhysics_SJRagdoll::IsEligible( self, file, physicsObj, hasBindConstraints, true, false );
+		}
+		savedSJBackend = wantSJ ? 1 : 0;
+	}
+
+	if( !wantSJ )
 	{
 		return false;
 	}
@@ -220,7 +257,22 @@ bool idAF::RestoreSJRagdoll()
 	};
 
 	const idDeclAF* file = static_cast<const idDeclAF*>( declManager->FindType( DECL_AF, name, false ) );
-	if( !idPhysics_SJRagdoll::IsEligible( self, file, physicsObj, hasBindConstraints ) )
+	bool wantSJ = false;
+	if( savedSJBackend == 0 )
+	{
+		wantSJ = false;
+	}
+	else if( savedSJBackend == 1 )
+	{
+		wantSJ = idPhysics_SJRagdoll::IsEligible( self, file, physicsObj, hasBindConstraints, true, true );
+	}
+	else
+	{
+		wantSJ = !SJ_SavedBlobHasProxyForEntity( self ) &&
+				 idPhysics_SJRagdoll::IsEligible( self, file, physicsObj, hasBindConstraints, true, false );
+	}
+
+	if( !wantSJ )
 	{
 		restoreNativeClipsIfWithdrawn();
 		return false;
@@ -260,14 +312,12 @@ bool idAF::RestoreSJRagdoll()
 idAF::EnsureClientPoseActive
 ================
 */
-bool idAF::EnsureClientPoseActive()
+bool idAF::EnsureClientPoseActive( bool solidClips )
 {
 	if( !IsLoaded() )
 	{
 		return false;
 	}
-	lastSJPoseSerial = 0;
-	restStartTime = -1;
 	if( sjPhysics != NULL )
 	{
 		if( self != NULL && self->GetPhysics() != sjPhysics )
@@ -279,6 +329,8 @@ bool idAF::EnsureClientPoseActive()
 	}
 	if( !isActive )
 	{
+		lastSJPoseSerial = 0;
+		restStartTime = -1;
 		if( animator != NULL )
 		{
 			animator->ClearAllAnims( gameLocal.time, 0 );
@@ -288,8 +340,16 @@ bool idAF::EnsureClientPoseActive()
 		{
 			self->SetPhysics( &physicsObj );
 		}
-		physicsObj.EnableClip();
-		physicsObj.UpdateClipModels();
+		if( solidClips )
+		{
+			physicsObj.EnableClip();
+			physicsObj.UpdateClipModels();
+		}
+		else
+		{
+			physicsObj.DisableClip();
+			physicsObj.UnlinkClip();
+		}
 		isActive = true;
 	}
 	else if( self != NULL && self->GetPhysics() != &physicsObj )
@@ -1588,14 +1648,15 @@ void idAF::StartFromCurrentPose( int inheritVelocityTime, const idVec3& actorVel
 
 	physicsObj.UpdateClipModels();
 
-	const idDeclAF* file = static_cast<const idDeclAF*>( declManager->FindType( DECL_AF, name, false ) );
-	const bool isEligible = idPhysics_SJRagdoll::IsEligible( self, file, physicsObj, hasBindConstraints );
-	if( !isEligible )
+	if( TestSolid() )
 	{
-		TestSolid();
+		physicsObj.UpdateClipModels();
 	}
 
-	Start( file, isEligible ? 1 : 0, isEligible );
+	const idDeclAF* file = static_cast<const idDeclAF*>( declManager->FindType( DECL_AF, name, false ) );
+	const bool isEligible = idPhysics_SJRagdoll::IsEligible( self, file, physicsObj, hasBindConstraints );
+
+	Start( file, isEligible ? 1 : 0, false );
 
 	UpdateAnimation();
 
@@ -1652,7 +1713,9 @@ void idAF::Stop()
 	}
 	lastSJPoseSerial = 0;
 	clipsWithdrawnForSJRestore = false;
+	savedSJBackend = -1;
 	// disable the articulated figure for collision detection
+	physicsObj.ResetSnapshotInterpolation();
 	physicsObj.UnlinkClip();
 	isActive = false;
 }

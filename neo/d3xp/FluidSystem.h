@@ -207,6 +207,9 @@ struct sjFluidSample_t
 	uint32_t			bodyId				= 0u;
 	uint32_t			bodyGen				= 0u;
 	uint32_t			layerBodyId[SJ_NUM_LIQUID_ELEMS]{};
+	float				wetFraction			= 1.0f;
+	idVec2				wetCentroidXY		= vec2_zero;
+	bool				hasWetCentroid		= false;
 };
 
 // Read-only visual cell record exported per tile for FluidVisuals.cpp.
@@ -293,6 +296,14 @@ void						SJ_FluidClearCapturedBrushes();
 void						SJ_FluidInitMap( const idVec3& activeCenter );
 void						SJ_FluidShutdownMap();
 bool						SJ_FluidHasAnyActiveOrWetState();
+bool						SJ_FluidHasAnyWetState();
+bool						SJ_FluidHasAnySmoke();
+uint32_t					SJ_FluidGetSimChangeStamp();
+uint64_t					SJ_FluidGetSnapshotPublishCount();
+bool						SJ_FluidGetLastSteppedBounds( idBounds& outBounds );
+bool						SJ_FluidHasWetCellNearBounds( const idBounds& worldBounds );
+void						SJ_FluidRebindRestoredDamSerials( const sjFluidDamBox_t* dams, int count );
+void						SJ_FluidInvalidateStaticGeometry( const idBounds& worldBounds );
 uint32_t					SJ_FluidGetVisualChangeStamp();
 bool						SJ_FluidGetActiveWorldBounds( idBounds& outBounds );
 

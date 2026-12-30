@@ -49,7 +49,11 @@ constexpr int		SJ_FLUID_SAVE_VERSION		= 1;
 sjFluidSimState_t		s_liveSim;
 sjFluidSimState_t*		s_activeSim = &s_liveSim;
 std::atomic<bool>		s_liveHasActiveOrWetState{ false };
+std::atomic<bool>		s_liveHasWetState{ false };
+std::atomic<bool>		s_liveHasSmoke{ false };
 std::atomic<uint32_t>	s_liveVisualChangeStamp{ 0u };
+std::atomic<uint32_t>	s_liveSimChangeStamp{ 0u };
+std::atomic<uint64_t>	s_liveSnapshotPublishCount{ 0ull };
 
 ID_INLINE void SJ_BumpVisualStamp( sjFluidSimState_t* sim )
 {
@@ -61,6 +65,112 @@ ID_INLINE void SJ_BumpVisualStamp( sjFluidSimState_t* sim )
 			s_liveVisualChangeStamp.store( sim->visualChangeStamp, std::memory_order_release );
 		}
 	}
+}
+
+ID_INLINE void SJ_BumpSimChangeStamp( sjFluidSimState_t* sim )
+{
+	if( sim != NULL )
+	{
+		sim->simChangeStamp++;
+		if( sim == &s_liveSim )
+		{
+			s_liveSimChangeStamp.store( sim->simChangeStamp, std::memory_order_release );
+		}
+	}
+}
+
+ID_INLINE void SJ_InvalidateDamSpatialIndex( sjFluidSimState_t* sim )
+{
+	if( sim != NULL )
+	{
+		sim->damSpatialStamp++;
+		if( sim->damSpatialStamp == 0u )
+		{
+			sim->damSpatialStamp = 1u;
+		}
+	}
+}
+
+ID_INLINE void SJ_AddTileSteppedBounds( sjFluidSimState_t* sim, const sjFluidTile_t* tile )
+{
+	if( sim == NULL || tile == NULL )
+	{
+		return;
+	}
+	const float tileDimU = float( SJ_FLUID_TILE_DIM ) * SJ_FLUID_CELL_SIZE;
+	const float minX = float( tile->tileX ) * tileDimU - SJ_FLUID_CELL_SIZE;
+	const float minY = float( tile->tileY ) * tileDimU - SJ_FLUID_CELL_SIZE;
+	sim->pendingSteppedBounds.AddPoint( idVec3( minX, minY, -16384.0f ) );
+	sim->pendingSteppedBounds.AddPoint( idVec3( minX + tileDimU + 2.0f * SJ_FLUID_CELL_SIZE, minY + tileDimU + 2.0f * SJ_FLUID_CELL_SIZE, 16384.0f ) );
+}
+
+ID_INLINE void SJ_AddCellSteppedBounds( sjFluidSimState_t* sim, int cx, int cy, float minZ, float maxZ )
+{
+	if( sim == NULL )
+	{
+		return;
+	}
+	const float minX = float( cx - 1 ) * SJ_FLUID_CELL_SIZE;
+	const float minY = float( cy - 1 ) * SJ_FLUID_CELL_SIZE;
+	sim->pendingSteppedBounds.AddPoint( idVec3( minX, minY, minZ - 16.0f ) );
+	sim->pendingSteppedBounds.AddPoint( idVec3( minX + 3.0f * SJ_FLUID_CELL_SIZE, minY + 3.0f * SJ_FLUID_CELL_SIZE, maxZ + 16.0f ) );
+}
+
+void SJ_EnsureTileDamSlices( sjFluidSimState_t* sim )
+{
+	if( sim == NULL )
+	{
+		return;
+	}
+	if( sim->dynamicDams.Num() == 0 )
+	{
+		if( sim->builtDamSpatialStamp != sim->damSpatialStamp )
+		{
+			sim->tileDamIndices.SetNum( 0 );
+			for( int ti = 0; ti < sim->tiles.Num(); ++ti )
+			{
+				sjFluidTile_t* t = sim->tiles[ti];
+				t->damSliceStart = 0u;
+				t->damSliceCount = 0u;
+				t->damSpatialStamp = sim->damSpatialStamp;
+			}
+			sim->builtDamSpatialStamp = sim->damSpatialStamp;
+		}
+		return;
+	}
+	if( sim->builtDamSpatialStamp == sim->damSpatialStamp )
+	{
+		return;
+	}
+
+	sim->tileDamIndices.SetNum( 0 );
+	const float tileDimU = float( SJ_FLUID_TILE_DIM ) * SJ_FLUID_CELL_SIZE;
+	const int numDams = sim->dynamicDams.Num();
+	for( int ti = 0; ti < sim->tiles.Num(); ++ti )
+	{
+		sjFluidTile_t* t = sim->tiles[ti];
+		const float minX = float( t->tileX ) * tileDimU - SJ_FLUID_CELL_SIZE;
+		const float maxX = float( t->tileX + 1 ) * tileDimU + SJ_FLUID_CELL_SIZE;
+		const float minY = float( t->tileY ) * tileDimU - SJ_FLUID_CELL_SIZE;
+		const float maxY = float( t->tileY + 1 ) * tileDimU + SJ_FLUID_CELL_SIZE;
+
+		t->damSliceStart = uint32_t( sim->tileDamIndices.Num() );
+		if( maxX >= sim->dynamicDamsUnion[0].x && minX <= sim->dynamicDamsUnion[1].x &&
+			maxY >= sim->dynamicDamsUnion[0].y && minY <= sim->dynamicDamsUnion[1].y )
+		{
+			for( int i = 0; i < numDams; ++i )
+			{
+				const idBounds& db = sim->dynamicDams[i].worldBounds;
+				if( db[1].x >= minX && db[0].x <= maxX && db[1].y >= minY && db[0].y <= maxY )
+				{
+					sim->tileDamIndices.Append( i );
+				}
+			}
+		}
+		t->damSliceCount = uint32_t( sim->tileDamIndices.Num() ) - t->damSliceStart;
+		t->damSpatialStamp = sim->damSpatialStamp;
+	}
+	sim->builtDamSpatialStamp = sim->damSpatialStamp;
 }
 
 // ---------------------------------------------------------------------------
@@ -195,6 +305,16 @@ sjFluidTile_t* SJ_GetOrCreateTile( sjFluidSimState_t* sim, int tileX, int tileY 
 		sim->tileHashSlots[int( idx )].tileY = tileY;
 		sim->tileHashSlots[int( idx )].tileIdx = newIdx;
 	}
+	if( sim->dynamicDams.Num() > 0 )
+	{
+		SJ_InvalidateDamSpatialIndex( sim );
+	}
+	else
+	{
+		tile->damSliceStart = 0u;
+		tile->damSliceCount = 0u;
+		tile->damSpatialStamp = sim->damSpatialStamp;
+	}
 	return tile;
 }
 
@@ -243,11 +363,11 @@ void SJ_BumpCellAndBorderVisualStamps( sjFluidSimState_t* sim, int cx, int cy )
 	}
 }
 
-void SJ_WakeBoundsTiles( sjFluidSimState_t* sim, const idBounds& b )
+bool SJ_WakeBoundsTiles( sjFluidSimState_t* sim, const idBounds& b )
 {
 	if( b.IsCleared() )
 	{
-		return;
+		return false;
 	}
 	const int minCx = SJ_FloorCell( b[0].x - SJ_FLUID_CELL_SIZE );
 	const int maxCx = SJ_FloorCell( b[1].x + SJ_FLUID_CELL_SIZE );
@@ -257,6 +377,7 @@ void SJ_WakeBoundsTiles( sjFluidSimState_t* sim, const idBounds& b )
 	const int maxTx = SJ_FloorDiv16( maxCx );
 	const int minTy = SJ_FloorDiv16( minCy );
 	const int maxTy = SJ_FloorDiv16( maxCy );
+	bool wokeAny = false;
 	for( int ty = minTy; ty <= maxTy; ++ty )
 	{
 		for( int tx = minTx; tx <= maxTx; ++tx )
@@ -266,9 +387,21 @@ void SJ_WakeBoundsTiles( sjFluidSimState_t* sim, const idBounds& b )
 			{
 				t->sleeping = false;
 				t->calmTicks = 0;
+				t->cachedSnapValid = false;
+				for( int c = 0; c < SJ_FLUID_TILE_COLS; ++c )
+				{
+					sjFluidColumn_t& col = t->cols[c];
+					for( int si = 0; si < col.numSpans; ++si )
+					{
+						col.spans[si].lastBlockedFaceMask = 0u;
+					}
+				}
+				SJ_AddTileSteppedBounds( sim, t );
+				wokeAny = true;
 			}
 		}
 	}
+	return wokeAny;
 }
 
 // ---------------------------------------------------------------------------
@@ -791,7 +924,7 @@ bool SJ_TraceStaticHorizontalHit(
 void SJ_EnsureStaticFaceSampled(
 	const sjFluidSimState_t* sim,
 	sjFluidSpan_t& srcSpan,
-	const sjFluidSpan_t* dstSpan,
+	sjFluidSpan_t* dstSpan,
 	int cx,
 	int cy,
 	int nx,
@@ -809,6 +942,10 @@ void SJ_EnsureStaticFaceSampled(
 	}
 	srcSpan.staticFaceSampledMask |= bit;
 
+	const int oppDir = dir ^ 1;
+	const uint8_t oppBit = static_cast<uint8_t>( 1u << oppDir );
+	const bool mirrorDst = ( ( dstSpan->staticFaceSampledMask & oppBit ) == 0u );
+
 	const float loFloor = Max( srcSpan.floorZ, dstSpan->floorZ );
 	const float hiCeil = Min( srcSpan.ceilingZ, dstSpan->ceilingZ );
 	srcSpan.staticFaceSillZ[dir] = loFloor;
@@ -817,6 +954,14 @@ void SJ_EnsureStaticFaceSampled(
 		srcSpan.staticFaceBlockedMask |= bit;
 		srcSpan.staticFaceMidBlockedMask |= bit;
 		srcSpan.staticFaceHighBlockedMask |= bit;
+		if( mirrorDst )
+		{
+			dstSpan->staticFaceSampledMask |= oppBit;
+			dstSpan->staticFaceBlockedMask |= oppBit;
+			dstSpan->staticFaceMidBlockedMask |= oppBit;
+			dstSpan->staticFaceHighBlockedMask |= oppBit;
+			dstSpan->staticFaceSillZ[oppDir] = loFloor;
+		}
 		return;
 	}
 	const float zLow = Min( loFloor + 2.0f, hiCeil - 0.5f );
@@ -877,6 +1022,15 @@ void SJ_EnsureStaticFaceSampled(
 		}
 		srcSpan.staticFaceSillZ[dir] = hi;
 	}
+
+	if( mirrorDst )
+	{
+		dstSpan->staticFaceSampledMask |= oppBit;
+		if( ( srcSpan.staticFaceBlockedMask & bit ) != 0u ) dstSpan->staticFaceBlockedMask |= oppBit;
+		if( ( srcSpan.staticFaceMidBlockedMask & bit ) != 0u ) dstSpan->staticFaceMidBlockedMask |= oppBit;
+		if( ( srcSpan.staticFaceHighBlockedMask & bit ) != 0u ) dstSpan->staticFaceHighBlockedMask |= oppBit;
+		dstSpan->staticFaceSillZ[oppDir] = srcSpan.staticFaceSillZ[dir];
+	}
 }
 
 bool SJ_EvaluateFaceObstruction(
@@ -889,13 +1043,37 @@ bool SJ_EvaluateFaceObstruction(
 	float wettedTopZ,
 	float& outSillTopZ,
 	sjFluidSpan_t* srcSpan = NULL,
-	const sjFluidSpan_t* dstSpan = NULL,
-	int dir = -1 )
+	sjFluidSpan_t* dstSpan = NULL,
+	int dir = -1,
+	const sjFluidTile_t* srcTile = NULL,
+	bool updateFaceBlockCache = false )
 {
+	auto finish = [&]( bool blocked ) -> bool
+	{
+		if( updateFaceBlockCache && srcSpan != NULL && dir >= 0 && dir < 4 )
+		{
+			const uint8_t bit = static_cast<uint8_t>( 1u << dir );
+			const uint8_t prevMask = srcSpan->lastBlockedFaceMask;
+			if( blocked )
+			{
+				srcSpan->lastBlockedFaceMask |= bit;
+			}
+			else
+			{
+				srcSpan->lastBlockedFaceMask &= static_cast<uint8_t>( ~bit );
+			}
+			if( srcSpan->lastBlockedFaceMask != prevMask && srcTile != NULL )
+			{
+				const_cast<sjFluidTile_t*>( srcTile )->cachedSnapValid = false;
+			}
+		}
+		return blocked;
+	};
+
 	outSillTopZ = wettedBottomZ;
 	if( wettedTopZ <= wettedBottomZ + 0.25f )
 	{
-		return true;
+		return finish( true );
 	}
 
 	float openBot = wettedBottomZ;
@@ -912,7 +1090,7 @@ bool SJ_EvaluateFaceObstruction(
 		{
 			if( ( srcSpan->staticFaceBlockedMask & bit ) != 0u )
 			{
-				return true;
+				return finish( true );
 			}
 			if( srcSpan->staticFaceSillZ[dir] > openBot )
 			{
@@ -930,12 +1108,12 @@ bool SJ_EvaluateFaceObstruction(
 				}
 				else if( ( srcSpan->staticFaceHighBlockedMask & bit ) != 0u && openBot >= hiCeil - 20.0f )
 				{
-					return true;
+					return finish( true );
 				}
 			}
 			if( openTop <= openBot + 0.25f )
 			{
-				return true;
+				return finish( true );
 			}
 		}
 	}
@@ -943,76 +1121,83 @@ bool SJ_EvaluateFaceObstruction(
 	const idBounds faceSlab = SJ_MakeFaceBounds( cx, cy, nx, ny, openBot + 0.25f, openTop - 0.25f );
 	if( faceSlab[0].z >= faceSlab[1].z )
 	{
-		return true;
+		return finish( true );
 	}
 
 	float apSillZ = openBot;
 	if( SJ_FluidQueryClosedApertureSill( faceSlab, openBot, openTop, apSillZ ) )
 	{
-		return true;
+		return finish( true );
 	}
 	openBot = Max( openBot, apSillZ );
 	if( openTop <= openBot + 0.25f )
 	{
-		return true;
+		return finish( true );
 	}
 
 	if( sim->dynamicDams.Num() > 0 && sim->dynamicDamsUnion.IntersectsBounds( faceSlab ) )
 	{
-		const float preDamBot = openBot;
-		for( int i = 0; i < sim->dynamicDams.Num(); ++i )
+		const bool useTileSlice = ( srcTile != NULL && srcTile->damSpatialStamp == sim->damSpatialStamp && sim->builtDamSpatialStamp == sim->damSpatialStamp );
+		const int damLoopCount = useTileSlice ? int( srcTile->damSliceCount ) : sim->dynamicDams.Num();
+		if( damLoopCount > 0 )
 		{
-			const idBounds& db = sim->dynamicDams[i].worldBounds;
-			if( db[1].x < faceSlab[0].x || db[0].x > faceSlab[1].x ||
-				db[1].y < faceSlab[0].y || db[0].y > faceSlab[1].y )
+			const float preDamBot = openBot;
+			const int sliceStart = useTileSlice ? int( srcTile->damSliceStart ) : 0;
+			for( int di = 0; di < damLoopCount; ++di )
 			{
-				continue;
+				const int i = useTileSlice ? sim->tileDamIndices[sliceStart + di] : di;
+				const idBounds& db = sim->dynamicDams[i].worldBounds;
+				if( db[1].x < faceSlab[0].x || db[0].x > faceSlab[1].x ||
+					db[1].y < faceSlab[0].y || db[0].y > faceSlab[1].y )
+				{
+					continue;
+				}
+				const float b0 = db[0].z;
+				const float b1 = db[1].z;
+				if( b1 <= openBot + 0.05f || b0 >= openTop - 0.05f )
+				{
+					continue;
+				}
+				if( b0 <= openBot + 2.0f && b1 >= openTop - 0.05f )
+				{
+					return finish( true );
+				}
+				if( b0 <= openBot + 2.0f && b1 < openTop )
+				{
+					openBot = Max( openBot, b1 );
+				}
+				else if( b0 > openBot + 2.0f && b1 >= openTop - 0.05f )
+				{
+					openTop = Min( openTop, b0 );
+				}
+				else
+				{
+					openTop = Min( openTop, b0 );
+				}
+				if( openTop <= openBot + 0.25f )
+				{
+					return finish( true );
+				}
 			}
-			const float b0 = db[0].z;
-			const float b1 = db[1].z;
-			if( b1 <= openBot + 0.05f || b0 >= openTop - 0.05f )
+			if( openBot > preDamBot )
 			{
-				continue;
-			}
-			if( b0 <= openBot + 2.0f && b1 >= openTop - 0.05f )
-			{
-				return true;
-			}
-			if( b0 <= openBot + 2.0f && b1 < openTop )
-			{
-				openBot = Max( openBot, b1 );
-			}
-			else if( b0 > openBot + 2.0f && b1 >= openTop - 0.05f )
-			{
-				openTop = Min( openTop, b0 );
-			}
-			else
-			{
-				openTop = Min( openTop, b0 );
-			}
-			if( openTop <= openBot + 0.25f )
-			{
-				return true;
-			}
-		}
-		if( openBot > preDamBot )
-		{
-			const idBounds reSlab = SJ_MakeFaceBounds( cx, cy, nx, ny, openBot + 0.25f, openTop - 0.25f );
-			float reSill = openBot;
-			if( reSlab[0].z >= reSlab[1].z || SJ_FluidQueryClosedApertureSill( reSlab, openBot, openTop, reSill ) )
-			{
-				return true;
-			}
-			openBot = Max( openBot, reSill );
-			if( openTop <= openBot + 0.25f )
-			{
-				return true;
+				const idBounds reSlab = SJ_MakeFaceBounds( cx, cy, nx, ny, openBot + 0.25f, openTop - 0.25f );
+				float reSill = openBot;
+				if( reSlab[0].z >= reSlab[1].z || SJ_FluidQueryClosedApertureSill( reSlab, openBot, openTop, reSill ) )
+				{
+					return finish( true );
+				}
+				openBot = Max( openBot, reSill );
+				if( openTop <= openBot + 0.25f )
+				{
+					return finish( true );
+				}
 			}
 		}
 	}
 
 	outSillTopZ = openBot;
-	return false;
+	return finish( false );
 }
 
 bool SJ_IsFaceBlocked( const sjFluidSimState_t* sim, int cx, int cy, int nx, int ny, float zBot, float zTop )
@@ -1146,21 +1331,6 @@ sjFluidReactionSpan_t SJ_MakeReactionSpan( sjFluidSpan_t& sp, int cx, int cy )
 // ---------------------------------------------------------------------------
 // Connected Water Body Reconciliation (FS13-FS14)
 // ---------------------------------------------------------------------------
-struct sjBodyNode_t
-{
-	uint64_t		canonKey;
-	sjFluidTile_t*	tile;
-	int				cx;
-	int				cy;
-	int				colIdx;
-	int				spanIdx;
-	sjFluidSpan_t*	span;
-	int64_t			volQ;
-	uint32_t		oldBodyId;
-	uint32_t		oldBodyGen;
-	int				compIdx;
-};
-
 struct sjPrevBodyMeta_t
 {
 	uint32_t	bodyId;
@@ -1181,6 +1351,7 @@ void SJ_ReconcileConnectedBodies( sjFluidSimState_t* sim )
 {
 	sim->bodiesDirty = false;
 	sim->bodyVolumesDirty = false;
+	SJ_EnsureTileDamSlices( sim );
 
 	// Save previous body metadata per element
 	idList<sjPrevBodyMeta_t> prevMeta[SJ_NUM_LIQUID_ELEMS];
@@ -1200,14 +1371,25 @@ void SJ_ReconcileConnectedBodies( sjFluidSimState_t* sim )
 	auto findPrevMeta = [&]( sjFluidElement_t e, uint32_t bid, uint32_t fallbackGen, uint32_t& outGen, int64_t& outPrevVol )
 	{
 		const idList<sjPrevBodyMeta_t>& list = prevMeta[e];
-		for( int i = 0; i < list.Num(); ++i )
+		int lo = 0;
+		int hi = list.Num();
+		while( lo < hi )
 		{
-			if( list[i].bodyId == bid )
+			const int mid = lo + ( ( hi - lo ) >> 1 );
+			if( list[mid].bodyId < bid )
 			{
-				outGen = list[i].generation;
-				outPrevVol = list[i].cellVolumeQ;
-				return;
+				lo = mid + 1;
 			}
+			else
+			{
+				hi = mid;
+			}
+		}
+		if( lo < list.Num() && list[lo].bodyId == bid )
+		{
+			outGen = list[lo].generation;
+			outPrevVol = list[lo].cellVolumeQ;
+			return;
 		}
 		outGen = ( fallbackGen > 0u ) ? fallbackGen : 1u;
 		outPrevVol = 0;
@@ -1224,39 +1406,46 @@ void SJ_ReconcileConnectedBodies( sjFluidSimState_t* sim )
 
 	idList<sjFluidBodyInfo_t> nextBodies;
 
+	// NP-2: Collect all 5 elements' wet nodes in a single pass over sim->tiles into persistent scratch buffers.
 	for( int eInt = 0; eInt < SJ_NUM_LIQUID_ELEMS; ++eInt )
 	{
-		const sjFluidElement_t elem = static_cast<sjFluidElement_t>( eInt );
-		std::vector<sjBodyNode_t> nodes;
-		for( int ti = 0; ti < sim->tiles.Num(); ++ti )
+		sim->scratchElemNodes[eInt].clear();
+	}
+	for( int ti = 0; ti < sim->tiles.Num(); ++ti )
+	{
+		sjFluidTile_t* t = sim->tiles[ti];
+		uint8_t elemMask = 0u;
+		t->cachedTileBodyVolValid = false;
+		for( int colIdx = 0; colIdx < SJ_FLUID_TILE_COLS; ++colIdx )
 		{
-			sjFluidTile_t* t = sim->tiles[ti];
-			for( int colIdx = 0; colIdx < SJ_FLUID_TILE_COLS; ++colIdx )
+			sjFluidColumn_t& col = t->cols[colIdx];
+			if( col.numSpans == 0 )
 			{
-				sjFluidColumn_t& col = t->cols[colIdx];
-				if( col.numSpans == 0 )
+				continue;
+			}
+			const int lx = colIdx & 15;
+			const int ly = colIdx >> 4;
+			const int cx = t->tileX * SJ_FLUID_TILE_DIM + lx;
+			const int cy = t->tileY * SJ_FLUID_TILE_DIM + ly;
+			for( int si = 0; si < col.numSpans; ++si )
+			{
+				sjFluidSpan_t& sp = col.spans[si];
+				if( sp.liquidQ[SJ_ELEM_BLOOD] <= 0 )
 				{
-					continue;
+					sp.bloodSourceDist = 255;
 				}
-				const int lx = colIdx & 15;
-				const int ly = colIdx >> 4;
-				const int cx = t->tileX * SJ_FLUID_TILE_DIM + lx;
-				const int cy = t->tileY * SJ_FLUID_TILE_DIM + ly;
-				for( int si = 0; si < col.numSpans; ++si )
+				const uint64_t canonKey = SJ_MakeCanonicalSpanKey( t->tileX, t->tileY, colIdx, si );
+				for( int eInt = 0; eInt < SJ_NUM_LIQUID_ELEMS; ++eInt )
 				{
-					sjFluidSpan_t& sp = col.spans[si];
-					if( eInt == SJ_ELEM_BLOOD && sp.liquidQ[SJ_ELEM_BLOOD] <= 0 )
-					{
-						sp.bloodSourceDist = 255;
-					}
 					if( sp.liquidQ[eInt] <= 0 )
 					{
 						sp.bodyId[eInt] = 0u;
 						sp.bodyGen[eInt] = 0u;
 						continue;
 					}
+					elemMask |= static_cast<uint8_t>( 1u << eInt );
 					sjBodyNode_t nd;
-					nd.canonKey = SJ_MakeCanonicalSpanKey( t->tileX, t->tileY, colIdx, si );
+					nd.canonKey = canonKey;
 					nd.tile = t;
 					nd.cx = cx;
 					nd.cy = cy;
@@ -1267,11 +1456,17 @@ void SJ_ReconcileConnectedBodies( sjFluidSimState_t* sim )
 					nd.oldBodyId = sp.bodyId[eInt];
 					nd.oldBodyGen = sp.bodyGen[eInt];
 					nd.compIdx = -1;
-					nodes.push_back( nd );
+					sim->scratchElemNodes[eInt].push_back( nd );
 				}
 			}
 		}
+		t->presentElemMask = elemMask;
+	}
 
+	for( int eInt = 0; eInt < SJ_NUM_LIQUID_ELEMS; ++eInt )
+	{
+		const sjFluidElement_t elem = static_cast<sjFluidElement_t>( eInt );
+		std::vector<sjBodyNode_t>& nodes = sim->scratchElemNodes[eInt];
 		const int numNodes = int( nodes.size() );
 		if( numNodes == 0 )
 		{
@@ -1284,14 +1479,15 @@ void SJ_ReconcileConnectedBodies( sjFluidSimState_t* sim )
 			return a.canonKey < b.canonKey;
 		} );
 
-		// Build spatial hash for O(1) neighbor lookup among wet nodes of this element
+		// Build spatial hash for O(1) neighbor lookup among wet nodes of this element (persistent scratch)
 		int hCap = 64;
 		while( hCap < numNodes * 2 )
 		{
 			hCap <<= 1;
 		}
 		const uint32_t hMask = uint32_t( hCap - 1 );
-		std::vector<int> hSlots( size_t( hCap ), -1 );
+		std::vector<int>& hSlots = sim->scratchBodyHashSlots;
+		hSlots.assign( size_t( hCap ), -1 );
 		for( int i = 0; i < numNodes; ++i )
 		{
 			uint32_t h = ( SJ_HashTileCoords( nodes[i].cx, nodes[i].cy ) ^ uint32_t( nodes[i].spanIdx * 2654435761u ) ) & hMask;
@@ -1332,8 +1528,11 @@ void SJ_ReconcileConnectedBodies( sjFluidSimState_t* sim )
 			bool				hasMultipleOld	= false;
 		};
 		std::vector<compData_t> comps;
-		std::vector<int> bfsQueue;
-		bfsQueue.reserve( 256 );
+		std::vector<int>& bfsQueue = sim->scratchBfsQueue;
+		if( bfsQueue.capacity() < 256 )
+		{
+			bfsQueue.reserve( 256 );
+		}
 
 		static const int kDx[4] = { 1, -1, 0, 0 };
 		static const int kDy[4] = { 0, 0, 1, -1 };
@@ -1411,7 +1610,7 @@ void SJ_ReconcileConnectedBodies( sjFluidSimState_t* sim )
 						}
 						const float wettedTop = Min( Max( u.span->SurfaceZ(), nsp.SurfaceZ() ), ovCeil );
 						float dummySill = ovBot;
-						if( SJ_EvaluateFaceObstruction( sim, u.cx, u.cy, nx, ny, ovBot, wettedTop, dummySill, u.span, &nsp, d ) )
+						if( SJ_EvaluateFaceObstruction( sim, u.cx, u.cy, nx, ny, ovBot, wettedTop, dummySill, u.span, &nsp, d, u.tile, true ) )
 						{
 							continue;
 						}
@@ -1427,50 +1626,129 @@ void SJ_ReconcileConnectedBodies( sjFluidSimState_t* sim )
 			comps.push_back( comp );
 		}
 
-		// Map each oldBodyId -> per-component volume contribution to resolve splits & merges
+		// NP-2: O(1) hashed (oldId, compIdx) accumulation & O(1) distinctOldIds + per-oldId contrib linked list
 		struct oldBodyContrib_t
 		{
 			uint32_t	oldId;
 			int			compIdx;
 			int64_t		volQ;
 			uint32_t	oldGen;
+			int			nextForOld;
 		};
 		std::vector<oldBodyContrib_t> contribs;
+		std::vector<uint32_t> distinctOldIds;
+		std::vector<int> oldFirstContrib;
+
+		int contribHashCap = 64;
+		uint32_t contribHashMask = uint32_t( contribHashCap - 1 );
+		std::vector<int> contribHashSlots( size_t( contribHashCap ), -1 );
+
+		auto hashContribKey = []( uint32_t oid, int cIdx ) -> uint32_t
+		{
+			uint64_t k = ( uint64_t( oid ) << 32 ) ^ uint64_t( uint32_t( cIdx ) );
+			k ^= k >> 33;
+			k *= 0xff51afd7ed558ccdull;
+			k ^= k >> 33;
+			return uint32_t( k );
+		};
+
+		int oldHashCap = 64;
+		uint32_t oldHashMask = uint32_t( oldHashCap - 1 );
+		std::vector<int> oldHashSlots( size_t( oldHashCap ), -1 );
+
+		auto hashOldId = []( uint32_t oid ) -> uint32_t
+		{
+			uint32_t h = oid * 2654435761u;
+			h ^= h >> 16;
+			return h;
+		};
+
+		auto findOrInsertOldIdx = [&]( uint32_t oid ) -> int
+		{
+			if( int( distinctOldIds.size() + 1 ) * 2 > oldHashCap )
+			{
+				oldHashCap <<= 1;
+				oldHashMask = uint32_t( oldHashCap - 1 );
+				oldHashSlots.assign( size_t( oldHashCap ), -1 );
+				for( int oi = 0; oi < int( distinctOldIds.size() ); ++oi )
+				{
+					uint32_t slot = hashOldId( distinctOldIds[oi] ) & oldHashMask;
+					while( oldHashSlots[slot] >= 0 )
+					{
+						slot = ( slot + 1u ) & oldHashMask;
+					}
+					oldHashSlots[slot] = oi;
+				}
+			}
+			uint32_t slot = hashOldId( oid ) & oldHashMask;
+			while( oldHashSlots[slot] >= 0 )
+			{
+				const int oi = oldHashSlots[slot];
+				if( distinctOldIds[oi] == oid )
+				{
+					return oi;
+				}
+				slot = ( slot + 1u ) & oldHashMask;
+			}
+			const int newOi = int( distinctOldIds.size() );
+			distinctOldIds.push_back( oid );
+			oldFirstContrib.push_back( -1 );
+			oldHashSlots[slot] = newOi;
+			return newOi;
+		};
+
 		for( int i = 0; i < numNodes; ++i )
 		{
-			if( nodes[i].oldBodyId == 0u )
+			const uint32_t oid = nodes[i].oldBodyId;
+			if( oid == 0u )
 			{
 				continue;
 			}
-			bool found = false;
-			for( size_t k = 0; k < contribs.size(); ++k )
+			const int cIdx = nodes[i].compIdx;
+			if( int( contribs.size() + 1 ) * 2 > contribHashCap )
 			{
-				if( contribs[k].oldId == nodes[i].oldBodyId && contribs[k].compIdx == nodes[i].compIdx )
+				contribHashCap <<= 1;
+				contribHashMask = uint32_t( contribHashCap - 1 );
+				contribHashSlots.assign( size_t( contribHashCap ), -1 );
+				for( int ci = 0; ci < int( contribs.size() ); ++ci )
 				{
-					contribs[k].volQ += nodes[i].volQ;
-					found = true;
-					break;
+					uint32_t slot = hashContribKey( contribs[ci].oldId, contribs[ci].compIdx ) & contribHashMask;
+					while( contribHashSlots[slot] >= 0 )
+					{
+						slot = ( slot + 1u ) & contribHashMask;
+					}
+					contribHashSlots[slot] = ci;
 				}
 			}
-			if( !found )
+			uint32_t slot = hashContribKey( oid, cIdx ) & contribHashMask;
+			int foundK = -1;
+			while( contribHashSlots[slot] >= 0 )
 			{
+				const int k = contribHashSlots[slot];
+				if( contribs[k].oldId == oid && contribs[k].compIdx == cIdx )
+				{
+					foundK = k;
+					break;
+				}
+				slot = ( slot + 1u ) & contribHashMask;
+			}
+			if( foundK >= 0 )
+			{
+				contribs[foundK].volQ += nodes[i].volQ;
+			}
+			else
+			{
+				const int oi = findOrInsertOldIdx( oid );
+				const int newK = int( contribs.size() );
 				oldBodyContrib_t c;
-				c.oldId = nodes[i].oldBodyId;
-				c.compIdx = nodes[i].compIdx;
+				c.oldId = oid;
+				c.compIdx = cIdx;
 				c.volQ = nodes[i].volQ;
 				c.oldGen = nodes[i].oldBodyGen;
+				c.nextForOld = oldFirstContrib[oi];
+				oldFirstContrib[oi] = newK;
 				contribs.push_back( c );
-			}
-		}
-
-		// For each distinct oldId, find which single component owns the largest share (tie-breaker: lowest minCanonKey)
-		// and whether oldId split across > 1 component.
-		std::vector<uint32_t> distinctOldIds;
-		for( size_t k = 0; k < contribs.size(); ++k )
-		{
-			if( std::find( distinctOldIds.begin(), distinctOldIds.end(), contribs[k].oldId ) == distinctOldIds.end() )
-			{
-				distinctOldIds.push_back( contribs[k].oldId );
+				contribHashSlots[slot] = newK;
 			}
 		}
 
@@ -1519,12 +1797,8 @@ void SJ_ReconcileConnectedBodies( sjFluidSimState_t* sim )
 				uint32_t bestOldGen = 1u;
 				int appearCount = 0;
 
-				for( size_t k = 0; k < contribs.size(); ++k )
+				for( int k = oldFirstContrib[oi]; k >= 0; k = contribs[k].nextForOld )
 				{
-					if( contribs[k].oldId != oid )
-					{
-						continue;
-					}
 					appearCount++;
 					const int ci = contribs[k].compIdx;
 					if( compDone[ci] )
@@ -1790,7 +2064,36 @@ void SJ_RefreshBodyVolumesOnly( sjFluidSimState_t* sim )
 
 	for( int ti = 0; ti < sim->tiles.Num(); ++ti )
 	{
-		const sjFluidTile_t* t = sim->tiles[ti];
+		sjFluidTile_t* t = sim->tiles[ti];
+		if( t->sleeping && t->cachedTileBodyVolValid && t->cachedTileBodyVolStamp == t->visualStamp )
+		{
+			for( size_t k = 0; k < t->cachedTileBodyVols.size(); ++k )
+			{
+				const sjTileBodyVolEntry_t& te = t->cachedTileBodyVols[k];
+				const int bi = findBodyIdx( te.bodyId, static_cast<sjFluidElement_t>( te.elem ) );
+				if( bi >= 0 )
+				{
+					sjFluidBodyInfo_t& b = sim->bodies[bi];
+					b.cellVolumeQ += te.volQ;
+					b.totalVolumeQ += te.volQ;
+					b.cellCount += te.cellCount;
+					b.meanSurfaceZ += float( te.sumSurfZ );
+					if( !te.bounds.IsCleared() )
+					{
+						b.worldBounds.AddBounds( te.bounds );
+					}
+				}
+			}
+			continue;
+		}
+
+		const bool buildSleepCache = t->sleeping;
+		if( buildSleepCache )
+		{
+			t->cachedTileBodyVols.clear();
+		}
+		uint8_t tileElemMask = 0u;
+
 		for( int colIdx = 0; colIdx < SJ_FLUID_TILE_COLS; ++colIdx )
 		{
 			const sjFluidColumn_t& col = t->cols[colIdx];
@@ -1811,6 +2114,8 @@ void SJ_RefreshBodyVolumesOnly( sjFluidSimState_t* sim )
 				{
 					if( sp.liquidQ[e] > 0 && sp.bodyId[e] > 0u )
 					{
+						tileElemMask |= static_cast<uint8_t>( 1u << e );
+						const idBounds cellB( idVec3( wx0, wy0, crustZ ), idVec3( wx0 + SJ_FLUID_CELL_SIZE, wy0 + SJ_FLUID_CELL_SIZE, surfZ ) );
 						const int bi = findBodyIdx( sp.bodyId[e], static_cast<sjFluidElement_t>( e ) );
 						if( bi >= 0 )
 						{
@@ -1823,11 +2128,49 @@ void SJ_RefreshBodyVolumesOnly( sjFluidSimState_t* sim )
 								b.activeCellCount++;
 							}
 							b.meanSurfaceZ += surfZ;
-							b.worldBounds.AddBounds( idBounds( idVec3( wx0, wy0, crustZ ), idVec3( wx0 + SJ_FLUID_CELL_SIZE, wy0 + SJ_FLUID_CELL_SIZE, surfZ ) ) );
+							b.worldBounds.AddBounds( cellB );
+						}
+						if( buildSleepCache )
+						{
+							bool foundCache = false;
+							for( size_t k = 0; k < t->cachedTileBodyVols.size(); ++k )
+							{
+								sjTileBodyVolEntry_t& te = t->cachedTileBodyVols[k];
+								if( te.bodyId == sp.bodyId[e] && te.elem == uint8_t( e ) )
+								{
+									te.volQ += sp.liquidQ[e];
+									te.cellCount++;
+									te.sumSurfZ += double( surfZ );
+									te.bounds.AddBounds( cellB );
+									foundCache = true;
+									break;
+								}
+							}
+							if( !foundCache )
+							{
+								sjTileBodyVolEntry_t te;
+								te.bodyId = sp.bodyId[e];
+								te.elem = uint8_t( e );
+								te.volQ = sp.liquidQ[e];
+								te.cellCount = 1;
+								te.sumSurfZ = double( surfZ );
+								te.bounds = cellB;
+								t->cachedTileBodyVols.push_back( te );
+							}
 						}
 					}
 				}
 			}
+		}
+		t->presentElemMask = tileElemMask;
+		if( buildSleepCache )
+		{
+			t->cachedTileBodyVolStamp = t->visualStamp;
+			t->cachedTileBodyVolValid = true;
+		}
+		else
+		{
+			t->cachedTileBodyVolValid = false;
 		}
 	}
 
@@ -1886,12 +2229,18 @@ void SJ_BuildSnapSpan( const sjFluidSpan_t& sp, int simTimeMs, sjFluidSnapSpan_t
 		dst.gasPlumeZ[g] = sp.gasPlumeZ[g];
 	}
 
-	if( sp.wetLastTimeMs >= 0 )
+	// NB-19: Standing liquid always reports wetness = 1.0 even on >60s sleeping lakes.
+	if( sp.TotalLiquidQ() > 0 )
+	{
+		dst.wetness = 1.0f;
+	}
+	else if( sp.wetLastTimeMs >= 0 )
 	{
 		const float ageSec = Max( 0.0f, float( simTimeMs - sp.wetLastTimeMs ) * 0.001f );
 		dst.wetness = ( ageSec < SJ_FLUID_WET_DECAY_SEC ) ? idMath::ClampFloat( 0.0f, 1.0f, 1.0f - ageSec / SJ_FLUID_WET_DECAY_SEC ) : 0.0f;
 	}
 	dst.highWaterZ = sp.highWaterZ;
+	dst.faceOpenMask = static_cast<uint8_t>( 0x0Fu & ~( sp.staticFaceBlockedMask | sp.lastBlockedFaceMask ) );
 
 	// Build stratified layer intervals from heaviest (bottom) to lightest (top)
 	const sjFluidElement_t* order = SJ_FluidGetDensityOrderBottomToTop();
@@ -1974,7 +2323,10 @@ void SJ_RefreshTileSummaryAndSnapCache( sjFluidTile_t* t, int simTimeMs, bool ne
 	if( doSnap )
 	{
 		t->cachedSnapBounds.Clear();
+		t->cachedSmokeBounds.Clear();
 		t->cachedAnyLiveActive = false;
+		t->cachedHasWetLiquid = false;
+		t->cachedHasSmoke = false;
 		t->cachedHasDecayingWet = false;
 		int totalSpans = 0;
 		for( int c = 0; c < SJ_FLUID_TILE_COLS; ++c )
@@ -2030,7 +2382,7 @@ void SJ_RefreshTileSummaryAndSnapCache( sjFluidTile_t* t, int simTimeMs, bool ne
 				sp.electricShocked = false;
 				expiredHere = true;
 			}
-			if( sp.wetLastTimeMs >= 0 && ( simTimeMs - sp.wetLastTimeMs ) >= wetDecayMs )
+			if( sp.wetLastTimeMs >= 0 && sp.TotalLiquidQ() == 0 && ( simTimeMs - sp.wetLastTimeMs ) >= wetDecayMs )
 			{
 				sp.wetLastTimeMs = -1;
 				expiredHere = true;
@@ -2097,11 +2449,22 @@ void SJ_RefreshTileSummaryAndSnapCache( sjFluidTile_t* t, int simTimeMs, bool ne
 
 			if( doSnap )
 			{
-				if( sp.TotalLiquidQ() > 0 || sp.burning || sp.HasAnyGas() || sp.spentScorch )
+				const int64_t spanTotQ = sp.TotalLiquidQ();
+				if( spanTotQ > 0 )
+				{
+					t->cachedHasWetLiquid = true;
+				}
+				if( sp.gasCeilingU[SJ_GAS_SMOKE] > 0.0f || sp.gasRisingU[SJ_GAS_SMOKE] > 0.0f )
+				{
+					t->cachedHasSmoke = true;
+					t->cachedSmokeBounds.AddPoint( idVec3( minX, minY, sp.floorZ ) );
+					t->cachedSmokeBounds.AddPoint( idVec3( minX + SJ_FLUID_CELL_SIZE, minY + SJ_FLUID_CELL_SIZE, sp.ceilingZ ) );
+				}
+				if( spanTotQ > 0 || sp.burning || sp.HasAnyGas() || sp.spentScorch )
 				{
 					t->cachedAnyLiveActive = true;
 				}
-				if( sp.wetLastTimeMs >= 0 && sp.TotalLiquidQ() == 0 )
+				if( sp.wetLastTimeMs >= 0 && spanTotQ == 0 )
 				{
 					t->cachedHasDecayingWet = true;
 				}
@@ -2256,8 +2619,13 @@ void SJ_PublishSnapshot( sjFluidSimState_t* sim )
 	snap.spans.SetGranularity( 4096 );
 	snap.spans.SetNum( totalSpans );
 	snap.worldBounds.Clear();
+	snap.smokeBounds.Clear();
+	snap.hasWetLiquid = false;
+	snap.hasSmoke = false;
 
 	bool anyLiveActive = ( sim->streams.Num() > 0 );
+	bool anyLiquid = ( sim->streams.Num() > 0 );
+	bool anySmoke = false;
 	int nextSleepExp = -1;
 	uint32_t spanWriteOffset = 0u;
 
@@ -2282,6 +2650,18 @@ void SJ_PublishSnapshot( sjFluidSimState_t* sim )
 		{
 			anyLiveActive = true;
 		}
+		if( srcTile->cachedHasWetLiquid )
+		{
+			anyLiquid = true;
+		}
+		if( srcTile->cachedHasSmoke )
+		{
+			anySmoke = true;
+			if( !srcTile->cachedSmokeBounds.IsCleared() )
+			{
+				snap.smokeBounds.AddBounds( srcTile->cachedSmokeBounds );
+			}
+		}
 		if( !srcTile->cachedSnapBounds.IsCleared() )
 		{
 			snap.worldBounds.AddBounds( srcTile->cachedSnapBounds );
@@ -2305,6 +2685,14 @@ void SJ_PublishSnapshot( sjFluidSimState_t* sim )
 	{
 		snap.worldBounds.ExpandSelf( 1.0f );
 	}
+	if( !snap.smokeBounds.IsCleared() )
+	{
+		snap.smokeBounds.ExpandSelf( 1.0f );
+	}
+	snap.hasWetLiquid = anyLiquid;
+	snap.hasSmoke = anySmoke;
+	snap.lastSteppedBounds = sim->pendingSteppedBounds;
+	sim->pendingSteppedBounds.Clear();
 
 	SJ_BuildTileHashTable( sim->tiles, snap.hashSlots, snap.hashMask );
 	sim->publishedSnapshotSlot.store( nextSlot, std::memory_order_release );
@@ -2313,8 +2701,16 @@ void SJ_PublishSnapshot( sjFluidSimState_t* sim )
 
 	if( sim == &s_liveSim )
 	{
+		const bool prevWet = s_liveHasWetState.exchange( anyLiquid, std::memory_order_release );
 		s_liveHasActiveOrWetState.store( anyLiveActive, std::memory_order_release );
+		s_liveHasSmoke.store( anySmoke, std::memory_order_release );
 		s_liveVisualChangeStamp.store( sim->visualChangeStamp, std::memory_order_release );
+		s_liveSimChangeStamp.store( sim->simChangeStamp, std::memory_order_release );
+		s_liveSnapshotPublishCount.store( sim->snapshotPublishCount, std::memory_order_release );
+		if( !prevWet && anyLiquid )
+		{
+			SJ_ContainerWakeRestingForFluid();
+		}
 	}
 }
 
@@ -2445,7 +2841,7 @@ void SJ_FillSampleFromSnapSpan( const sjFluidSnapSpan_t& sp, float queryZ, bool 
 	outSample.isElectricShocked = ( ( sp.flags & SJ_SNAP_FLAG_SHOCKED ) != 0u ) &&
 								  sp.totalDepth > 0.0f &&
 								  queryZ <= sp.surfaceZ + 2.0f &&
-								  queryZ >= sp.crustTopZ - 2.0f;
+								  queryZ >= sp.floorZ - 2.0f;
 	outSample.isScaldingSteam = ( ( sp.flags & SJ_SNAP_FLAG_SCALDING_STEAM ) != 0u ) &&
 								( ( queryZ <= surfMaxZ + 64.0f && queryZ >= sp.floorZ - 2.0f ) ||
 								  ( sp.gasCeilingU[SJ_GAS_STEAM] > 0.0f && queryZ >= sp.ceilingZ - sp.gasCeilingU[SJ_GAS_STEAM] && queryZ <= sp.ceilingZ ) );
@@ -2459,29 +2855,56 @@ void SJ_FillSampleFromSnapSpan( const sjFluidSnapSpan_t& sp, float queryZ, bool 
 		outSample.layerBodyId[e] = sp.layerBodyId[e];
 	}
 
-	if( sp.totalDepth > 0.0f && queryZ < sp.surfaceZ && queryZ >= sp.crustTopZ )
+	// FS2-5: Crust has no physical floor collision, so [floorZ, crustTopZ) under active liquid counts as submerged.
+	if( sp.totalDepth > 0.0f && queryZ < sp.surfaceZ && queryZ >= sp.floorZ )
 	{
 		outSample.submersionDepth = sp.surfaceZ - queryZ;
 	}
 
 	if( isPointQuery )
 	{
-		if( sp.totalDepth > 0.0f && queryZ >= sp.crustTopZ && queryZ <= sp.surfaceZ )
+		if( sp.totalDepth > 0.0f && queryZ >= sp.floorZ && queryZ <= sp.surfaceZ )
 		{
-			for( int e = 0; e < SJ_NUM_LIQUID_ELEMS; ++e )
+			bool matchedLayer = false;
+			if( queryZ >= sp.crustTopZ )
 			{
-				if( sp.layerTopZ[e] > sp.layerBottomZ[e] && queryZ >= sp.layerBottomZ[e] && queryZ <= sp.layerTopZ[e] )
+				for( int e = 0; e < SJ_NUM_LIQUID_ELEMS; ++e )
 				{
-					const sjFluidElement_t elem = static_cast<sjFluidElement_t>( e );
-					const sjFluidElementSpec_t& spec = SJ_FluidGetElementSpec( elem );
-					outSample.elementAtPoint = elem;
-					outSample.effectiveDensity = spec.relDensity;
-					outSample.effectiveViscosity = spec.viscosity;
-					if( sp.layerBodyId[e] != 0u )
+					if( sp.layerTopZ[e] > sp.layerBottomZ[e] && queryZ >= sp.layerBottomZ[e] && queryZ <= sp.layerTopZ[e] )
 					{
-						outSample.bodyId = sp.layerBodyId[e];
+						const sjFluidElement_t elem = static_cast<sjFluidElement_t>( e );
+						const sjFluidElementSpec_t& spec = SJ_FluidGetElementSpec( elem );
+						outSample.elementAtPoint = elem;
+						outSample.effectiveDensity = spec.relDensity;
+						outSample.effectiveViscosity = spec.viscosity;
+						if( sp.layerBodyId[e] != 0u )
+						{
+							outSample.bodyId = sp.layerBodyId[e];
+						}
+						matchedLayer = true;
+						break;
 					}
-					break;
+				}
+			}
+			if( !matchedLayer )
+			{
+				// queryZ in [floorZ, crustTopZ) under active liquid: select lowest active liquid layer
+				const sjFluidElement_t* orderBot = SJ_FluidGetDensityOrderBottomToTop();
+				for( int oi = 0; oi < SJ_NUM_LIQUID_ELEMS; ++oi )
+				{
+					const sjFluidElement_t elem = orderBot[oi];
+					if( sp.layerTopZ[elem] > sp.layerBottomZ[elem] )
+					{
+						const sjFluidElementSpec_t& spec = SJ_FluidGetElementSpec( elem );
+						outSample.elementAtPoint = elem;
+						outSample.effectiveDensity = spec.relDensity;
+						outSample.effectiveViscosity = spec.viscosity;
+						if( sp.layerBodyId[elem] != 0u )
+						{
+							outSample.bodyId = sp.layerBodyId[elem];
+						}
+						break;
+					}
 				}
 			}
 			if( sp.totalDepth >= SJ_FLUID_DEPTH_WATER_MIN )
@@ -2574,6 +2997,9 @@ void SJ_ResetSimState( sjFluidSimState_t* sim )
 	sim->bodies.Clear();
 	sim->dynamicDams.Clear();
 	sim->dynamicDamsUnion.Clear();
+	sim->tileDamIndices.Clear();
+	sim->damSpatialStamp = 1u;
+	sim->builtDamSpatialStamp = 0u;
 	sim->stats = sjFluidStats_t{};
 	sim->simTimeMs = 0;
 	sim->tickCounter = 0;
@@ -2586,7 +3012,9 @@ void SJ_ResetSimState( sjFluidSimState_t* sim )
 	sim->hasSteppedTick = false;
 	sim->lastSteppedActiveCells = 0;
 	sim->visualChangeStamp = 0u;
+	sim->simChangeStamp = 0u;
 	sim->snapshotPublishCount = 0ull;
+	sim->pendingSteppedBounds.Clear();
 	sim->initialized = false;
 	sim->scratchActiveList.clear();
 	sim->scratchFluxList.clear();
@@ -2594,13 +3022,24 @@ void SJ_ResetSimState( sjFluidSimState_t* sim )
 	sim->scratchTileDirty.clear();
 	sim->scratchTileMaxGrad.clear();
 	sim->scratchInflowSpans.clear();
+	sim->scratchConfinedSpans.clear();
+	for( int e = 0; e < SJ_NUM_LIQUID_ELEMS; ++e )
+	{
+		sim->scratchElemNodes[e].clear();
+	}
+	sim->scratchBodyHashSlots.clear();
+	sim->scratchBfsQueue.clear();
 	for( uint32_t s = 0; s < sjFluidSimState_t::NUM_SNAPSHOT_SLOTS; ++s )
 	{
 		sim->snapshots[s].tiles.Clear();
 		sim->snapshots[s].spans.Clear();
 		sim->snapshots[s].hashSlots.Clear();
 		sim->snapshots[s].hashMask = 0;
+		sim->snapshots[s].hasWetLiquid = false;
+		sim->snapshots[s].hasSmoke = false;
 		sim->snapshots[s].worldBounds.Clear();
+		sim->snapshots[s].smokeBounds.Clear();
+		sim->snapshots[s].lastSteppedBounds.Clear();
 		sim->snapshotReaders[s].store( 0u, std::memory_order_release );
 	}
 	sim->writeSnapshotCursor = 0u;
@@ -2608,7 +3047,11 @@ void SJ_ResetSimState( sjFluidSimState_t* sim )
 	if( sim == &s_liveSim )
 	{
 		s_liveHasActiveOrWetState.store( false, std::memory_order_release );
+		s_liveHasWetState.store( false, std::memory_order_release );
+		s_liveHasSmoke.store( false, std::memory_order_release );
 		s_liveVisualChangeStamp.store( 0u, std::memory_order_release );
+		s_liveSimChangeStamp.store( 0u, std::memory_order_release );
+		s_liveSnapshotPublishCount.store( 0ull, std::memory_order_release );
 	}
 }
 
@@ -2628,7 +3071,8 @@ int64_t SJ_DepositLiquidWithCap(
 	bool blendVelByWeight,
 	int upstreamCx = 0,
 	int upstreamCy = 0,
-	int upstreamSpanIdx = -1 )
+	int upstreamSpanIdx = -1,
+	uint8_t bloodDist = 0 )
 {
 	if( sim == NULL || amountQ <= 0 || elem < 0 || elem >= SJ_NUM_LIQUID_ELEMS )
 	{
@@ -2662,7 +3106,7 @@ int64_t SJ_DepositLiquidWithCap(
 		}
 		if( elem == SJ_ELEM_BLOOD )
 		{
-			dst.bloodSourceDist = 0;
+			dst.bloodSourceDist = uint8_t( Min( int( dst.bloodSourceDist ), int( bloodDist ) ) );
 		}
 		dst.wetLastTimeMs = sim->simTimeMs;
 		dst.highWaterZ = Max( dst.highWaterZ, dst.SurfaceZ() );
@@ -2687,6 +3131,7 @@ int64_t SJ_DepositLiquidWithCap(
 		SJ_CellToTileLocal( cx, cy, tx, ty, colIdx );
 		SJ_WakeTileAndNeighbors( sim, tx, ty );
 		SJ_BumpCellAndBorderVisualStamps( sim, cx, cy );
+		SJ_AddCellSteppedBounds( sim, cx, cy, dst.floorZ, dst.ceilingZ );
 		if( wasEmpty )
 		{
 			sim->bodiesDirty = true;
@@ -2815,7 +3260,8 @@ bool SJ_IsStreamStepBlocked(
 	int fromSpanIdx,
 	int toCx,
 	int toCy,
-	int toSpanIdx )
+	int toSpanIdx,
+	bool skipWorldTrace = false )
 {
 	sjFluidColumn_t* fromCol = SJ_GetExistingPopulatedColumn( sim, fromCx, fromCy );
 	sjFluidColumn_t* toCol = SJ_GetExistingPopulatedColumn( sim, toCx, toCy );
@@ -2855,7 +3301,7 @@ bool SJ_IsStreamStepBlocked(
 		}
 	}
 
-	if( !sim->useSyntheticGeom && collisionModelManager != NULL && collisionModelManager->IsMapLoaded() )
+	if( !skipWorldTrace && !sim->useSyntheticGeom && collisionModelManager != NULL && collisionModelManager->IsMapLoaded() )
 	{
 		idClipModel* staticCMs[16];
 		int numStaticCMs = 0;
@@ -2974,6 +3420,26 @@ void SJ_StepBallisticStreams( sjFluidSimState_t* sim, float dtSec )
 		int upstreamSpanIdx = prevOpenSpanIdx;
 		idVec3 prevP = prevPos;
 
+		// FS2-22: Trace world/static CMs ONCE per tick per stream instead of every 4u substep.
+		float worldHitFrac = 1.0f;
+		if( !sim->useSyntheticGeom && collisionModelManager != NULL && collisionModelManager->IsMapLoaded() )
+		{
+			idClipModel* staticCMs[16];
+			int numStaticCMs = 0;
+			if( SJ_IsLiveClipReady( sim ) )
+			{
+				idBounds tb;
+				tb.Clear();
+				tb.AddPoint( prevPos );
+				tb.AddPoint( nextPos );
+				tb.ExpandSelf( 1.0f );
+				numStaticCMs = SJ_GatherStaticEntityClipModels( sim, tb, staticCMs, 16 );
+			}
+			trace_t tr;
+			SJ_TraceWorldAndStaticEnts( prevPos, nextPos, NULL, staticCMs, numStaticCMs, tr );
+			worldHitFrac = tr.fraction;
+		}
+
 		for( int s = 1; s <= steps; ++s )
 		{
 			const float f = float( s ) / float( steps );
@@ -2984,29 +3450,13 @@ void SJ_StepBallisticStreams( sjFluidSimState_t* sim, float dtSec )
 			const int openSpanIdx = SJ_FindOpenSpanContainingZ( col, p.z );
 
 			bool hitObstacle = ( col == NULL || col->numSpans == 0 || openSpanIdx < 0 );
+			if( !hitObstacle && worldHitFrac < 1.0f && f >= worldHitFrac )
+			{
+				hitObstacle = true;
+			}
 			if( !hitObstacle && prevOpenSpanIdx >= 0 && ( cx != prevOpenCx || cy != prevOpenCy ) )
 			{
-				hitObstacle = SJ_IsStreamStepBlocked( sim, prevP, p, prevOpenCx, prevOpenCy, prevOpenSpanIdx, cx, cy, openSpanIdx );
-			}
-			else if( !hitObstacle && prevOpenSpanIdx >= 0 && !sim->useSyntheticGeom && collisionModelManager != NULL && collisionModelManager->IsMapLoaded() )
-			{
-				idClipModel* staticCMs[16];
-				int numStaticCMs = 0;
-				if( SJ_IsLiveClipReady( sim ) )
-				{
-					idBounds tb;
-					tb.Clear();
-					tb.AddPoint( prevP );
-					tb.AddPoint( p );
-					tb.ExpandSelf( 1.0f );
-					numStaticCMs = SJ_GatherStaticEntityClipModels( sim, tb, staticCMs, 16 );
-				}
-				trace_t tr;
-				SJ_TraceWorldAndStaticEnts( prevP, p, NULL, staticCMs, numStaticCMs, tr );
-				if( tr.fraction < 1.0f )
-				{
-					hitObstacle = true;
-				}
+				hitObstacle = SJ_IsStreamStepBlocked( sim, prevP, p, prevOpenCx, prevOpenCy, prevOpenSpanIdx, cx, cy, openSpanIdx, true );
 			}
 
 			if( hitObstacle )
@@ -3092,11 +3542,13 @@ bool SJ_SpawnOrMergeStream(
 	{
 		return true;
 	}
-	// Merge with freshly launched stream at the same lip (< 0.02s age) with same element AND bodyId
+	// Merge with freshly launched stream at the same lip (< 0.02s age) with same element, bodyId, and aligned horizontal direction (NB-17)
 	for( int i = 0; i < sim->streams.Num(); ++i )
 	{
 		sjFluidStream_t& s = sim->streams[i];
-		if( s.element == elem && s.bodyId == bodyId && s.ageSec < 0.02f && ( s.startPos - startPos ).LengthSqr() <= 256.0f )
+		if( s.element == elem && s.bodyId == bodyId && s.ageSec < 0.02f &&
+			( s.startPos - startPos ).LengthSqr() <= 256.0f &&
+			( s.initialVel.x * initialVel.x + s.initialVel.y * initialVel.y ) > 0.0f )
 		{
 			const int64_t totalQ = s.volumeQ + volumeQ;
 			const float w0 = float( s.volumeQ ) / float( totalQ );
@@ -3105,6 +3557,7 @@ bool SJ_SpawnOrMergeStream(
 			s.currentPos = s.startPos;
 			s.initialVel = s.initialVel * w0 + initialVel * w1;
 			s.vel = s.initialVel;
+			s.ageSec = s.ageSec * w0;
 			s.volumeQ = totalQ;
 			return true;
 		}
@@ -3272,7 +3725,12 @@ void SJ_FluidInitMap( const idVec3& activeCenter )
 	if( sim->tiles.Num() > 0 )
 	{
 		SJ_ReconcileConnectedBodies( sim );
+		for( int ti = 0; ti < sim->tiles.Num(); ++ti )
+		{
+			SJ_AddTileSteppedBounds( sim, sim->tiles[ti] );
+		}
 	}
+	SJ_BumpSimChangeStamp( sim );
 	SJ_BumpVisualStamp( sim );
 	SJ_UpdateSimStats( sim );
 	SJ_PublishSnapshot( sim );
@@ -3281,6 +3739,7 @@ void SJ_FluidInitMap( const idVec3& activeCenter )
 void SJ_FluidShutdownMap()
 {
 	SJ_ResetSimState( s_activeSim );
+	SJ_FluidResetDeclsCache();
 }
 
 bool SJ_FluidHasAnyActiveOrWetState()
@@ -3297,6 +3756,432 @@ bool SJ_FluidHasAnyActiveOrWetState()
 	SJ_EnsureBodiesAndStatsCurrent( const_cast<sjFluidSimState_t*>( sim ) );
 	const sjFluidStats_t& st = sim->stats;
 	return ( st.wetCells > 0 || st.burningCells > 0 || st.gasCells > 0 || st.spentScorchCells > 0 || st.activeStreams > 0 );
+}
+
+bool SJ_FluidHasAnyWetState()
+{
+	const sjFluidSimState_t* sim = s_activeSim;
+	if( sim == &s_liveSim )
+	{
+		return s_liveHasWetState.load( std::memory_order_relaxed );
+	}
+	if( sim == NULL || !sim->initialized )
+	{
+		return false;
+	}
+	SJ_EnsureBodiesAndStatsCurrent( const_cast<sjFluidSimState_t*>( sim ) );
+	return ( sim->stats.wetCells > 0 || sim->stats.activeStreams > 0 );
+}
+
+bool SJ_FluidHasAnySmoke()
+{
+	sjFluidSimState_t* sim = s_activeSim;
+	if( sim == &s_liveSim )
+	{
+		return s_liveHasSmoke.load( std::memory_order_relaxed );
+	}
+	if( sim == NULL || !sim->initialized )
+	{
+		return false;
+	}
+	SJ_EnsureSnapshotPublishedForSingleThreadQuery( sim );
+	sjScopedSnapReader_t reader( sim );
+	return reader.Snap().hasSmoke;
+}
+
+uint32_t SJ_FluidGetSimChangeStamp()
+{
+	const sjFluidSimState_t* sim = s_activeSim;
+	if( sim == &s_liveSim )
+	{
+		return s_liveSimChangeStamp.load( std::memory_order_acquire );
+	}
+	return ( sim != NULL ) ? sim->simChangeStamp : 0u;
+}
+
+uint64_t SJ_FluidGetSnapshotPublishCount()
+{
+	const sjFluidSimState_t* sim = s_activeSim;
+	if( sim == &s_liveSim )
+	{
+		return s_liveSnapshotPublishCount.load( std::memory_order_acquire );
+	}
+	return ( sim != NULL ) ? sim->snapshotPublishCount : 0ull;
+}
+
+bool SJ_FluidGetLastSteppedBounds( idBounds& outBounds )
+{
+	sjFluidSimState_t* sim = s_activeSim;
+	if( sim == NULL )
+	{
+		outBounds.Clear();
+		return false;
+	}
+	SJ_EnsureSnapshotPublishedForSingleThreadQuery( sim );
+	sjScopedSnapReader_t reader( sim );
+	const sjFluidSnapshot_t& snap = reader.Snap();
+	if( snap.lastSteppedBounds.IsCleared() )
+	{
+		outBounds.Clear();
+		return false;
+	}
+	outBounds = snap.lastSteppedBounds;
+	return true;
+}
+
+bool SJ_FluidHasWetCellNearBounds( const idBounds& worldBounds )
+{
+	sjFluidSimState_t* sim = s_activeSim;
+	if( sim == NULL || worldBounds.IsCleared() )
+	{
+		return false;
+	}
+	if( sim == &s_liveSim && !s_liveHasWetState.load( std::memory_order_relaxed ) )
+	{
+		return false;
+	}
+	SJ_EnsureSnapshotPublishedForSingleThreadQuery( sim );
+	sjScopedSnapReader_t reader( sim );
+	const sjFluidSnapshot_t& snap = reader.Snap();
+	if( !snap.hasWetLiquid || snap.tiles.Num() == 0 || snap.worldBounds.IsCleared() || !worldBounds.IntersectsBounds( snap.worldBounds ) )
+	{
+		return false;
+	}
+
+	const float cMinX = Max( worldBounds[0].x, snap.worldBounds[0].x );
+	const float cMaxX = Min( worldBounds[1].x, snap.worldBounds[1].x );
+	const float cMinY = Max( worldBounds[0].y, snap.worldBounds[0].y );
+	const float cMaxY = Min( worldBounds[1].y, snap.worldBounds[1].y );
+	if( cMinX > cMaxX || cMinY > cMaxY )
+	{
+		return false;
+	}
+
+	const int minCx = SJ_FloorCell( cMinX );
+	const int maxCx = SJ_FloorCell( cMaxX );
+	const int minCy = SJ_FloorCell( cMinY );
+	const int maxCy = SJ_FloorCell( cMaxY );
+
+	for( int cy = minCy; cy <= maxCy; ++cy )
+	{
+		const int ty = SJ_FloorDiv16( cy );
+		const int ly = cy - ty * SJ_FLUID_TILE_DIM;
+		for( int cx = minCx; cx <= maxCx; )
+		{
+			const int tx = SJ_FloorDiv16( cx );
+			const int lx = cx - tx * SJ_FLUID_TILE_DIM;
+			const int tileMaxCx = Min( maxCx, ( tx + 1 ) * SJ_FLUID_TILE_DIM - 1 );
+			const sjFluidSnapTile_t* tile = SJ_FindSnapTile( snap, tx, ty );
+			if( tile != NULL )
+			{
+				const int countX = tileMaxCx - cx + 1;
+				for( int i = 0; i < countX; ++i )
+				{
+					const int colIdx = ( ly << 4 ) | ( lx + i );
+					const uint8_t nSpans = tile->colNumSpans[colIdx];
+					const uint32_t sStart = tile->colSpanStart[colIdx];
+					for( uint8_t si = 0; si < nSpans; ++si )
+					{
+						const sjFluidSnapSpan_t& sp = snap.spans[int( sStart + si )];
+						if( sp.totalDepth > 0.0f && sp.surfaceZ >= worldBounds[0].z && sp.floorZ <= worldBounds[1].z )
+						{
+							return true;
+						}
+					}
+				}
+			}
+			cx = tileMaxCx + 1;
+		}
+	}
+	return false;
+}
+
+void SJ_FluidRebindRestoredDamSerials( const sjFluidDamBox_t* dams, int count )
+{
+	sjFluidSimState_t* sim = s_activeSim;
+	if( sim == NULL || dams == NULL || count <= 0 || sim->dynamicDams.Num() == 0 )
+	{
+		return;
+	}
+	idList<uint8_t> used;
+	used.SetNum( count );
+	for( int j = 0; j < count; ++j )
+	{
+		used[j] = 0u;
+	}
+	for( int i = 0; i < sim->dynamicDams.Num(); ++i )
+	{
+		for( int j = 0; j < count; ++j )
+		{
+			if( used[j] == 0u && sim->dynamicDams[i].worldBounds.Compare( dams[j].worldBounds, 0.05f ) )
+			{
+				sim->dynamicDams[i].serial = dams[j].serial;
+				used[j] = 1u;
+				break;
+			}
+		}
+	}
+}
+
+void SJ_FluidInvalidateStaticGeometry( const idBounds& worldBounds )
+{
+	sjFluidSimState_t* sim = s_activeSim;
+	if( sim == NULL || !sim->initialized || sim->useSyntheticGeom || sim->tiles.Num() == 0 || worldBounds.IsCleared() )
+	{
+		return;
+	}
+
+	const idBounds faceBounds = worldBounds.Expand( 16.0f );
+	const idBounds colBounds = worldBounds.Expand( 4.0f );
+	const int minTx = SJ_FloorDiv16( SJ_FloorCell( faceBounds[0].x ) );
+	const int maxTx = SJ_FloorDiv16( SJ_FloorCell( faceBounds[1].x ) );
+	const int minTy = SJ_FloorDiv16( SJ_FloorCell( faceBounds[0].y ) );
+	const int maxTy = SJ_FloorDiv16( SJ_FloorCell( faceBounds[1].y ) );
+
+	const int faceMinCx = SJ_FloorCell( faceBounds[0].x );
+	const int faceMaxCx = SJ_FloorCell( faceBounds[1].x );
+	const int faceMinCy = SJ_FloorCell( faceBounds[0].y );
+	const int faceMaxCy = SJ_FloorCell( faceBounds[1].y );
+
+	struct remapOverflow_t
+	{
+		int					cx;
+		int					cy;
+		int					spanIdx;
+		float				refZ;
+		sjFluidElement_t	elem;
+		int64_t				amountQ;
+		uint32_t			bodyId;
+		uint32_t			bodyGen;
+		uint8_t				bloodDist;
+		idVec2				velXY;
+	};
+	idList<remapOverflow_t> overflows;
+
+	bool anyTouched = false;
+	for( int ti = 0; ti < sim->tiles.Num(); ++ti )
+	{
+		sjFluidTile_t* tile = sim->tiles[ti];
+		if( tile->tileX < minTx || tile->tileX > maxTx || tile->tileY < minTy || tile->tileY > maxTy )
+		{
+			continue;
+		}
+		const int tileBaseCx = tile->tileX * SJ_FLUID_TILE_DIM;
+		const int tileBaseCy = tile->tileY * SJ_FLUID_TILE_DIM;
+		const int lx0 = Max( 0, faceMinCx - tileBaseCx );
+		const int lx1 = Min( SJ_FLUID_TILE_DIM - 1, faceMaxCx - tileBaseCx );
+		const int ly0 = Max( 0, faceMinCy - tileBaseCy );
+		const int ly1 = Min( SJ_FLUID_TILE_DIM - 1, faceMaxCy - tileBaseCy );
+		if( lx0 > lx1 || ly0 > ly1 )
+		{
+			continue;
+		}
+
+		bool tileTouched = false;
+		for( int ly = ly0; ly <= ly1; ++ly )
+		{
+			const int cy = tileBaseCy + ly;
+			const float cellY0 = float( cy ) * SJ_FLUID_CELL_SIZE;
+			const float cellY1 = cellY0 + SJ_FLUID_CELL_SIZE;
+			for( int lx = lx0; lx <= lx1; ++lx )
+			{
+				const int cx = tileBaseCx + lx;
+				const float cellX0 = float( cx ) * SJ_FLUID_CELL_SIZE;
+				const float cellX1 = cellX0 + SJ_FLUID_CELL_SIZE;
+				sjFluidColumn_t& col = tile->cols[( ly << 4 ) | lx];
+
+				for( int si = 0; si < col.numSpans; ++si )
+				{
+					sjFluidSpan_t& sp = col.spans[si];
+					sp.staticFaceSampledMask = 0u;
+					sp.staticFaceBlockedMask = 0u;
+					sp.staticFaceMidBlockedMask = 0u;
+					sp.staticFaceHighBlockedMask = 0u;
+					sp.lastBlockedFaceMask = 0u;
+					for( int d = 0; d < 4; ++d )
+					{
+						sp.staticFaceSillZ[d] = -1e30f;
+					}
+				}
+				tileTouched = true;
+
+				const bool inColBounds = ( cellX1 >= colBounds[0].x && cellX0 <= colBounds[1].x &&
+										   cellY1 >= colBounds[0].y && cellY0 <= colBounds[1].y );
+				if( !inColBounds || !col.geometrySampled )
+				{
+					continue;
+				}
+
+				const sjFluidColumn_t oldCol = col;
+				float hintZ = worldBounds.GetCenter().z;
+				if( oldCol.numSpans > 0 )
+				{
+					hintZ = 0.5f * ( oldCol.spans[0].floorZ + oldCol.spans[0].ceilingZ );
+					for( int oi = 0; oi < oldCol.numSpans; ++oi )
+					{
+						if( oldCol.spans[oi].TotalLiquidQ() > 0 )
+						{
+							hintZ = oldCol.spans[oi].SurfaceZ();
+							break;
+						}
+					}
+				}
+
+				SJ_SampleWorldCMColumn( col, cx, cy, hintZ, true );
+
+				for( int oi = 0; oi < oldCol.numSpans; ++oi )
+				{
+					const sjFluidSpan_t& oldSp = oldCol.spans[oi];
+					int bestNew = -1;
+					float bestOverlap = 0.5f;
+					for( int ni = 0; ni < col.numSpans; ++ni )
+					{
+						const float ov = Min( oldSp.ceilingZ, col.spans[ni].ceilingZ ) - Max( oldSp.floorZ, col.spans[ni].floorZ );
+						if( ov > bestOverlap )
+						{
+							bestOverlap = ov;
+							bestNew = ni;
+						}
+					}
+					if( bestNew < 0 && oldSp.TotalLiquidQ() > 0 )
+					{
+						bestNew = SJ_FindBestSpanForZ( &col, oldSp.SurfaceZ() );
+					}
+
+					if( bestNew >= 0 )
+					{
+						sjFluidSpan_t& dst = col.spans[bestNew];
+						const int64_t oldDstTot = dst.TotalLiquidQ();
+						dst.crustHeightQ = Min<int64_t>( 8 * SJ_FLUID_Q_PER_CELL_UNIT, dst.crustHeightQ + oldSp.crustHeightQ );
+						dst.burning = dst.burning || oldSp.burning;
+						dst.spentScorch = dst.spentScorch || oldSp.spentScorch;
+						dst.spentSurfaceFuel = dst.spentSurfaceFuel || oldSp.spentSurfaceFuel;
+						dst.surfaceFuelBurnRemainingMs = Max( dst.surfaceFuelBurnRemainingMs, oldSp.surfaceFuelBurnRemainingMs );
+						if( oldSp.ignitedTick >= 0 )
+						{
+							dst.ignitedTick = ( dst.ignitedTick < 0 ) ? oldSp.ignitedTick : Min( dst.ignitedTick, oldSp.ignitedTick );
+						}
+						dst.scorchExpireMs = Max( dst.scorchExpireMs, oldSp.scorchExpireMs );
+						dst.burnSubQ += oldSp.burnSubQ;
+						dst.dousePending = dst.dousePending || oldSp.dousePending;
+						dst.scaldingSteam = dst.scaldingSteam || oldSp.scaldingSteam;
+						dst.scaldDps = Max( dst.scaldDps, oldSp.scaldDps );
+						dst.scaldExpireMs = Max( dst.scaldExpireMs, oldSp.scaldExpireMs );
+						dst.electricShocked = dst.electricShocked || oldSp.electricShocked;
+						dst.shockExpireMs = Max( dst.shockExpireMs, oldSp.shockExpireMs );
+						dst.wetLastTimeMs = Max( dst.wetLastTimeMs, oldSp.wetLastTimeMs );
+						dst.highWaterZ = Max( dst.highWaterZ, oldSp.highWaterZ );
+						dst.drySubQ += oldSp.drySubQ;
+						dst.bloodSourceDist = uint8_t( Min( int( dst.bloodSourceDist ), int( oldSp.bloodSourceDist ) ) );
+						dst.bloodConvertedTick = Max( dst.bloodConvertedTick, oldSp.bloodConvertedTick );
+
+						const float spanH = Max( 0.0f, dst.ceilingZ - dst.floorZ );
+						for( int g = 0; g < SJ_NUM_GAS_ELEMS; ++g )
+						{
+							dst.gasCeilingU[g] = Min( spanH, dst.gasCeilingU[g] + oldSp.gasCeilingU[g] );
+							dst.gasRisingU[g] = Min( spanH, dst.gasRisingU[g] + oldSp.gasRisingU[g] );
+							if( oldSp.gasRisingU[g] > 0.0f )
+							{
+								dst.gasPlumeZ[g] = idMath::ClampFloat( dst.floorZ, dst.ceilingZ, oldSp.gasPlumeZ[g] );
+							}
+						}
+						if( oldDstTot == 0 && oldSp.TotalLiquidQ() > 0 )
+						{
+							dst.velX = oldSp.velX;
+							dst.velY = oldSp.velY;
+						}
+
+						const sjFluidElement_t* orderBot = SJ_FluidGetDensityOrderBottomToTop();
+						for( int ei = 0; ei < SJ_NUM_LIQUID_ELEMS; ++ei )
+						{
+							const sjFluidElement_t e = orderBot[ei];
+							const int64_t wantQ = oldSp.liquidQ[e];
+							if( wantQ <= 0 )
+							{
+								continue;
+							}
+							const int64_t acceptQ = Min( wantQ, dst.RemainingCapQ() );
+							if( acceptQ > 0 )
+							{
+								dst.liquidQ[e] += acceptQ;
+								if( dst.bodyId[e] == 0u && oldSp.bodyId[e] != 0u )
+								{
+									dst.bodyId[e] = oldSp.bodyId[e];
+									dst.bodyGen[e] = oldSp.bodyGen[e];
+								}
+							}
+							const int64_t remQ = wantQ - acceptQ;
+							if( remQ > 0 )
+							{
+								overflows.Append( { cx, cy, bestNew, oldSp.SurfaceZ(), e, remQ, oldSp.bodyId[e], oldSp.bodyGen[e], oldSp.bloodSourceDist, idVec2( oldSp.velX, oldSp.velY ) } );
+							}
+						}
+						dst.prevSurfaceZ = dst.SurfaceZ();
+						dst.pressureHeadZ = dst.SurfaceZ();
+					}
+					else if( oldSp.TotalLiquidQ() > 0 )
+					{
+						const sjFluidElement_t* orderBot = SJ_FluidGetDensityOrderBottomToTop();
+						for( int ei = 0; ei < SJ_NUM_LIQUID_ELEMS; ++ei )
+						{
+							const sjFluidElement_t e = orderBot[ei];
+							if( oldSp.liquidQ[e] > 0 )
+							{
+								overflows.Append( { cx, cy, -1, oldSp.SurfaceZ(), e, oldSp.liquidQ[e], oldSp.bodyId[e], oldSp.bodyGen[e], oldSp.bloodSourceDist, idVec2( oldSp.velX, oldSp.velY ) } );
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if( tileTouched )
+		{
+			SJ_WakeTileAndNeighbors( sim, tile->tileX, tile->tileY );
+			tile->visualStamp++;
+			tile->cachedStatsValid = false;
+			tile->cachedSnapValid = false;
+			tile->cachedTileBodyVolValid = false;
+			SJ_AddTileSteppedBounds( sim, tile );
+			anyTouched = true;
+		}
+	}
+
+	static const int kDx[4] = { 1, -1, 0, 0 };
+	static const int kDy[4] = { 0, 0, 1, -1 };
+	for( int oi = 0; oi < overflows.Num(); ++oi )
+	{
+		const remapOverflow_t& ov = overflows[oi];
+		int64_t remQ = ov.amountQ;
+		if( ov.spanIdx >= 0 )
+		{
+			remQ -= SJ_DepositLiquidWithCap( sim, ov.cx, ov.cy, ov.spanIdx, ov.elem, remQ, ov.bodyId, ov.bodyGen, ov.velXY, true, 0, 0, -1, ov.bloodDist );
+		}
+		for( int d = 0; d < 4 && remQ > 0; ++d )
+		{
+			const int ncx = ov.cx + kDx[d];
+			const int ncy = ov.cy + kDy[d];
+			sjFluidColumn_t* ncol = SJ_EnsureColumnSampled( sim, ncx, ncy, ov.refZ, true, true );
+			const int nsi = SJ_FindBestSpanForZ( ncol, ov.refZ );
+			if( nsi >= 0 )
+			{
+				remQ -= SJ_DepositLiquidWithCap( sim, ncx, ncy, nsi, ov.elem, remQ, ov.bodyId, ov.bodyGen, ov.velXY, true, 0, 0, -1, ov.bloodDist );
+			}
+		}
+		if( remQ > 0 )
+		{
+			sim->stats.totalDrainedQ += remQ;
+		}
+	}
+
+	if( anyTouched )
+	{
+		sim->bodiesDirty = true;
+		sim->statsDirty = true;
+		sim->snapshotDirty = true;
+		SJ_BumpSimChangeStamp( sim );
+		SJ_BumpVisualStamp( sim );
+	}
 }
 
 uint32_t SJ_FluidGetVisualChangeStamp()
@@ -3374,6 +4259,7 @@ int64_t SJ_FluidInjectVolume(
 	sim->stats.totalInjectedQ += acceptedQ;
 	sim->statsDirty = true;
 	sim->snapshotDirty = true;
+	SJ_BumpSimChangeStamp( sim );
 	SJ_BumpVisualStamp( sim );
 	return acceptedQ;
 }
@@ -3460,10 +4346,12 @@ int64_t SJ_FluidDrainVolume(
 				}
 				if( drainedHere )
 				{
+					sp.wetLastTimeMs = sim->simTimeMs;
 					int tx, ty, colIdx;
 					SJ_CellToTileLocal( cx, cy, tx, ty, colIdx );
 					SJ_WakeTileAndNeighbors( sim, tx, ty );
 					SJ_BumpCellAndBorderVisualStamps( sim, cx, cy );
+					SJ_AddCellSteppedBounds( sim, cx, cy, sp.floorZ, sp.ceilingZ );
 				}
 			}
 		}
@@ -3494,6 +4382,7 @@ int64_t SJ_FluidDrainVolume(
 		}
 		sim->statsDirty = true;
 		sim->snapshotDirty = true;
+		SJ_BumpSimChangeStamp( sim );
 		SJ_BumpVisualStamp( sim );
 	}
 	return totalDrained;
@@ -3581,6 +4470,7 @@ void SJ_FluidApplyBlastImpulse( const idVec3& center, float radius, float pushSp
 	if( anyWoken )
 	{
 		sim->snapshotDirty = true;
+		SJ_BumpSimChangeStamp( sim );
 		SJ_BumpVisualStamp( sim );
 	}
 }
@@ -3690,6 +4580,7 @@ void SJ_FluidTriggerStimulus( const idVec3& worldPos, float radius, int stimulus
 	{
 		sim->statsDirty = true;
 		sim->snapshotDirty = true;
+		SJ_BumpSimChangeStamp( sim );
 		SJ_BumpVisualStamp( sim );
 	}
 }
@@ -3781,11 +4672,13 @@ void SJ_FluidSetDynamicDams( const sjFluidDamBox_t* dams, int count )
 		sim->dynamicDams[i] = dams[i];
 		sim->dynamicDamsUnion.AddBounds( dams[i].worldBounds );
 	}
+	SJ_InvalidateDamSpatialIndex( sim );
 	if( sim->initialized && sim->tiles.Num() > 0 )
 	{
 		sim->bodiesDirty = true;
 		sim->statsDirty = true;
 		sim->snapshotDirty = true;
+		SJ_BumpSimChangeStamp( sim );
 		SJ_BumpVisualStamp( sim );
 	}
 }
@@ -3804,7 +4697,11 @@ int64_t SJ_FluidGetVolumeInBounds( const idBounds& worldBounds, int elemFilter, 
 	{
 		return 0;
 	}
-	SJ_EnsureBodiesAndStatsCurrent( sim );
+	// FS2-23: Only force body reconciliation when caller actually requests outDominantBodyId.
+	if( outDominantBodyId != NULL )
+	{
+		SJ_EnsureBodiesAndStatsCurrent( sim );
+	}
 
 	const int minCx = SJ_FloorCell( worldBounds[0].x );
 	const int maxCx = SJ_FloorCell( worldBounds[1].x );
@@ -3817,7 +4714,7 @@ int64_t SJ_FluidGetVolumeInBounds( const idBounds& worldBounds, int elemFilter, 
 
 	auto addBodyQ = [&]( uint32_t bid, int64_t q )
 	{
-		if( bid == 0u || q <= 0 )
+		if( outDominantBodyId == NULL || bid == 0u || q <= 0 )
 		{
 			return;
 		}
@@ -3962,18 +4859,28 @@ int SJ_FluidContentsAtBounds( const idBounds& worldBounds, int contentMask )
 	{
 		return 0;
 	}
+	// NP-15: Lock-free relaxed fast reject BEFORE sjScopedSnapReader_t -> 0 atomic RMWs on dry maps!
+	if( sim == &s_liveSim && !s_liveHasWetState.load( std::memory_order_relaxed ) )
+	{
+		return 0;
+	}
 	SJ_EnsureSnapshotPublishedForSingleThreadQuery( sim );
 	sjScopedSnapReader_t reader( sim );
 	const sjFluidSnapshot_t& snap = reader.Snap();
-	if( snap.tiles.Num() == 0 || snap.worldBounds.IsCleared() || !worldBounds.IntersectsBounds( snap.worldBounds ) )
+	if( !snap.hasWetLiquid || snap.tiles.Num() == 0 || snap.worldBounds.IsCleared() || !worldBounds.IntersectsBounds( snap.worldBounds ) )
 	{
 		return 0;
 	}
 
-	const float cMinX = Max( worldBounds[0].x, snap.worldBounds[0].x );
-	const float cMaxX = Min( worldBounds[1].x, snap.worldBounds[1].x );
-	const float cMinY = Max( worldBounds[0].y, snap.worldBounds[0].y );
-	const float cMaxY = Min( worldBounds[1].y, snap.worldBounds[1].y );
+	// FS2-3: Clamped inset when bounds > 2u wide so boundary slop doesn't bleed across thin walls.
+	const float extX = Max( 0.0f, worldBounds[1].x - worldBounds[0].x );
+	const float extY = Max( 0.0f, worldBounds[1].y - worldBounds[0].y );
+	const float insetX = ( extX > 2.0f ) ? Min( 1.0f, 0.25f * extX ) : 0.0f;
+	const float insetY = ( extY > 2.0f ) ? Min( 1.0f, 0.25f * extY ) : 0.0f;
+	const float cMinX = Max( worldBounds[0].x + insetX, snap.worldBounds[0].x );
+	const float cMaxX = Min( worldBounds[1].x - insetX, snap.worldBounds[1].x );
+	const float cMinY = Max( worldBounds[0].y + insetY, snap.worldBounds[0].y );
+	const float cMaxY = Min( worldBounds[1].y - insetY, snap.worldBounds[1].y );
 	if( cMinX > cMaxX || cMinY > cMaxY )
 	{
 		return 0;
@@ -4018,7 +4925,8 @@ int SJ_FluidContentsAtBounds( const idBounds& worldBounds, int contentMask )
 						continue;
 					}
 					const float topZ = Min( sp.surfaceZ, sp.ceilingZ );
-					if( topZ >= worldBounds[0].z && sp.crustTopZ <= worldBounds[1].z && topZ > sp.crustTopZ )
+					// FS2-5: treat [floorZ, crustTopZ) under active liquid as submerged
+					if( topZ >= worldBounds[0].z && sp.floorZ <= worldBounds[1].z && topZ > sp.crustTopZ )
 					{
 						result |= ( sp.contentsMask & contentMask );
 					}
@@ -4089,10 +4997,20 @@ bool SJ_FluidSampleColumnBounds( const idBounds& worldBounds, sjFluidSample_t& o
 		return false;
 	}
 
-	const float cMinX = Max( worldBounds[0].x, snap.worldBounds[0].x );
-	const float cMaxX = Min( worldBounds[1].x, snap.worldBounds[1].x );
-	const float cMinY = Max( worldBounds[0].y, snap.worldBounds[0].y );
-	const float cMaxY = Min( worldBounds[1].y, snap.worldBounds[1].y );
+	// FS2-3: Clamped inset (never inverts 4u feet bounds or 0-width queries)
+	const float extX = Max( 0.0f, worldBounds[1].x - worldBounds[0].x );
+	const float extY = Max( 0.0f, worldBounds[1].y - worldBounds[0].y );
+	const float insetX = Min( 1.0f, 0.25f * extX );
+	const float insetY = Min( 1.0f, 0.25f * extY );
+	const float qMinX = worldBounds[0].x + insetX;
+	const float qMaxX = worldBounds[1].x - insetX;
+	const float qMinY = worldBounds[0].y + insetY;
+	const float qMaxY = worldBounds[1].y - insetY;
+
+	const float cMinX = Max( qMinX, snap.worldBounds[0].x );
+	const float cMaxX = Min( qMaxX, snap.worldBounds[1].x );
+	const float cMinY = Max( qMinY, snap.worldBounds[0].y );
+	const float cMaxY = Min( qMaxY, snap.worldBounds[1].y );
 	if( cMinX > cMaxX || cMinY > cMaxY )
 	{
 		return false;
@@ -4102,6 +5020,123 @@ bool SJ_FluidSampleColumnBounds( const idBounds& worldBounds, sjFluidSample_t& o
 	const int maxCx = SJ_FloorCell( cMaxX );
 	const int minCy = SJ_FloorCell( cMinY );
 	const int maxCy = SJ_FloorCell( cMaxY );
+	const int centerCx = SJ_FloorCell( 0.5f * ( qMinX + qMaxX ) );
+	const int centerCy = SJ_FloorCell( 0.5f * ( qMinY + qMaxY ) );
+
+	const float qWidth = Max( 0.0f, qMaxX - qMinX );
+	const float qHeight = Max( 0.0f, qMaxY - qMinY );
+	const bool isDegenerateArea = ( qWidth <= 1.0e-4f || qHeight <= 1.0e-4f );
+	const double totalQueryArea = isDegenerateArea ? 1.0 : ( double( qWidth ) * double( qHeight ) );
+
+	// Barrier-aware BFS reachability mask from center cell across open faces (up to 16x16 query window).
+	const int bfsMinCx = Min( minCx, centerCx );
+	const int bfsMaxCx = Max( maxCx, centerCx );
+	const int bfsMinCy = Min( minCy, centerCy );
+	const int bfsMaxCy = Max( maxCy, centerCy );
+	const int bfsW = bfsMaxCx - bfsMinCx + 1;
+	const int bfsH = bfsMaxCy - bfsMinCy + 1;
+	const bool useBfsFilter = ( bfsW > 0 && bfsH > 0 && bfsW <= 16 && bfsH <= 16 && ( bfsW > 1 || bfsH > 1 ) );
+
+	uint8_t cellAllowed[256] = {};
+	if( useBfsFilter )
+	{
+		const sjFluidSnapSpan_t* gridSpan[256] = {};
+		int cachedTx = INT32_MIN;
+		int cachedTy = INT32_MIN;
+		const sjFluidSnapTile_t* cachedTile = NULL;
+		for( int cy = bfsMinCy; cy <= bfsMaxCy; ++cy )
+		{
+			const int ty = SJ_FloorDiv16( cy );
+			const int ly = cy - ty * SJ_FLUID_TILE_DIM;
+			for( int cx = bfsMinCx; cx <= bfsMaxCx; ++cx )
+			{
+				const int tx = SJ_FloorDiv16( cx );
+				const int lx = cx - tx * SJ_FLUID_TILE_DIM;
+				if( tx != cachedTx || ty != cachedTy )
+				{
+					cachedTx = tx;
+					cachedTy = ty;
+					cachedTile = SJ_FindSnapTile( snap, tx, ty );
+				}
+				if( cachedTile == NULL )
+				{
+					continue;
+				}
+				const int colIdx = ( ly << 4 ) | lx;
+				const uint8_t nSpans = cachedTile->colNumSpans[colIdx];
+				const uint32_t sStart = cachedTile->colSpanStart[colIdx];
+				const sjFluidSnapSpan_t* picked = NULL;
+				bool pickedWet = false;
+				for( uint8_t si = 0; si < nSpans; ++si )
+				{
+					const sjFluidSnapSpan_t& sp = snap.spans[int( sStart + si )];
+					if( sp.ceilingZ < worldBounds[0].z || sp.floorZ > worldBounds[1].z )
+					{
+						continue;
+					}
+					const bool spWet = ( sp.totalDepth > 0.0f && sp.surfaceZ >= worldBounds[0].z && sp.floorZ <= worldBounds[1].z );
+					if( picked == NULL || ( spWet && !pickedWet ) || ( spWet == pickedWet && sp.surfaceZ > picked->surfaceZ ) )
+					{
+						picked = &sp;
+						pickedWet = spWet;
+					}
+				}
+				gridSpan[( cy - bfsMinCy ) * bfsW + ( cx - bfsMinCx )] = picked;
+			}
+		}
+
+		const int startGx = centerCx - bfsMinCx;
+		const int startGy = centerCy - bfsMinCy;
+		const int startIdx = startGy * bfsW + startGx;
+		int queue[256];
+		int qHead = 0;
+		int qTail = 0;
+		cellAllowed[startIdx] = 1u;
+		queue[qTail++] = startIdx;
+
+		static const int kDx[4] = { 1, -1, 0, 0 };
+		static const int kDy[4] = { 0, 0, 1, -1 };
+
+		while( qHead < qTail )
+		{
+			const int uIdx = queue[qHead++];
+			const int ux = uIdx % bfsW;
+			const int uy = uIdx / bfsW;
+			const sjFluidSnapSpan_t* uSp = gridSpan[uIdx];
+			for( int d = 0; d < 4; ++d )
+			{
+				const int vx = ux + kDx[d];
+				const int vy = uy + kDy[d];
+				if( vx < 0 || vx >= bfsW || vy < 0 || vy >= bfsH )
+				{
+					continue;
+				}
+				const int vIdx = vy * bfsW + vx;
+				if( cellAllowed[vIdx] != 0u )
+				{
+					continue;
+				}
+				const sjFluidSnapSpan_t* vSp = gridSpan[vIdx];
+				if( uSp != NULL && ( uSp->faceOpenMask & ( 1u << d ) ) == 0u )
+				{
+					continue;
+				}
+				if( vSp != NULL && ( vSp->faceOpenMask & ( 1u << ( d ^ 1 ) ) ) == 0u )
+				{
+					continue;
+				}
+				if( uSp != NULL && vSp != NULL )
+				{
+					if( Min( uSp->ceilingZ, vSp->ceilingZ ) <= Max( uSp->floorZ, vSp->floorZ ) + 0.5f )
+					{
+						continue;
+					}
+				}
+				cellAllowed[vIdx] = 1u;
+				queue[qTail++] = vIdx;
+			}
+		}
+	}
 
 	bool foundAny = false;
 	bool foundWet = false;
@@ -4115,19 +5150,50 @@ bool SJ_FluidSampleColumnBounds( const idBounds& worldBounds, sjFluidSample_t& o
 	float maxSmoke = 0.0f, maxSteam = 0.0f, maxToxic = 0.0f;
 	float maxWet = 0.0f, maxHighWater = -1e30f;
 
+	double wetArea = 0.0;
+	double weightedSurfZ = 0.0;
+	double weightedCentX = 0.0;
+	double weightedCentY = 0.0;
+
+	int cachedTx = INT32_MIN;
+	int cachedTy = INT32_MIN;
+	const sjFluidSnapTile_t* cachedTile = NULL;
+
 	for( int cy = minCy; cy <= maxCy; ++cy )
 	{
+		const int ty = SJ_FloorDiv16( cy );
+		const int ly = cy - ty * SJ_FLUID_TILE_DIM;
+		const float cellY0 = float( cy ) * SJ_FLUID_CELL_SIZE;
+		const float cellY1 = cellY0 + SJ_FLUID_CELL_SIZE;
+		const float ovY0 = Max( qMinY, cellY0 );
+		const float ovY1 = Min( qMaxY, cellY1 );
+		const float ovH = Max( 0.0f, ovY1 - ovY0 );
+
 		for( int cx = minCx; cx <= maxCx; ++cx )
 		{
-			int tx, ty, colIdx;
-			SJ_CellToTileLocal( cx, cy, tx, ty, colIdx );
-			const sjFluidSnapTile_t* tile = SJ_FindSnapTile( snap, tx, ty );
-			if( tile == NULL )
+			if( useBfsFilter && cellAllowed[( cy - bfsMinCy ) * bfsW + ( cx - bfsMinCx )] == 0u )
 			{
 				continue;
 			}
-			const uint8_t nSpans = tile->colNumSpans[colIdx];
-			const uint32_t sStart = tile->colSpanStart[colIdx];
+			const int tx = SJ_FloorDiv16( cx );
+			const int lx = cx - tx * SJ_FLUID_TILE_DIM;
+			if( tx != cachedTx || ty != cachedTy )
+			{
+				cachedTx = tx;
+				cachedTy = ty;
+				cachedTile = SJ_FindSnapTile( snap, tx, ty );
+			}
+			if( cachedTile == NULL )
+			{
+				continue;
+			}
+			const int colIdx = ( ly << 4 ) | lx;
+			const uint8_t nSpans = cachedTile->colNumSpans[colIdx];
+			const uint32_t sStart = cachedTile->colSpanStart[colIdx];
+
+			bool colHasWet = false;
+			float colBestSurfZ = -1e30f;
+
 			for( uint8_t si = 0; si < nSpans; ++si )
 			{
 				const sjFluidSnapSpan_t& sp = snap.spans[int( sStart + si )];
@@ -4136,7 +5202,7 @@ bool SJ_FluidSampleColumnBounds( const idBounds& worldBounds, sjFluidSample_t& o
 					continue;
 				}
 				const float surfMaxZ = Max( sp.surfaceZ, sp.crustTopZ );
-				if( sp.totalDepth >= SJ_FLUID_DEPTH_WATER_MIN && sp.surfaceZ >= worldBounds[0].z && sp.crustTopZ <= worldBounds[1].z )
+				if( sp.totalDepth >= SJ_FLUID_DEPTH_WATER_MIN && sp.surfaceZ >= worldBounds[0].z && sp.floorZ <= worldBounds[1].z )
 				{
 					combinedContents |= sp.contentsMask;
 				}
@@ -4150,7 +5216,7 @@ bool SJ_FluidSampleColumnBounds( const idBounds& worldBounds, sjFluidSample_t& o
 					anyScorch = true;
 				}
 				if( ( sp.flags & SJ_SNAP_FLAG_SHOCKED ) != 0u &&
-					sp.totalDepth > 0.0f && worldBounds[0].z <= sp.surfaceZ + 2.0f && worldBounds[1].z >= sp.crustTopZ - 2.0f )
+					sp.totalDepth > 0.0f && worldBounds[0].z <= sp.surfaceZ + 2.0f && worldBounds[1].z >= sp.floorZ - 2.0f )
 				{
 					anyShock = true;
 				}
@@ -4171,9 +5237,14 @@ bool SJ_FluidSampleColumnBounds( const idBounds& worldBounds, sjFluidSample_t& o
 				maxSteam = Max( maxSteam, st );
 				maxToxic = Max( maxToxic, txD );
 
-				const bool isWetOverlap = ( sp.totalDepth > 0.0f && sp.surfaceZ >= worldBounds[0].z && sp.crustTopZ <= worldBounds[1].z );
+				const bool isWetOverlap = ( sp.totalDepth > 0.0f && sp.surfaceZ >= worldBounds[0].z && sp.floorZ <= worldBounds[1].z );
 				if( isWetOverlap )
 				{
+					if( !colHasWet || sp.surfaceZ > colBestSurfZ )
+					{
+						colHasWet = true;
+						colBestSurfZ = sp.surfaceZ;
+					}
 					if( !foundWet || sp.surfaceZ > bestSurfaceZ ||
 						( sp.surfaceZ == bestSurfaceZ && sp.totalDepth > bestDepth ) )
 					{
@@ -4193,6 +5264,25 @@ bool SJ_FluidSampleColumnBounds( const idBounds& worldBounds, sjFluidSample_t& o
 						bestDryScore = dryScore;
 						bestSpan = sp;
 					}
+				}
+			}
+
+			if( colHasWet )
+			{
+				const float cellX0 = float( cx ) * SJ_FLUID_CELL_SIZE;
+				const float cellX1 = cellX0 + SJ_FLUID_CELL_SIZE;
+				const float ovX0 = Max( qMinX, cellX0 );
+				const float ovX1 = Min( qMaxX, cellX1 );
+				const float ovW = Max( 0.0f, ovX1 - ovX0 );
+				const double cellArea = isDegenerateArea ? 1.0 : ( double( ovW ) * double( ovH ) );
+				if( cellArea > 0.0 )
+				{
+					const float centX = isDegenerateArea ? ( 0.5f * ( qMinX + qMaxX ) ) : ( 0.5f * ( ovX0 + ovX1 ) );
+					const float centY = isDegenerateArea ? ( 0.5f * ( qMinY + qMaxY ) ) : ( 0.5f * ( ovY0 + ovY1 ) );
+					wetArea += cellArea;
+					weightedSurfZ += cellArea * double( colBestSurfZ );
+					weightedCentX += cellArea * double( centX );
+					weightedCentY += cellArea * double( centY );
 				}
 			}
 		}
@@ -4217,6 +5307,23 @@ bool SJ_FluidSampleColumnBounds( const idBounds& worldBounds, sjFluidSample_t& o
 	if( maxHighWater > -1e29f )
 	{
 		outSample.highWaterZ = maxHighWater;
+	}
+
+	if( foundWet && wetArea > 1.0e-6 )
+	{
+		const float avgSurfZ = float( weightedSurfZ / wetArea );
+		outSample.surfaceZ = avgSurfZ;
+		outSample.totalLiquidDepth = Max( 0.0f, avgSurfZ - outSample.crustTopZ );
+		outSample.submersionDepth = ( worldBounds[0].z < avgSurfZ && worldBounds[0].z >= outSample.floorZ ) ? ( avgSurfZ - worldBounds[0].z ) : 0.0f;
+		outSample.wetFraction = idMath::ClampFloat( 0.0f, 1.0f, float( wetArea / Max( 1.0e-4, totalQueryArea ) ) );
+		outSample.wetCentroidXY.Set( float( weightedCentX / wetArea ), float( weightedCentY / wetArea ) );
+		outSample.hasWetCentroid = true;
+	}
+	else
+	{
+		outSample.wetFraction = 0.0f;
+		outSample.wetCentroidXY = vec2_zero;
+		outSample.hasWetCentroid = false;
 	}
 	return true;
 }
@@ -4283,6 +5390,9 @@ float SJ_FluidRayAttenuateHitscan(
 	bool entered = false;
 	float tCur = tEnter;
 	const int maxIters = abs( endCx - cx ) + abs( endCy - cy ) + 8;
+	int cachedTx = INT32_MIN;
+	int cachedTy = INT32_MIN;
+	const sjFluidSnapTile_t* cachedTile = NULL;
 
 	for( int iter = 0; iter < maxIters && tCur < tExit; ++iter )
 	{
@@ -4291,14 +5401,24 @@ float SJ_FluidRayAttenuateHitscan(
 		{
 			int tx, ty, colIdx;
 			SJ_CellToTileLocal( cx, cy, tx, ty, colIdx );
-			const sjFluidSnapTile_t* tile = SJ_FindSnapTile( snap, tx, ty );
+			if( tx != cachedTx || ty != cachedTy )
+			{
+				cachedTx = tx;
+				cachedTy = ty;
+				cachedTile = SJ_FindSnapTile( snap, tx, ty );
+			}
+			const sjFluidSnapTile_t* tile = cachedTile;
 			if( tile != NULL )
 			{
 				const uint8_t nSpans = tile->colNumSpans[colIdx];
 				const uint32_t sStart = tile->colSpanStart[colIdx];
-				for( uint8_t si = 0; si < nSpans; ++si )
+				// NB-28a: Iterate spans top-to-bottom when ray travels downward (delta.z < 0).
+				const int spanStart = ( delta.z < 0.0f ) ? ( int( nSpans ) - 1 ) : 0;
+				const int spanEnd = ( delta.z < 0.0f ) ? -1 : int( nSpans );
+				const int spanStep = ( delta.z < 0.0f ) ? -1 : 1;
+				for( int si = spanStart; si != spanEnd; si += spanStep )
 				{
-					const sjFluidSnapSpan_t& sp = snap.spans[int( sStart + si )];
+					const sjFluidSnapSpan_t& sp = snap.spans[int( sStart ) + si];
 					if( sp.totalDepth <= 0.001f )
 					{
 						continue;
@@ -4411,10 +5531,15 @@ bool SJ_FluidLineOccludedBySmoke( const idVec3& start, const idVec3& end, float 
 	{
 		return false;
 	}
+	// NP-14: Lock-free fast reject when no smoke exists anywhere in the published snapshot.
+	if( sim == &s_liveSim && !s_liveHasSmoke.load( std::memory_order_relaxed ) )
+	{
+		return false;
+	}
 	SJ_EnsureSnapshotPublishedForSingleThreadQuery( sim );
 	sjScopedSnapReader_t reader( sim );
 	const sjFluidSnapshot_t& snap = reader.Snap();
-	if( snap.tiles.Num() == 0 || snap.worldBounds.IsCleared() )
+	if( !snap.hasSmoke || snap.tiles.Num() == 0 || snap.smokeBounds.IsCleared() )
 	{
 		return false;
 	}
@@ -4428,7 +5553,7 @@ bool SJ_FluidLineOccludedBySmoke( const idVec3& start, const idVec3& end, float 
 
 	float tEnter = 0.0f;
 	float tExit = 1.0f;
-	if( !SJ_ClipSegmentToBounds( start, delta, snap.worldBounds.Expand( 16.0f ), tEnter, tExit ) || tExit <= tEnter )
+	if( !SJ_ClipSegmentToBounds( start, delta, snap.smokeBounds.Expand( 16.0f ), tEnter, tExit ) || tExit <= tEnter )
 	{
 		return false;
 	}
@@ -4452,6 +5577,9 @@ bool SJ_FluidLineOccludedBySmoke( const idVec3& start, const idVec3& end, float 
 	float accumSmokeDist = 0.0f;
 	float tCur = tEnter;
 	const int maxIters = abs( endCx - cx ) + abs( endCy - cy ) + 8;
+	int cachedTx = INT32_MIN;
+	int cachedTy = INT32_MIN;
+	const sjFluidSnapTile_t* cachedTile = NULL;
 
 	for( int iter = 0; iter < maxIters && tCur < tExit; ++iter )
 	{
@@ -4460,7 +5588,13 @@ bool SJ_FluidLineOccludedBySmoke( const idVec3& start, const idVec3& end, float 
 		{
 			int tx, ty, colIdx;
 			SJ_CellToTileLocal( cx, cy, tx, ty, colIdx );
-			const sjFluidSnapTile_t* tile = SJ_FindSnapTile( snap, tx, ty );
+			if( tx != cachedTx || ty != cachedTy )
+			{
+				cachedTx = tx;
+				cachedTy = ty;
+				cachedTile = SJ_FindSnapTile( snap, tx, ty );
+			}
+			const sjFluidSnapTile_t* tile = cachedTile;
 			if( tile != NULL )
 			{
 				const uint8_t nSpans = tile->colNumSpans[colIdx];
@@ -4557,18 +5691,25 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 	sim->simTimeMs += dtMs;
 	sim->tickCounter++;
 
-	// 1. Same-tick aperture unsealing (R2-m8: int64_t releasedVolumeQ across open cells in worldBounds)
+	// 1. Same-tick aperture unsealing (R2-m8 / FS2-17 / NB-27)
 	idList<sjFluidApertureEvent_t> apEvents;
 	SJ_ConsumeFluidApertureEvents( apEvents );
+	bool anyApertureAffectedFluid = false;
 	for( int i = 0; i < apEvents.Num(); ++i )
 	{
 		const sjFluidApertureEvent_t& ev = apEvents[i];
-		SJ_WakeBoundsTiles( sim, ev.worldBounds );
-		sim->bodiesDirty = true;
-		sim->statsDirty = true;
-		sim->snapshotDirty = true;
-		SJ_BumpVisualStamp( sim );
-		if( ev.fluidElement >= 0 && ev.fluidElement < SJ_NUM_LIQUID_ELEMS && ev.releasedVolumeQ > 0 )
+		const bool wokeTile = SJ_WakeBoundsTiles( sim, ev.worldBounds );
+		const bool hasRelease = ( ev.fluidElement >= 0 && ev.fluidElement < SJ_NUM_LIQUID_ELEMS && ev.releasedVolumeQ > 0 );
+		if( wokeTile || hasRelease )
+		{
+			anyApertureAffectedFluid = true;
+			sim->bodiesDirty = true;
+			sim->statsDirty = true;
+			sim->snapshotDirty = true;
+			SJ_BumpSimChangeStamp( sim );
+			SJ_BumpVisualStamp( sim );
+		}
+		if( hasRelease )
 		{
 			const sjFluidElement_t relElem = static_cast<sjFluidElement_t>( ev.fluidElement );
 			const int64_t relQ = ev.releasedVolumeQ;
@@ -4639,12 +5780,12 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 									  targets[t].z );
 					remainingQ -= SJ_FluidInjectVolume( pos, relElem, want, injectVel );
 				}
-				// If some cells were ceiling-full, push remainder into the first target (which BFS-spills)
-				if( remainingQ > 0 )
+				// NB-27: If some cells were ceiling-full, retry across all targets[0..N-1] (each BFS-spills) before draining.
+				for( int t = 0; t < targets.Num() && remainingQ > 0; ++t )
 				{
-					const idVec3 pos( ( float( targets[0].cx ) + 0.5f ) * SJ_FLUID_CELL_SIZE,
-									  ( float( targets[0].cy ) + 0.5f ) * SJ_FLUID_CELL_SIZE,
-									  targets[0].z );
+					const idVec3 pos( ( float( targets[t].cx ) + 0.5f ) * SJ_FLUID_CELL_SIZE,
+									  ( float( targets[t].cy ) + 0.5f ) * SJ_FLUID_CELL_SIZE,
+									  targets[t].z );
 					remainingQ -= SJ_FluidInjectVolume( pos, relElem, remainingQ, injectVel );
 				}
 			}
@@ -4663,6 +5804,7 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 		SJ_StepBallisticStreams( sim, float( dtMs ) * 0.001f );
 		sim->statsDirty = true;
 		sim->snapshotDirty = true;
+		SJ_BumpSimChangeStamp( sim );
 		SJ_BumpVisualStamp( sim );
 	}
 
@@ -4728,14 +5870,14 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 		activeList.push_back( entry );
 	}
 
-	// True 0 ms sleeping-lake fast path: zero cell scans and zero snapshot rebuilds when calm
+	// True 0 ms sleeping-lake fast path: zero cell scans and zero snapshot rebuilds when calm (FS2-17)
 	const bool sleepTimerDue = ( sim->nextSleepExpiryMs >= 0 && sim->simTimeMs >= sim->nextSleepExpiryMs );
 	if( sleepTimerDue )
 	{
 		sim->statsDirty = true;
 		sim->snapshotDirty = true;
 	}
-	if( apEvents.Num() == 0 && sim->streams.Num() == 0 && activeList.empty() &&
+	if( !anyApertureAffectedFluid && sim->streams.Num() == 0 && activeList.empty() &&
 		!sim->bodiesDirty && !sim->bodyVolumesDirty && !sim->statsDirty && !sim->snapshotDirty )
 	{
 		sim->lastSteppedActiveCells = 0;
@@ -4765,8 +5907,10 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 		if( reclaimedAny )
 		{
 			SJ_BuildTileHashTable( sim->tiles, sim->tileHashSlots, sim->tileHashMask );
+			SJ_InvalidateDamSpatialIndex( sim );
 			SJ_UpdateSimStats( sim );
 			sim->snapshotDirty = true;
+			SJ_BumpSimChangeStamp( sim );
 		}
 		if( sim->snapshotDirty )
 		{
@@ -4822,61 +5966,124 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 	const int reach = ( sim->mapConfig.bloodWaterReach > 0 ) ? sim->mapConfig.bloodWaterReach : SJ_FluidGetReactionConfig().bloodWaterReach;
 	const float lavaYieldU = SJ_FluidGetElementSpec( SJ_ELEM_LAVA ).yieldDepthU;
 
-	// Track which tiles had activity/changes this tick (persistent scratch buffers -> 0 heap churn)
+	// Track which tiles had activity/changes this tick (bit 1 = sim/sleep dirty, bit 2 = visual dirty)
 	std::vector<uint8_t>& tileDirty = sim->scratchTileDirty;
 	std::vector<float>& tileMaxGrad = sim->scratchTileMaxGrad;
 	tileDirty.assign( size_t( stepTileCount ), 0 );
 	tileMaxGrad.assign( size_t( stepTileCount ), 0.0f );
 
-	// R2-M1: Relax piezometric pressureHeadZ for ceiling-full confined spans so upstream head drives flow across pipes
-	for( int sweep = 0; sweep < 4; ++sweep )
+	SJ_EnsureTileDamSlices( sim );
+
+	// R2-M1 / NP-4: Relax piezometric pressureHeadZ for ceiling-full confined spans; collect confined spans on sweep 0
+	// and skip sweeps 1..3 completely if none exist, else relax sweeps 1..3 strictly over scratchConfinedSpans.
+	std::vector<sjFluidConfinedSpanRef_t>& confinedSpans = sim->scratchConfinedSpans;
+	confinedSpans.clear();
+	for( int ai = 0; ai < stepTileCount; ++ai )
 	{
-		for( int ai = 0; ai < stepTileCount; ++ai )
+		sjFluidTile_t* tile = activeList[ai].tile;
+		sjFluidTile_t* adjTiles[4] = {
+			SJ_FindTile( sim, tile->tileX + 1, tile->tileY ),
+			SJ_FindTile( sim, tile->tileX - 1, tile->tileY ),
+			SJ_FindTile( sim, tile->tileX, tile->tileY + 1 ),
+			SJ_FindTile( sim, tile->tileX, tile->tileY - 1 )
+		};
+		for( int colIdx = 0; colIdx < SJ_FLUID_TILE_COLS; ++colIdx )
 		{
-			sjFluidTile_t* tile = activeList[ai].tile;
-			for( int colIdx = 0; colIdx < SJ_FLUID_TILE_COLS; ++colIdx )
+			sjFluidColumn_t& col = tile->cols[colIdx];
+			if( col.numSpans == 0 )
 			{
-				sjFluidColumn_t& col = tile->cols[colIdx];
-				if( col.numSpans == 0 )
+				continue;
+			}
+			const int lx = colIdx & 15;
+			const int ly = colIdx >> 4;
+			const int cx = tile->tileX * SJ_FLUID_TILE_DIM + lx;
+			const int cy = tile->tileY * SJ_FLUID_TILE_DIM + ly;
+			for( int si = 0; si < col.numSpans; ++si )
+			{
+				sjFluidSpan_t& sp = col.spans[si];
+				const int64_t maxQ = sp.MaxLiquidQ();
+				if( maxQ <= 0 || sp.TotalLiquidQ() < maxQ )
 				{
+					sp.pressureHeadZ = sp.SurfaceZ();
 					continue;
 				}
-				const int cx = tile->tileX * SJ_FLUID_TILE_DIM + ( colIdx & 15 );
-				const int cy = tile->tileY * SJ_FLUID_TILE_DIM + ( colIdx >> 4 );
-				for( int si = 0; si < col.numSpans; ++si )
+				confinedSpans.push_back( { ai, colIdx, si } );
+				float sumH = 0.0f;
+				int cnt = 0;
+				for( int d = 0; d < 4; ++d )
 				{
-					sjFluidSpan_t& sp = col.spans[si];
-					const int64_t maxQ = sp.MaxLiquidQ();
-					if( maxQ <= 0 || sp.TotalLiquidQ() < maxQ )
+					const int ncx = cx + kDx[d];
+					const int ncy = cy + kDy[d];
+					sjFluidTile_t* ntile = NULL;
+					int ncolIdx = 0;
+					if( d == 0 ) { if( lx < 15 ) { ntile = tile; ncolIdx = colIdx + 1; } else { ntile = adjTiles[0]; ncolIdx = ( ly << 4 ); } }
+					else if( d == 1 ) { if( lx > 0 ) { ntile = tile; ncolIdx = colIdx - 1; } else { ntile = adjTiles[1]; ncolIdx = ( ly << 4 ) | 15; } }
+					else if( d == 2 ) { if( ly < 15 ) { ntile = tile; ncolIdx = colIdx + 16; } else { ntile = adjTiles[2]; ncolIdx = lx; } }
+					else { if( ly > 0 ) { ntile = tile; ncolIdx = colIdx - 16; } else { ntile = adjTiles[3]; ncolIdx = ( 15 << 4 ) | lx; } }
+					if( ntile == NULL )
 					{
-						sp.pressureHeadZ = sp.SurfaceZ();
 						continue;
 					}
-					float sumH = 0.0f;
-					int cnt = 0;
-					for( int d = 0; d < 4; ++d )
+					sjFluidColumn_t& ncol = ntile->cols[ncolIdx];
+					if( !ncol.geometrySampled || ncol.numSpans == 0 )
 					{
-						const int ncx = cx + kDx[d];
-						const int ncy = cy + kDy[d];
-						sjFluidColumn_t* ncol = SJ_GetExistingPopulatedColumn( sim, ncx, ncy );
-						const int nsi = SJ_FindMatchingNeighborSpan( ncol, sp, false );
-						if( nsi < 0 )
-						{
-							continue;
-						}
-						sjFluidSpan_t& nsp = ncol->spans[nsi];
-						const float ovBot = Max( sp.CrustTopZ(), nsp.CrustTopZ() );
-						const float ovTop = Min( sp.ceilingZ, nsp.ceilingZ );
-						float dummySill = ovBot;
-						if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, ovBot, ovTop, dummySill, &sp, &nsp, d ) )
-						{
-							continue;
-						}
-						sumH += nsp.EffectiveHeadZ();
-						cnt++;
+						continue;
 					}
-					sp.pressureHeadZ = ( cnt > 0 ) ? Max( sp.SurfaceZ(), sumH / float( cnt ) ) : sp.SurfaceZ();
+					const int nsi = SJ_FindMatchingNeighborSpan( &ncol, sp, false );
+					if( nsi < 0 )
+					{
+						continue;
+					}
+					sjFluidSpan_t& nsp = ncol.spans[nsi];
+					const float ovBot = Max( sp.CrustTopZ(), nsp.CrustTopZ() );
+					const float ovTop = Min( sp.ceilingZ, nsp.ceilingZ );
+					float dummySill = ovBot;
+					if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, ovBot, ovTop, dummySill, &sp, &nsp, d, tile ) )
+					{
+						continue;
+					}
+					sumH += nsp.EffectiveHeadZ();
+					cnt++;
 				}
+				sp.pressureHeadZ = ( cnt > 0 ) ? Max( sp.SurfaceZ(), sumH / float( cnt ) ) : sp.SurfaceZ();
+			}
+		}
+	}
+	if( !confinedSpans.empty() )
+	{
+		for( int sweep = 1; sweep < 4; ++sweep )
+		{
+			for( size_t ci = 0; ci < confinedSpans.size(); ++ci )
+			{
+				const sjFluidConfinedSpanRef_t& ref = confinedSpans[ci];
+				sjFluidTile_t* tile = activeList[ref.ai].tile;
+				sjFluidSpan_t& sp = tile->cols[ref.colIdx].spans[ref.si];
+				const int cx = tile->tileX * SJ_FLUID_TILE_DIM + ( ref.colIdx & 15 );
+				const int cy = tile->tileY * SJ_FLUID_TILE_DIM + ( ref.colIdx >> 4 );
+				float sumH = 0.0f;
+				int cnt = 0;
+				for( int d = 0; d < 4; ++d )
+				{
+					const int ncx = cx + kDx[d];
+					const int ncy = cy + kDy[d];
+					sjFluidColumn_t* ncol = SJ_GetExistingPopulatedColumn( sim, ncx, ncy );
+					const int nsi = SJ_FindMatchingNeighborSpan( ncol, sp, false );
+					if( nsi < 0 )
+					{
+						continue;
+					}
+					sjFluidSpan_t& nsp = ncol->spans[nsi];
+					const float ovBot = Max( sp.CrustTopZ(), nsp.CrustTopZ() );
+					const float ovTop = Min( sp.ceilingZ, nsp.ceilingZ );
+					float dummySill = ovBot;
+					if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, ovBot, ovTop, dummySill, &sp, &nsp, d, tile ) )
+					{
+						continue;
+					}
+					sumH += nsp.EffectiveHeadZ();
+					cnt++;
+				}
+				sp.pressureHeadZ = ( cnt > 0 ) ? Max( sp.SurfaceZ(), sumH / float( cnt ) ) : sp.SurfaceZ();
 			}
 		}
 	}
@@ -4888,6 +6095,15 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 		const int tileDtMs = activeList[ai].effDtMs;
 		const float dtSec = float( tileDtMs ) * 0.001f;
 		tile->lastStepTick = uint32_t( sim->tickCounter );
+		SJ_AddTileSteppedBounds( sim, tile );
+
+		// NP-1 / FS2-18: Cache 4 cardinal neighbor tile pointers once per active tile for O(1) face resolution.
+		sjFluidTile_t* adjTiles[4] = {
+			SJ_FindTile( sim, tile->tileX + 1, tile->tileY ),
+			SJ_FindTile( sim, tile->tileX - 1, tile->tileY ),
+			SJ_FindTile( sim, tile->tileX, tile->tileY + 1 ),
+			SJ_FindTile( sim, tile->tileX, tile->tileY - 1 )
+		};
 
 		for( int colIdx = 0; colIdx < SJ_FLUID_TILE_COLS; ++colIdx )
 		{
@@ -4919,7 +6135,7 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 				if( SJ_FluidStepSpanLocalReactions( srcRx, tileDtMs, sim->simTimeMs, sim->tickCounter, reach, reactedQ, notifyScorch, triggerScaldSpread ) )
 				{
 					sim->stats.totalReactedQ += reactedQ;
-					tileDirty[ai] = 1;
+					tileDirty[ai] |= 3u;
 					SJ_BumpCellAndBorderVisualStamps( sim, cx, cy );
 					uint8_t newLocalMask = 0u;
 					for( int e = 0; e < SJ_NUM_LIQUID_ELEMS; ++e )
@@ -4954,7 +6170,7 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 								if( d < 4 )
 								{
 									float dummySill = ovBot;
-									if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, ovBot, ovTop, dummySill, &sp, &nsp, d ) )
+									if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, ovBot, ovTop, dummySill, &sp, &nsp, d, tile ) )
 									{
 										continue;
 									}
@@ -4966,6 +6182,11 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 								nsp.scaldingSteam = true;
 								nsp.scaldDps = Max( nsp.scaldDps, sp.scaldDps );
 								nsp.scaldExpireMs = Max( nsp.scaldExpireMs, sp.scaldExpireMs );
+								// NB-27: Wake neighbor tile & bump visualStamp so cross-tile scald renders and expires.
+								int ntx, nty, nci;
+								SJ_CellToTileLocal( ncx, ncy, ntx, nty, nci );
+								SJ_WakeTileAndNeighbors( sim, ntx, nty );
+								SJ_BumpCellAndBorderVisualStamps( sim, ncx, ncy );
 							}
 						}
 					}
@@ -5014,7 +6235,7 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 							const float ovBot = Max( sp.CrustTopZ(), nsp.CrustTopZ() );
 							const float ovTop = Min( sp.ceilingZ, nsp.ceilingZ );
 							float dummySill = ovBot;
-							if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, ovBot, ovTop, dummySill, &sp, &nsp, d ) )
+							if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, ovBot, ovTop, dummySill, &sp, &nsp, d, tile ) )
 							{
 								continue;
 							}
@@ -5054,7 +6275,7 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 							SJ_CellToTileLocal( ncx, ncy, ntx, nty, ncolIdx );
 							SJ_WakeTileAndNeighbors( sim, ntx, nty );
 							SJ_BumpCellAndBorderVisualStamps( sim, ncx, ncy );
-							tileDirty[ai] = 1;
+							tileDirty[ai] |= 3u;
 						}
 					}
 				}
@@ -5073,7 +6294,7 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 								sp.gasCeilingU[g] = Min( sp.ceilingZ - sp.floorZ, sp.gasCeilingU[g] + sp.gasRisingU[g] );
 								sp.gasRisingU[g] = 0.0f;
 							}
-							tileDirty[ai] = 1;
+							tileDirty[ai] |= 3u;
 							tile->visualStamp++;
 						}
 						if( sp.gasCeilingU[g] > 0.005f )
@@ -5088,20 +6309,48 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 							{
 								const int ncx = cx + kDx[d];
 								const int ncy = cy + kDy[d];
-								// Guard against allocating dry tiles behind sealed walls/apertures/dams
-								const float preGasBot = Max( sp.CrustTopZ(), sp.ceilingZ - 16.0f );
-								float preGasSill = preGasBot;
-								if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, preGasBot, sp.ceilingZ, preGasSill, &sp, NULL, d ) )
+								sjFluidTile_t* ntile = NULL;
+								int ncolIdx = 0;
+								int ntx = tile->tileX;
+								int nty = tile->tileY;
+								if( d == 0 ) { if( lx < 15 ) { ntile = tile; ncolIdx = colIdx + 1; } else { ntile = adjTiles[0]; ncolIdx = ( ly << 4 ); ntx = tile->tileX + 1; } }
+								else if( d == 1 ) { if( lx > 0 ) { ntile = tile; ncolIdx = colIdx - 1; } else { ntile = adjTiles[1]; ncolIdx = ( ly << 4 ) | 15; ntx = tile->tileX - 1; } }
+								else if( d == 2 ) { if( ly < 15 ) { ntile = tile; ncolIdx = colIdx + 16; } else { ntile = adjTiles[2]; ncolIdx = lx; nty = tile->tileY + 1; } }
+								else { if( ly > 0 ) { ntile = tile; ncolIdx = colIdx - 16; } else { ntile = adjTiles[3]; ncolIdx = ( 15 << 4 ) | lx; nty = tile->tileY - 1; } }
+
+								if( ntile == NULL )
 								{
-									continue;
+									const float preGasBot = Max( sp.CrustTopZ(), sp.ceilingZ - 16.0f );
+									float preGasSill = preGasBot;
+									if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, preGasBot, sp.ceilingZ, preGasSill, &sp, NULL, d, tile ) )
+									{
+										continue;
+									}
+									ntile = SJ_GetOrCreateTile( sim, ntx, nty );
+									adjTiles[d] = ntile;
+									if( sim->dynamicDams.Num() > 0 )
+									{
+										SJ_EnsureTileDamSlices( sim );
+									}
 								}
-								sjFluidColumn_t* ncol = SJ_EnsureColumnSampled( sim, ncx, ncy, sp.ceilingZ - 4.0f, true, true );
-								const int nsi = SJ_FindMatchingNeighborSpan( ncol, sp, false );
+								sjFluidColumn_t& ncol = ntile->cols[ncolIdx];
+								if( !ncol.geometrySampled )
+								{
+									if( sim->useSyntheticGeom )
+									{
+										SJ_SampleSyntheticColumn( sim, ncx, ncy, ncol );
+									}
+									else
+									{
+										SJ_SampleWorldCMColumn( ncol, ncx, ncy, sp.ceilingZ - 4.0f, true );
+									}
+								}
+								const int nsi = SJ_FindMatchingNeighborSpan( &ncol, sp, false );
 								if( nsi < 0 )
 								{
 									continue;
 								}
-								sjFluidSpan_t& nsp = ncol->spans[nsi];
+								sjFluidSpan_t& nsp = ncol.spans[nsi];
 								const float ovBot = Max( sp.floorZ, nsp.floorZ );
 								const float ovTop = Min( sp.ceilingZ, nsp.ceilingZ );
 								if( ovTop <= ovBot + 2.0f || srcBot >= nsp.ceilingZ )
@@ -5110,7 +6359,7 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 								}
 								const float gasSlabBot = Max( ovBot, ovTop - 16.0f );
 								float gasSill = gasSlabBot;
-								if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, gasSlabBot, ovTop, gasSill, &sp, &nsp, d ) )
+								if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, gasSlabBot, ovTop, gasSill, &sp, &nsp, d, tile ) )
 								{
 									continue;
 								}
@@ -5122,8 +6371,6 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 									outU[d] = flux;
 									totalOutU += flux;
 									dstSpans[d] = &nsp;
-									int ntx, nty, nci;
-									SJ_CellToTileLocal( ncx, ncy, ntx, nty, nci );
 									dstTx[d] = ntx;
 									dstTy[d] = nty;
 								}
@@ -5144,7 +6391,7 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 										gasList.push_back( gt );
 									}
 								}
-								tileDirty[ai] = 1;
+								tileDirty[ai] |= 3u;
 							}
 							// Thinning
 							const float thin = gspec.thinRateU * dtSec;
@@ -5155,7 +6402,7 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 							}
 							else
 							{
-								tileDirty[ai] = 1;
+								tileDirty[ai] |= 3u;
 							}
 							tile->visualStamp++;
 						}
@@ -5175,11 +6422,11 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 				sp.velY *= velDamp;
 				if( fabsf( sp.velX ) < 1.0f ) sp.velX = 0.0f;
 				if( fabsf( sp.velY ) < 1.0f ) sp.velY = 0.0f;
+				// NP-5: Pure horizontal velocity decay updates snapshot without bumping visualStamp (no mesh rebuild storm).
 				if( sp.velX != prevVx || sp.velY != prevVy )
 				{
 					tile->cachedSnapValid = false;
-					tile->visualStamp++;
-					tileDirty[ai] = 1;
+					tileDirty[ai] |= 1u;
 				}
 				if( totalQ <= 0 )
 				{
@@ -5207,6 +6454,8 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 					int				dstTy		= 0;
 					bool			isWeir		= false;
 					float			dH			= 0.0f;
+					float			sillTopZ	= 0.0f;
+					float			ovCeilZ		= 0.0f;
 					int64_t			reqQ[SJ_NUM_LIQUID_ELEMS]{};
 				};
 				dirReq_t reqs[4];
@@ -5217,20 +6466,50 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 				{
 					const int ncx = cx + kDx[d];
 					const int ncy = cy + kDy[d];
-					// Pre-check face obstruction over wetted height before allocating dry neighbor tiles
-					const float preWettedTop = Min( sp.ceilingZ, srcHead );
-					float preSill = srcCrust;
-					if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, srcCrust, preWettedTop, preSill, &sp, NULL, d ) )
+					sjFluidTile_t* ntile = NULL;
+					int ncolIdx = 0;
+					int ntx = tile->tileX;
+					int nty = tile->tileY;
+					if( d == 0 ) { if( lx < 15 ) { ntile = tile; ncolIdx = colIdx + 1; } else { ntile = adjTiles[0]; ncolIdx = ( ly << 4 ); ntx = tile->tileX + 1; } }
+					else if( d == 1 ) { if( lx > 0 ) { ntile = tile; ncolIdx = colIdx - 1; } else { ntile = adjTiles[1]; ncolIdx = ( ly << 4 ) | 15; ntx = tile->tileX - 1; } }
+					else if( d == 2 ) { if( ly < 15 ) { ntile = tile; ncolIdx = colIdx + 16; } else { ntile = adjTiles[2]; ncolIdx = lx; nty = tile->tileY + 1; } }
+					else { if( ly > 0 ) { ntile = tile; ncolIdx = colIdx - 16; } else { ntile = adjTiles[3]; ncolIdx = ( 15 << 4 ) | lx; nty = tile->tileY - 1; } }
+
+					if( ntile == NULL )
 					{
-						continue;
+						// Only run dst==NULL pre-check when crossing into an unallocated neighbor tile
+						const float preWettedTop = Min( sp.ceilingZ, srcHead );
+						float preSill = srcCrust;
+						if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, srcCrust, preWettedTop, preSill, &sp, NULL, d, tile, true ) )
+						{
+							continue;
+						}
+						ntile = SJ_GetOrCreateTile( sim, ntx, nty );
+						adjTiles[d] = ntile;
+						if( sim->dynamicDams.Num() > 0 )
+						{
+							SJ_EnsureTileDamSlices( sim );
+						}
 					}
-					sjFluidColumn_t* ncol = SJ_EnsureColumnSampled( sim, ncx, ncy, srcCrust + 2.0f, true, true );
-					const int nsi = SJ_FindMatchingNeighborSpan( ncol, sp, true );
+					sjFluidColumn_t& ncol = ntile->cols[ncolIdx];
+					if( !ncol.geometrySampled )
+					{
+						if( sim->useSyntheticGeom )
+						{
+							SJ_SampleSyntheticColumn( sim, ncx, ncy, ncol );
+						}
+						else
+						{
+							SJ_SampleWorldCMColumn( ncol, ncx, ncy, srcCrust + 2.0f, true );
+						}
+					}
+					const int nsi = SJ_FindMatchingNeighborSpan( &ncol, sp, true );
 					if( nsi < 0 )
 					{
+						sp.lastBlockedFaceMask |= static_cast<uint8_t>( 1u << d );
 						continue;
 					}
-					sjFluidSpan_t& nsp = ncol->spans[nsi];
+					sjFluidSpan_t& nsp = ncol.spans[nsi];
 					const float dstCrust = nsp.CrustTopZ();
 					const float dstSurf = nsp.SurfaceZ();
 					const float dstHead = nsp.EffectiveHeadZ();
@@ -5238,7 +6517,7 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 					const float ovCeil = Min( sp.ceilingZ, nsp.ceilingZ );
 					const float wettedTop = Min( ovCeil, Max( srcHead, dstHead ) );
 					float sillTopZ = ovBot;
-					if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, ovBot, wettedTop, sillTopZ, &sp, &nsp, d ) )
+					if( SJ_EvaluateFaceObstruction( sim, cx, cy, ncx, ncy, ovBot, wettedTop, sillTopZ, &sp, &nsp, d, tile, true ) )
 					{
 						continue;
 					}
@@ -5258,8 +6537,6 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 					tileMaxGrad[ai] = Max( tileMaxGrad[ai], dH );
 
 					const bool isWeir = ( Max( srcCrust, sillTopZ ) - dstSurf ) > SJ_FLUID_WEIR_DROP_MIN_U;
-					int ntx, nty, nci;
-					SJ_CellToTileLocal( ncx, ncy, ntx, nty, nci );
 
 					reqs[d].dst = &nsp;
 					reqs[d].dstCx = ncx;
@@ -5268,9 +6545,13 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 					reqs[d].dstTy = nty;
 					reqs[d].isWeir = isWeir;
 					reqs[d].dH = dH;
+					reqs[d].sillTopZ = sillTopZ;
+					reqs[d].ovCeilZ = ovCeil;
 
-					// Distribute outgoing depth across layers from top (lightest) to bottom (heaviest)
-					float availHead = isWeir ? Max( srcDepth, srcHead - Max( srcCrust, sillTopZ ) ) : Min( dH, srcHead - Max( srcCrust, effDstCrust ) );
+					// FS2-1 / NB-16: Prevent dam siphoning by bounding weir head to liquid strictly above crestZ.
+					const float crestZ = Max( srcCrust, sillTopZ );
+					const float overSillHead = Max( 0.0f, Min( srcHead, ovCeil ) - crestZ );
+					float availHead = isWeir ? overSillHead : Min( dH, srcHead - Max( srcCrust, effDstCrust ) );
 					for( int oi = 0; oi < SJ_NUM_LIQUID_ELEMS && availHead > 0.0f; ++oi )
 					{
 						const sjFluidElement_t e = orderTop[oi];
@@ -5365,11 +6646,13 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 						ft.dst = reqs[d].dst;
 						ft.srcCx = cx;
 						ft.srcCy = cy;
+						ft.srcSpanIdx = si;
 						ft.dstCx = reqs[d].dstCx;
 						ft.dstCy = reqs[d].dstCy;
 						ft.dstTileX = reqs[d].dstTx;
 						ft.dstTileY = reqs[d].dstTy;
 						ft.dir = d;
+						ft.srcBloodDist = sp.bloodSourceDist;
 						ft.dtSec = dtSec;
 						ft.isWeir = reqs[d].isWeir;
 						for( int e = 0; e < SJ_NUM_LIQUID_ELEMS; ++e )
@@ -5378,17 +6661,21 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 						}
 						if( reqs[d].isWeir )
 						{
-							const float lipX = ( float( cx ) + 0.5f + 0.5f * float( kDx[d] ) ) * SJ_FLUID_CELL_SIZE;
-							const float lipY = ( float( cy ) + 0.5f + 0.5f * float( kDy[d] ) ) * SJ_FLUID_CELL_SIZE;
-							const float lipZ = srcCrust + 0.5f * srcDepth;
+							// FS2-1 / NB-16: Launch nudged into destination cell, above crestZ and below ovCeilZ.
+							const float crestZ = Max( srcCrust, reqs[d].sillTopZ );
+							const float topZ = Min( reqs[d].ovCeilZ, srcHead );
+							const float overHead = Max( 0.0f, topZ - crestZ );
+							const float lipX = ( float( cx ) + 0.5f + 0.5f * float( kDx[d] ) ) * SJ_FLUID_CELL_SIZE + 0.05f * float( kDx[d] );
+							const float lipY = ( float( cy ) + 0.5f + 0.5f * float( kDy[d] ) ) * SJ_FLUID_CELL_SIZE + 0.05f * float( kDy[d] );
+							const float lipZ = Min( reqs[d].ovCeilZ - 0.25f, Max( crestZ + 0.5f * overHead, crestZ + 0.35f ) );
 							const float vOut = idMath::ClampFloat( 96.0f, SJ_FLUID_FACE_SPEED_CAP,
-								idMath::Sqrt( 2.0f * SJ_FLUID_GRAVITY_U * Max( 1.0f, srcDepth ) ) * 0.25f + 96.0f );
+								idMath::Sqrt( 2.0f * SJ_FLUID_GRAVITY_U * Max( 1.0f, overHead ) ) * 0.25f + 96.0f );
 							ft.weirPos.Set( lipX, lipY, lipZ );
 							ft.weirVel.Set( float( kDx[d] ) * vOut, float( kDy[d] ) * vOut, 0.0f );
 						}
 						fluxList.push_back( ft );
 					}
-					tileDirty[ai] = 1;
+					tileDirty[ai] |= 3u;
 				}
 			}
 		}
@@ -5403,7 +6690,8 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 		inflowSpans.reserve( fluxList.size() );
 	}
 
-	// Pass 2a: Deduct all outgoing quantities from source spans first so confined pipe cells make room for inflow
+	// Pass 2a: Deduct all outgoing quantities from source spans first so confined pipe cells make room for inflow.
+	// NB-15: srcBloodDist was snapshotted on ft before Pass 2a resets emptied sources.
 	for( size_t fi = 0; fi < fluxList.size(); ++fi )
 	{
 		sjFluidFluxTransfer_t& ft = fluxList[fi];
@@ -5426,7 +6714,44 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 		}
 	}
 
-	// Pass 2b: Accept into destination spans up to MaxLiquidQ() (returning any overflow to src) or launch weir streams
+	auto refundCappedToSrc = [&]( const sjFluidFluxTransfer_t& ft, int e, int64_t refundQ )
+	{
+		if( refundQ <= 0 )
+		{
+			return;
+		}
+		// NB-5: Never push ft.src above MaxLiquidQ(); spill any overflow via SJ_DepositLiquidWithCap.
+		const int64_t directQ = Min( refundQ, ft.src->RemainingCapQ() );
+		if( directQ > 0 )
+		{
+			const bool srcWasEmpty = ( ft.src->liquidQ[e] == 0 );
+			ft.src->liquidQ[e] += directQ;
+			if( srcWasEmpty )
+			{
+				sim->bodiesDirty = true;
+			}
+			// NB-15: Restore blood reach provenance on refund.
+			if( e == SJ_ELEM_BLOOD )
+			{
+				ft.src->bloodSourceDist = uint8_t( Min( int( ft.src->bloodSourceDist ), int( ft.srcBloodDist ) ) );
+			}
+		}
+		const int64_t overflowQ = refundQ - directQ;
+		if( overflowQ > 0 )
+		{
+			const int64_t spilledQ = SJ_DepositLiquidWithCap(
+				sim, ft.srcCx, ft.srcCy, ft.srcSpanIdx,
+				static_cast<sjFluidElement_t>( e ), overflowQ,
+				ft.src->bodyId[e], ft.src->bodyGen[e], vec2_zero, false,
+				0, 0, -1, ft.srcBloodDist );
+			if( spilledQ < overflowQ )
+			{
+				sim->stats.totalDrainedQ += ( overflowQ - spilledQ );
+			}
+		}
+	};
+
+	// Pass 2b: Accept into destination spans up to MaxLiquidQ() (capped refund to src + overflow spill) or launch weir streams
 	for( size_t fi = 0; fi < fluxList.size(); ++fi )
 	{
 		const sjFluidFluxTransfer_t& ft = fluxList[fi];
@@ -5454,19 +6779,18 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 				}
 				else
 				{
-					// R2-m4: At 512-stream cap with no close match, retain volume in lip cell
-					ft.src->liquidQ[e] += q;
+					// R2-m4 / NB-5 / NB-15: At 512-stream cap with no close match, retain volume capped in lip cell
+					refundCappedToSrc( ft, e, q );
 				}
 			}
 			else
 			{
-				const int64_t dstMaxQ = ft.dst->MaxLiquidQ();
-				const int64_t roomQ = Max<int64_t>( 0, dstMaxQ - ft.dst->TotalLiquidQ() );
+				const int64_t roomQ = ft.dst->RemainingCapQ();
 				const int64_t acceptQ = Min( q, roomQ );
 				const int64_t rejectQ = q - acceptQ;
 				if( rejectQ > 0 )
 				{
-					ft.src->liquidQ[e] += rejectQ;
+					refundCappedToSrc( ft, e, rejectQ );
 				}
 				if( acceptQ > 0 )
 				{
@@ -5483,7 +6807,7 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 					}
 					if( e == SJ_ELEM_BLOOD )
 					{
-						ft.dst->bloodSourceDist = uint8_t( Min( int( ft.dst->bloodSourceDist ), Min( 254, int( ft.src->bloodSourceDist ) + 1 ) ) );
+						ft.dst->bloodSourceDist = uint8_t( Min( int( ft.dst->bloodSourceDist ), Min( 254, int( ft.srcBloodDist ) + 1 ) ) );
 					}
 					movedSum += acceptQ;
 				}
@@ -5588,10 +6912,15 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 								}
 							}
 							sim->stats.totalDriedQ += dryQ;
-							tileDirty[ai] = 1;
+							tileDirty[ai] |= 3u;
 							const int dcx = tile->tileX * SJ_FLUID_TILE_DIM + ( colIdx & 15 );
 							const int dcy = tile->tileY * SJ_FLUID_TILE_DIM + ( colIdx >> 4 );
 							SJ_BumpCellAndBorderVisualStamps( sim, dcx, dcy );
+						}
+						// NB-20: Keep thin-film drying tiles awake while sub-quantum remainder accumulates at high Hz / slowmo.
+						if( sp.drySubQ > 0 && sp.TotalLiquidQ() > 0 )
+						{
+							tileDirty[ai] |= 1u;
 						}
 					}
 				}
@@ -5605,7 +6934,7 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 						 ( sim->simTimeMs - sp.wetLastTimeMs ) >= int( SJ_FLUID_WET_DECAY_SEC * 1000.0f ) )
 				{
 					sp.wetLastTimeMs = -1;
-					tileDirty[ai] = 1;
+					tileDirty[ai] |= 3u;
 					tile->visualStamp++;
 				}
 				if( sp.burning || sp.scaldingSteam || sp.electricShocked || sp.HasAnyGas() )
@@ -5642,8 +6971,6 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 				if( zeroedAnyVel )
 				{
 					tile->cachedSnapValid = false;
-					tile->visualStamp++;
-					SJ_BumpVisualStamp( sim );
 				}
 			}
 		}
@@ -5653,17 +6980,27 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 		}
 	}
 
-	bool anyTickChanged = hadStreams || !fluxList.empty() || !gasList.empty() || apEvents.Num() > 0;
-	for( int ai = 0; ai < stepTileCount && !anyTickChanged; ++ai )
+	bool anyVisualChanged = hadStreams || !fluxList.empty() || !gasList.empty() || anyApertureAffectedFluid;
+	bool anySimChanged = anyVisualChanged;
+	for( int ai = 0; ai < stepTileCount; ++ai )
 	{
-		if( tileDirty[ai] != 0 )
+		if( ( tileDirty[ai] & 2u ) != 0u )
 		{
-			anyTickChanged = true;
+			anyVisualChanged = true;
+			anySimChanged = true;
+		}
+		else if( tileDirty[ai] != 0u )
+		{
+			anySimChanged = true;
 		}
 	}
-	if( anyTickChanged )
+	if( anyVisualChanged )
 	{
 		SJ_BumpVisualStamp( sim );
+	}
+	if( anySimChanged )
+	{
+		SJ_BumpSimChangeStamp( sim );
 	}
 
 	// 7. Reconcile connected water bodies, stats, reclaim empty sleeping tiles, and publish immutable snapshot
@@ -5692,7 +7029,9 @@ void SJ_FluidStepTick( int dtMs, const idVec3& activeCenter )
 	if( reclaimedAny )
 	{
 		SJ_BuildTileHashTable( sim->tiles, sim->tileHashSlots, sim->tileHashMask );
+		SJ_InvalidateDamSpatialIndex( sim );
 		SJ_UpdateSimStats( sim );
+		SJ_BumpSimChangeStamp( sim );
 	}
 
 	SJ_PublishSnapshot( sim );
@@ -5754,7 +7093,11 @@ void SJ_FluidExportVisualState( idList<sjFluidVisualTile_t>& outTiles, idList<sj
 				vc.smokeThicknessU = sp.gasCeilingU[SJ_GAS_SMOKE] + sp.gasRisingU[SJ_GAS_SMOKE];
 				vc.steamThicknessU = sp.gasCeilingU[SJ_GAS_STEAM] + sp.gasRisingU[SJ_GAS_STEAM];
 				vc.toxicThicknessU = sp.gasCeilingU[SJ_GAS_TOXIC] + sp.gasRisingU[SJ_GAS_TOXIC];
-				if( sp.wetLastTimeMs >= 0 )
+				if( sp.TotalLiquidQ() > 0 )
+				{
+					vc.wetness = 1.0f;
+				}
+				else if( sp.wetLastTimeMs >= 0 )
 				{
 					const float ageSec = Max( 0.0f, float( sim->simTimeMs - sp.wetLastTimeMs ) * 0.001f );
 					vc.wetness = ( ageSec < SJ_FLUID_WET_DECAY_SEC ) ? idMath::ClampFloat( 0.0f, 1.0f, 1.0f - ageSec / SJ_FLUID_WET_DECAY_SEC ) : 0.0f;
@@ -6065,6 +7408,7 @@ void SJ_FluidRestore( idRestoreGame* savefile )
 				sp.staticFaceMidBlockedMask = 0u;
 				sp.staticFaceHighBlockedMask = 0u;
 				sp.staticFaceSampledMask = 0u;
+				sp.lastBlockedFaceMask = 0u;
 				for( int d = 0; d < 4; ++d )
 				{
 					sp.staticFaceSillZ[d] = -1e30f;
@@ -6143,9 +7487,15 @@ void SJ_FluidRestore( idRestoreGame* savefile )
 		sim->dynamicDamsUnion.AddBounds( sim->dynamicDams[i].worldBounds );
 	}
 
+	SJ_InvalidateDamSpatialIndex( sim );
+	for( int ti = 0; ti < sim->tiles.Num(); ++ti )
+	{
+		SJ_AddTileSteppedBounds( sim, sim->tiles[ti] );
+	}
 	sim->bodiesDirty = true;
 	sim->bodyVolumesDirty = true;
 	SJ_EnsureBodiesAndStatsCurrent( sim );
+	SJ_BumpSimChangeStamp( sim );
 	SJ_BumpVisualStamp( sim );
 	SJ_UpdateSimStats( sim );
 	SJ_PublishSnapshot( sim );
@@ -6420,10 +7770,40 @@ bool SJ_FluidRunGateTests( idStr& outReport )
 		SJ_FluidGetStats( stPit );
 		const bool pitOk = ( pitQ > 0 && beyondWallQ == 0 && upperRimQ == 0 && SJ_ComputeLedgerDrift( stPit ) == 0 );
 
-		const bool ok = ( capturedParabola && bestQ > 0 && st.totalInFlightQ == 0 && errX < 16.0f && SJ_ComputeLedgerDrift( st ) == 0 && pitOk );
-		recordGate( "FS4", ok, va( "analyticX=%.1f landedX=%.1f err=%.1f drift=%lld pit=%lld beyond=%lld upper=%lld",
+		// Sub-check (FS2-1 / NB-16 / NB-17): 4-direction (+X/-X/+Y/-Y) partial-sill overtopping without siphoning or corner-merge collapse
+		SJ_SetupTestBoxArena( scratch, idBounds( idVec3( 0.0f, 0.0f, 0.0f ), idVec3( 144.0f, 144.0f, 128.0f ) ) );
+		SJ_FluidInitMap( idVec3( 72.0f, 72.0f, 16.0f ) );
+		sjFluidDamBox_t curbs[4];
+		curbs[0].worldBounds = idBounds( idVec3( 79.5f, 64.0f, 0.0f ), idVec3( 80.5f, 80.0f, 16.0f ) );
+		curbs[0].serial = 101ull;
+		curbs[1].worldBounds = idBounds( idVec3( 63.5f, 64.0f, 0.0f ), idVec3( 64.5f, 80.0f, 16.0f ) );
+		curbs[1].serial = 102ull;
+		curbs[2].worldBounds = idBounds( idVec3( 64.0f, 79.5f, 0.0f ), idVec3( 80.0f, 80.5f, 16.0f ) );
+		curbs[2].serial = 103ull;
+		curbs[3].worldBounds = idBounds( idVec3( 64.0f, 63.5f, 0.0f ), idVec3( 80.0f, 64.5f, 16.0f ) );
+		curbs[3].serial = 104ull;
+		SJ_FluidSetDynamicDams( curbs, 4 );
+		SJ_FluidInjectVolume( idVec3( 72.0f, 72.0f, 8.0f ), SJ_ELEM_WATER, 24 * SJ_FLUID_Q_PER_CELL_UNIT );
+		for( int t = 0; t < 120; ++t )
+		{
+			SJ_FluidStepTick( 16, idVec3( 72.0f, 72.0f, 16.0f ) );
+		}
+		const int64_t posXQ = SJ_FluidGetVolumeInBounds( idBounds( idVec3( 80.5f, 0.0f, -1.0f ), idVec3( 144.0f, 144.0f, 64.0f ) ) );
+		const int64_t negXQ = SJ_FluidGetVolumeInBounds( idBounds( idVec3( 0.0f, 0.0f, -1.0f ), idVec3( 63.5f, 144.0f, 64.0f ) ) );
+		const int64_t posYQ = SJ_FluidGetVolumeInBounds( idBounds( idVec3( 0.0f, 80.5f, -1.0f ), idVec3( 144.0f, 144.0f, 64.0f ) ) );
+		const int64_t negYQ = SJ_FluidGetVolumeInBounds( idBounds( idVec3( 0.0f, 0.0f, -1.0f ), idVec3( 144.0f, 63.5f, 64.0f ) ) );
+		sjFluidSample_t sCenter;
+		SJ_FluidSamplePoint( idVec3( 72.0f, 72.0f, 8.0f ), sCenter );
+		sjFluidStats_t stSill;
+		SJ_FluidGetStats( stSill );
+		const bool sill4DirOk = ( posXQ > 0 && negXQ > 0 && posYQ > 0 && negYQ > 0 &&
+								  sCenter.surfaceZ >= 15.5f && SJ_ComputeLedgerDrift( stSill ) == 0 );
+
+		const bool ok = ( capturedParabola && bestQ > 0 && st.totalInFlightQ == 0 && errX < 16.0f && SJ_ComputeLedgerDrift( st ) == 0 && pitOk && sill4DirOk );
+		recordGate( "FS4", ok, va( "analyticX=%.1f landedX=%.1f err=%.1f drift=%lld pit=%lld beyond=%lld upper=%lld sill4=(%lld,%lld,%lld,%lld,cZ=%.2f)",
 			analyticLandX, landedCenterX, errX, ( long long )SJ_ComputeLedgerDrift( st ),
-			( long long )pitQ, ( long long )beyondWallQ, ( long long )upperRimQ ) );
+			( long long )pitQ, ( long long )beyondWallQ, ( long long )upperRimQ,
+			( long long )posXQ, ( long long )negXQ, ( long long )posYQ, ( long long )negYQ, sCenter.surfaceZ ) );
 	}
 
 	// FS5: Multi-liquid density stratification (lava 2.6 bottom, water 1.0 middle, oil 0.8 top)

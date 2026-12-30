@@ -3065,7 +3065,7 @@ int idClip::ContentsWithContext( clipQueryContext_t& ctx, const idVec3& start,
 		}
 	}
 
-	if( ( contentMask & SJ_FLUID_CLIP_MASK ) != 0 && ( contents & contentMask & SJ_FLUID_CLIP_MASK ) != ( contentMask & SJ_FLUID_CLIP_MASK ) )
+	if( ( contentMask & SJ_FLUID_CLIP_MASK ) != 0 && SJ_FluidHasAnyWetState() && ( contents & contentMask & SJ_FLUID_CLIP_MASK ) != ( contentMask & SJ_FLUID_CLIP_MASK ) )
 	{
 		contents |= SJ_FluidContentsAtBounds( traceBounds, contentMask );
 	}
@@ -3597,7 +3597,7 @@ int idClip::Contents( const idVec3& start, const idClipModel* mdl, const idMat3&
 		}
 	}
 
-	if( ( contentMask & SJ_FLUID_CLIP_MASK ) != 0 && ( contents & contentMask & SJ_FLUID_CLIP_MASK ) != ( contentMask & SJ_FLUID_CLIP_MASK ) )
+	if( ( contentMask & SJ_FLUID_CLIP_MASK ) != 0 && SJ_FluidHasAnyWetState() && ( contents & contentMask & SJ_FLUID_CLIP_MASK ) != ( contentMask & SJ_FLUID_CLIP_MASK ) )
 	{
 		contents |= SJ_FluidContentsAtBounds( traceBounds, contentMask );
 	}

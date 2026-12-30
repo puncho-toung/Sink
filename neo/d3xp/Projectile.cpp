@@ -252,6 +252,8 @@ idProjectile::idProjectile() :
 	lightColor			= vec3_zero;
 	damagePower			= 1.0f;
 	fluidNormDist		= 0.0f;
+	sjIsBulletOrHitscan	= false;
+	sjFluidStimulus		= SJ_STIM_NONE;
 	launchedFromGrabber = false;
 	suppressCollisionImpulse = false;
 	mTouchTriggers		= false;
@@ -278,6 +280,8 @@ void idProjectile::Spawn()
 	SetPhysics( &physicsObj );
 	mNoExplodeDisappear = spawnArgs.GetBool( "no_explode_disappear", mNoExplodeDisappear );
 	mTouchTriggers = spawnArgs.GetBool( "touch_triggers", mTouchTriggers );
+	sjIsBulletOrHitscan = SJ_IsBulletOrHitscanProjectile( this );
+	sjFluidStimulus = SJ_ClassifyProjectileFluidStimulus( this );
 	renderEntity.entityFlags |= RE_FLAG_PROJECTILE;
 }
 
@@ -517,6 +521,8 @@ void idProjectile::Restore( idRestoreGame* savefile )
 		}
 	}
 
+	sjIsBulletOrHitscan = SJ_IsBulletOrHitscanProjectile( this );
+	sjFluidStimulus = SJ_ClassifyProjectileFluidStimulus( this );
 	SJ_SeedProjFluidTrack( this, GetPhysics()->GetOrigin() );
 }
 
@@ -811,6 +817,8 @@ void idProjectile::Launch( const idVec3& start, const idVec3& dir, const idVec3&
 
 	launchOrigin = start;
 	launchAxis = axis;
+	sjIsBulletOrHitscan = SJ_IsBulletOrHitscanProjectile( this );
+	sjFluidStimulus = SJ_ClassifyProjectileFluidStimulus( this );
 	SJ_SeedProjFluidTrack( this, start );
 
 	thruster.SetPosition( &physicsObj, 0, idVec3( GetPhysics()->GetBounds()[ 0 ].x, 0, 0 ) );
@@ -822,10 +830,11 @@ void idProjectile::Launch( const idVec3& start, const idVec3& dir, const idVec3&
 		{
 			// run physics for 1 second
 			RunPhysics();
-			if( state != EXPLODED && state != FIZZLED && SJ_FluidHasAnyActiveOrWetState() && SJ_IsBulletOrHitscanProjectile( this ) )
+			if( state != EXPLODED && state != FIZZLED && SJ_FluidHasAnyActiveOrWetState() && sjIsBulletOrHitscan )
 			{
+				const idVec3 segStart = SJ_GetProjFluidPrevOrg( this, start );
 				idVec3 fluidStopPt;
-				if( SJ_AttenuateHitscanSegment( damagePower, fluidNormDist, start, GetPhysics()->GetOrigin(), fluidStopPt ) )
+				if( SJ_AttenuateHitscanSegment( damagePower, fluidNormDist, segStart, GetPhysics()->GetOrigin(), fluidStopPt ) )
 				{
 					SetOrigin( fluidStopPt );
 					physicsObj.SetLinearVelocity( vec3_origin );
@@ -948,49 +957,9 @@ void idProjectile::Think()
 		RunPhysics();
 	}
 
-	if( state == LAUNCHED && SJ_FluidHasAnyActiveOrWetState() )
+	if( StepFluidInteraction( prevFluidOrg, MS2SEC( Max( 1, gameLocal.time - gameLocal.previousTime ) ) ) )
 	{
-		const idVec3 curOrg = GetPhysics()->GetOrigin();
-		if( SJ_IsBulletOrHitscanProjectile( this ) )
-		{
-			idVec3 fluidStopPt;
-			if( SJ_AttenuateHitscanSegment( damagePower, fluidNormDist, prevFluidOrg, curOrg, fluidStopPt ) )
-			{
-				SetOrigin( fluidStopPt );
-				physicsObj.SetLinearVelocity( vec3_origin );
-				Fizzle();
-				return;
-			}
-		}
-
-		sjFluidSample_t curSample;
-		if( SJ_FluidSamplePoint( curOrg, curSample ) )
-		{
-			const bool touchingFluid = curSample.submersionDepth > 0.0f ||
-									   ( curSample.totalLiquidDepth > 0.25f && curOrg.z <= curSample.surfaceZ + 8.0f );
-			if( touchingFluid )
-			{
-				const int stim = SJ_ClassifyProjectileFluidStimulus( this );
-				if( stim != SJ_STIM_NONE )
-				{
-					SJ_FluidTriggerStimulus( curOrg, ( stim == SJ_STIM_SPARK_ELECTRIC ) ? 48.0f : 64.0f, stim );
-				}
-			}
-			if( curSample.submersionDepth > 0.0f )
-			{
-				if( gameRenderWorld != NULL )
-				{
-					sjFluidSample_t prevSample;
-					if( !SJ_FluidSamplePoint( prevFluidOrg, prevSample ) || prevSample.submersionDepth <= 0.0f )
-					{
-						gameRenderWorld->AddFieldEvent( FIELD_EVENT_WAKE, curOrg, 20.0f, 14.0f );
-					}
-				}
-				const float dt = MS2SEC( Max( 1, gameLocal.time - gameLocal.previousTime ) );
-				const float damp = idMath::ClampFloat( 0.5f, 0.995f, 1.0f - dt * 2.0f * curSample.effectiveDensity );
-				physicsObj.SetLinearVelocity( physicsObj.GetLinearVelocity() * damp );
-			}
-		}
+		return;
 	}
 
 	DecayOriginAndAxisDelta();
@@ -998,6 +967,60 @@ void idProjectile::Think()
 	Present();
 
 	AddParticlesAndLight();
+}
+
+/*
+================
+idProjectile::StepFluidInteraction
+================
+*/
+bool idProjectile::StepFluidInteraction( const idVec3& fallbackPrevOrg, float dtSec )
+{
+	if( state != LAUNCHED || !SJ_FluidHasAnyActiveOrWetState() )
+	{
+		return false;
+	}
+
+	const idVec3 segStart = SJ_GetProjFluidPrevOrg( this, fallbackPrevOrg );
+	const idVec3 curOrg = GetPhysics()->GetOrigin();
+	if( sjIsBulletOrHitscan )
+	{
+		idVec3 fluidStopPt;
+		if( SJ_AttenuateHitscanSegment( damagePower, fluidNormDist, segStart, curOrg, fluidStopPt ) )
+		{
+			SetOrigin( fluidStopPt );
+			physicsObj.SetLinearVelocity( vec3_origin );
+			Fizzle();
+			return true;
+		}
+	}
+
+	sjFluidSample_t curSample;
+	if( SJ_FluidSamplePoint( curOrg, curSample ) )
+	{
+		const bool touchingFluid = curSample.submersionDepth > 0.0f ||
+								   ( curSample.totalLiquidDepth > 0.25f && curOrg.z <= curSample.surfaceZ + 8.0f );
+		if( touchingFluid && sjFluidStimulus != SJ_STIM_NONE )
+		{
+			SJ_FluidTriggerStimulus( curOrg, ( sjFluidStimulus == SJ_STIM_SPARK_ELECTRIC ) ? 48.0f : 64.0f, sjFluidStimulus );
+		}
+		if( curSample.submersionDepth > 0.0f )
+		{
+			if( gameRenderWorld != NULL )
+			{
+				sjFluidSample_t prevSample;
+				if( !SJ_FluidSamplePoint( segStart, prevSample ) || prevSample.submersionDepth <= 0.0f )
+				{
+					gameRenderWorld->AddFieldEvent( FIELD_EVENT_WAKE, curOrg, 20.0f, 14.0f );
+				}
+			}
+			const float dt = Max( 0.001f, dtSec );
+			const float damp = idMath::ClampFloat( 0.5f, 0.995f, 1.0f - dt * 2.0f * curSample.effectiveDensity );
+			physicsObj.SetLinearVelocity( physicsObj.GetLinearVelocity() * damp );
+		}
+	}
+	SJ_SeedProjFluidTrack( this, curOrg );
+	return false;
 }
 
 /*
@@ -1138,7 +1161,7 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 	dir = velocity;
 	dir.Normalize();
 
-	if( SJ_FluidHasAnyActiveOrWetState() && SJ_IsBulletOrHitscanProjectile( this ) )
+	if( SJ_FluidHasAnyActiveOrWetState() && sjIsBulletOrHitscan )
 	{
 		const idVec3 segStart = SJ_GetProjFluidPrevOrg( this, GetPhysics()->GetOrigin() );
 		idVec3 fluidStopPt;
@@ -1182,6 +1205,7 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 			{
 				suppressCollisionImpulse = true;
 			}
+			SJ_SeedProjFluidTrack( this, collision.endpos );
 			return false;
 		}
 	}
@@ -1709,13 +1733,9 @@ void idProjectile::Explode( const trace_t& collision, idEntity* ignore )
 
 	// If the explosion is in liquid, spawn a particle splash
 	idVec3 testOrg = GetPhysics()->GetOrigin();
-	if( SJ_FluidHasAnyActiveOrWetState() )
+	if( SJ_FluidHasAnyActiveOrWetState() && sjFluidStimulus != SJ_STIM_NONE )
 	{
-		const int stim = SJ_ClassifyProjectileFluidStimulus( this );
-		if( stim != SJ_STIM_NONE )
-		{
-			SJ_FluidTriggerStimulus( testOrg, ( stim == SJ_STIM_SPARK_ELECTRIC ) ? 48.0f : 64.0f, stim );
-		}
+		SJ_FluidTriggerStimulus( testOrg, ( sjFluidStimulus == SJ_STIM_SPARK_ELECTRIC ) ? 48.0f : 64.0f, sjFluidStimulus );
 	}
 	int testC = gameLocal.clip.Contents( testOrg, NULL, mat3_identity, CONTENTS_WATER, this );
 	if( testC & CONTENTS_WATER )
@@ -2376,6 +2396,11 @@ void idProjectile::SimulateProjectileFrame( int msec, int endTime )
 	}
 	SetOrigin( GetPhysics()->GetOrigin() );
 	SetAxis( GetPhysics()->GetAxis() );
+
+	if( StepFluidInteraction( oldOrigin, MS2SEC( Max( 1, msec ) ) ) )
+	{
+		return;
+	}
 
 	if( g_projectileDebug.GetBool() )
 	{

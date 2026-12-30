@@ -18,7 +18,7 @@
 constexpr float SJ_METERS = 0.0254f;
 constexpr float SJ_KG = 0.45359237f;
 constexpr float SJ_RADIUS = 0.002f;
-constexpr JPH::ObjectLayer SJ_STATIC = 0, SJ_MOVING = 1;
+constexpr JPH::ObjectLayer SJ_STATIC = 0, SJ_MOVING = 1, SJ_PRESCRIBED = 2;
 
 inline bool SJ_ValidRate( float hz )
 {
@@ -72,23 +72,29 @@ class idSJWorld final : private JPH::BroadPhaseLayerInterface, private JPH::Obje
 	private JPH::ObjectLayerPairFilter
 {
 public:
-	bool Init( const idSJRuntime& runtime, unsigned maxBodies = 8192 );
+	bool Init( const idSJRuntime& runtime, unsigned maxBodies = 8192, bool usePrescribedLayer = false );
 	// At 60 Hz update twice. At 120 Hz update once.
 	bool Step( idSJRuntime& runtime, float hz );
+	bool HasPrescribedLayer() const { return numLayers == 3; }
 	JPH::PhysicsSystem physics;
 	JPH::EPhysicsUpdateError updateError = JPH::EPhysicsUpdateError::None;
 
 private:
 	bool initialized = false;
-	JPH::uint GetNumBroadPhaseLayers() const override { return 2; }
+	JPH::uint numLayers = 2;
+	JPH::uint GetNumBroadPhaseLayers() const override { return numLayers; }
 	JPH::BroadPhaseLayer GetBroadPhaseLayer( JPH::ObjectLayer layer ) const override
 	{
+		if( layer == SJ_PRESCRIBED && numLayers < 3 )
+		{
+			return JPH::BroadPhaseLayer( 0 );
+		}
 		return JPH::BroadPhaseLayer( static_cast<JPH::uint8>( layer ) );
 	}
 #if defined( JPH_EXTERNAL_PROFILE ) || defined( JPH_PROFILE_ENABLED )
 	const char* GetBroadPhaseLayerName( JPH::BroadPhaseLayer layer ) const override
 	{
-		return layer == JPH::BroadPhaseLayer( 0 ) ? "Static" : "Moving";
+		return layer == JPH::BroadPhaseLayer( 0 ) ? "Static" : ( layer == JPH::BroadPhaseLayer( 1 ) ? "Moving" : "Prescribed" );
 	}
 #endif
 	bool ShouldCollide( JPH::ObjectLayer a, JPH::ObjectLayer b ) const override

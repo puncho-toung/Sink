@@ -178,6 +178,10 @@ public:
 	virtual void			FreeModelDef();
 
 	virtual bool			LoadAF();
+	virtual const char*		GetAFDeclName() const
+	{
+		return spawnArgs.GetString( "articulatedFigure", "" );
+	}
 	bool					IsActiveAF() const
 	{
 		return af.IsActive();
@@ -232,6 +236,8 @@ protected:
 	idMat3					spawnAxis;		// rotation axis used when spawned
 	int						nextSoundTime;	// next time this can make a sound
 	bool					clientAFPoseDirty; // true when a client snapshot delivered a new active AF pose
+	bool					clientAFSnapSeeded; // true after initial snapshot applied on client
+	bool					clientAFClipSolid; // cached server afClipSolid flag on client
 
 	void					Event_SetConstraintPosition( const char* name, const idVec3& pos );
 };
@@ -344,6 +350,7 @@ public:
 	void					SetupHead();
 
 	virtual void			Think();
+	virtual void			ClientThink( const int curTime, const float fraction, const bool predict );
 
 	virtual void			Hide();
 	virtual void			Show();

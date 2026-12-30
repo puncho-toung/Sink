@@ -330,18 +330,20 @@ bool idSJColliders::DecodeCompoundSubShape( const slot_t& s, const Shape* bodySh
 	out.childTrace = childTrace;
 	out.remainder = remainder;
 	out.partId = partId;
-	out.contents = part.contents ? part.contents : s.edit.contents;
+	out.contents = ( s.edit.contents == 0u ) ? 0u : ( part.contents ? part.contents : s.edit.contents );
 	out.material = part.material >= 0 ? unsigned( part.material ) : s.edit.material;
 	return true;
 }
 
 sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, unsigned map,
-						   const sjColliderEdit_t* edits, unsigned count, float hz, const char*& error, sjRigidFrame_t* frame )
+						   const sjColliderEdit_t* edits, unsigned count, float hz, const char*& error, sjRigidFrame_t* frame, bool skipPreflight )
 {
 	error = "invalid batch header";
 	auto& physics = world.physics;
 	auto& bodies = physics.GetBodyInterface();
-	if ( !map || !SJ_ValidRate( hz ) || ( count && !edits ) || count > SJ_CLIP_SLOTS ) return { sjUpdateResult_t::Rejected };
+	usePrescribedLayer = world.HasPrescribedLayer();
+	activeMoversInBatch = 0;
+	if ( !skipPreflight && ( !map || !SJ_ValidRate( hz ) || ( count && !edits ) || count > SJ_CLIP_SLOTS ) ) return { sjUpdateResult_t::Rejected };
 	pending.clear();
 	pending.resize( count );
 	insertions.clear();
@@ -357,14 +359,14 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 	{
 		const auto& e = edits[i];
 		const sjUpdateResult_t rejected{ sjUpdateResult_t::Rejected, e.slot };
-		if ( e.serial < SJ_CLIP_SLOTS || e.serial % SJ_CLIP_SLOTS != e.slot ||
-			 e.shape.map != map || ( i && edits[i-1].slot >= e.slot ) )
+		if ( !skipPreflight && ( e.serial < SJ_CLIP_SLOTS || e.serial % SJ_CLIP_SLOTS != e.slot ||
+			 e.shape.map != map || ( i && edits[i-1].slot >= e.slot ) ) )
 		{
 			error = "invalid slot serial";
 			return rejected;
 		}
 		const slot_t* old = e.slot < slots.size() ? &slots[e.slot] : nullptr;
-		if ( old && e.serial < old->edit.serial )
+		if ( !skipPreflight && old && e.serial < old->edit.serial )
 		{
 			error = "invalid slot serial";
 			return rejected;
@@ -375,20 +377,29 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 			if ( live ) ++removals;
 			continue;
 		}
-		const bool emptyCompound = e.shape.index <= assets.size() && assets[e.shape.index - 1].compound &&
-			CountActiveCompoundParts( *assets[e.shape.index - 1].compound, e.compoundMaskLo, e.compoundMaskHi ) == 0;
-		if ( e.shape.index > assets.size() || ( !e.contents && e.motion != SJ_RIGID && !emptyCompound ) || !e.spawn ||
-			 ( e.motion != SJ_FIXED && e.motion != SJ_MOVER && e.motion != SJ_PROXY && e.motion != SJ_RIGID ) )
+		if ( !skipPreflight )
 		{
-			error = "invalid shape/contents/motion";
-			return rejected;
+			const bool emptyCompound = e.shape.index <= assets.size() && assets[e.shape.index - 1].compound &&
+				CountActiveCompoundParts( *assets[e.shape.index - 1].compound, e.compoundMaskLo, e.compoundMaskHi ) == 0;
+			if ( e.shape.index > assets.size() || ( !e.contents && e.motion != SJ_RIGID && !emptyCompound ) || !e.spawn ||
+				 ( e.motion != SJ_FIXED && e.motion != SJ_MOVER && e.motion != SJ_PROXY && e.motion != SJ_RIGID ) )
+			{
+				error = "invalid shape/contents/motion";
+				return rejected;
+			}
+			if ( !Pose( e, pending[i].position, pending[i].rotation, error ) ) return rejected;
+			if ( old && old->edit.serial == e.serial && old->edit.shape.index &&
+				( e.spawn != old->edit.spawn || e.shape.index != old->edit.shape.index ) )
+			{
+				error = "immutable shape or spawn changed";
+				return rejected;
+			}
 		}
-		if ( !Pose( e, pending[i].position, pending[i].rotation, error ) ) return rejected;
-		if ( old && old->edit.serial == e.serial && old->edit.shape.index &&
-			( e.spawn != old->edit.spawn || e.shape.index != old->edit.shape.index ) )
+		else
 		{
-			error = "immutable shape or spawn changed";
-			return rejected;
+			pending[i].position = LoadVec3( e.origin ) * SJ_METERS;
+			const Vec3 ax = LoadVec3( e.axis[0] ), ay = LoadVec3( e.axis[1] ), az = LoadVec3( e.axis[2] );
+			pending[i].rotation = Mat44( Vec4( ax, 0 ), Vec4( ay, 0 ), Vec4( az, 0 ), Vec4( 0, 0, 0, 1 ) ).GetQuaternion().Normalized();
 		}
 		auto& p = pending[i];
 		const auto& asset = assets[e.shape.index - 1];
@@ -408,11 +419,12 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 		p.create = !nowEmpty && ( !live || old->edit.serial != e.serial || old->edit.motion != e.motion );
 		p.retire = live && ( nowEmpty || old->edit.serial != e.serial || old->edit.motion != e.motion );
 		p.invalidate = !p.create && !nowEmpty && ( e.owner != old->edit.owner || e.group != old->edit.group ||
-			e.contents != old->edit.contents || p.compoundMaskChanged );
+			e.contents != old->edit.contents || e.team != old->edit.team ||
+			e.groundSupportSerial != old->edit.groundSupportSerial || p.compoundMaskChanged );
 		if ( e.motion == SJ_RIGID )
 		{
 			p.freshRigid = !live || old->edit.serial != e.serial || old->edit.motion != SJ_RIGID;
-			if ( !PrepareRigid( e, old, p ) )
+			if ( !PrepareRigid( e, old, p, skipPreflight ) )
 			{
 				error = "invalid rigid input";
 				return rejected;
@@ -438,7 +450,7 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 		if ( p.retire ) ++removals;
 	}
 	error = "collider body capacity";
-	if ( creates > physics.GetMaxBodies() - physics.GetNumBodies() + removals ) return { sjUpdateResult_t::Rejected };
+	if ( !skipPreflight && creates > physics.GetMaxBodies() - physics.GetNumBodies() + removals ) return { sjUpdateResult_t::Rejected };
 	if ( count && slots.size() <= edits[count-1].slot ) slots.resize( edits[count-1].slot + 1 );
 	insertions.reserve( creates );
 	for ( unsigned i = 0; i < count; ++i )
@@ -448,11 +460,12 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 		if ( !pending[i].create ) continue;
 		auto& p = pending[i];
 		const Shape* createShape = p.compoundShape ? p.compoundShape.GetPtr() : assets[e.shape.index - 1].Shape();
-		// All prescribed objects collide with rigids only. The layer is
-		// independent of motion type and prevents proxy/proxy contacts.
+		// All prescribed objects collide with rigids only. When the opt-in 3rd
+		// broadphase layer is active, movers and proxies live in SJ_PRESCRIBED
+		// so actor motion never dirties the static world QuadTree.
 		BodyCreationSettings settings( createShape, p.position, p.rotation,
 			e.motion == SJ_FIXED ? EMotionType::Static : e.motion == SJ_RIGID ? EMotionType::Dynamic : EMotionType::Kinematic,
-			e.motion == SJ_RIGID ? SJ_MOVING : SJ_STATIC );
+			ObjectLayerFor( e.motion, usePrescribedLayer ) );
 		SJ_ApplyBodySettings( settings );
 		settings.mUserData = uint64( e.slot ) + 1;
 		if ( e.motion == SJ_RIGID )
@@ -511,6 +524,7 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 				s.lastFluidSurfaceZ = -1.0e30f;
 				s.lastFluidVel[0] = s.lastFluidVel[1] = s.lastFluidVel[2] = 0.0f;
 				s.floatEquilTimer = 0.0f;
+				s.carryContactShare = 0.0f;
 				s.hadFluidLastStep = false;
 				if ( s.carried )
 				{
@@ -523,6 +537,7 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 		bodies.DestroyBody( s.body );
 		s.body = BodyID();
 		s.wakeOnRelease = false;
+		s.movedThisStep = false;
 		--population( s.edit.motion );
 		++stats.destroyed;
 	}
@@ -550,6 +565,7 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 			s.body = p.created->GetID();
 			s.inertiaUnit = p.inertiaUnit;
 			s.compoundEmpty = false;
+			s.movedThisStep = false;
 			p.created = nullptr;
 			insertions.push_back( s.body );
 			if ( e.motion == SJ_RIGID )
@@ -560,6 +576,7 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 					s.lastFluidSurfaceZ = -1.0e30f;
 					s.lastFluidVel[0] = s.lastFluidVel[1] = s.lastFluidVel[2] = 0.0f;
 					s.floatEquilTimer = 0.0f;
+					s.carryContactShare = 0.0f;
 					s.hadFluidLastStep = false;
 				}
 			}
@@ -646,17 +663,31 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 			LoadVec3( e.axis[0] ) != LoadVec3( s.edit.axis[0] ) || LoadVec3( e.axis[1] ) != LoadVec3( s.edit.axis[1] ) ||
 			LoadVec3( e.axis[2] ) != LoadVec3( s.edit.axis[2] ) ) )
 		{
-			WakeNeighbors( physics, s );
+			s.movedThisStep = true;
 			if ( e.motion == SJ_MOVER && e.continuous && ( frame || ( !rigidBatch && !ragdolls.HasAny() ) ) )
 			{
+				WakeNeighbors( physics, s );
 				bodies.MoveKinematic( s.body, p.position, p.rotation, 1.0f / hz );
+				++activeMoversInBatch;
 				advance = p.moved = true;
 				++stats.targets;
 			}
 			else
 			{
+				const Body* sBody = physics.GetBodyLockInterfaceNoLock().TryGetBody( s.body );
+				const bool hadOldBounds = ( sBody != nullptr );
+				AABox combinedBounds = hadOldBounds ? sBody->GetWorldSpaceBounds() : AABox();
 				bodies.SetPositionAndRotation( s.body, p.position, p.rotation, EActivation::DontActivate );
-				WakeNeighbors( physics, s );
+				if ( sBody != nullptr )
+				{
+					if ( hadOldBounds ) combinedBounds.Encapsulate( sBody->GetWorldSpaceBounds() );
+					else combinedBounds = sBody->GetWorldSpaceBounds();
+					WakeNeighborsInBox( physics, s, combinedBounds );
+				}
+				else
+				{
+					WakeNeighbors( physics, s );
+				}
 				++stats.snaps;
 			}
 		}
@@ -684,6 +715,7 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 	std::vector<Ref<Constraint>> transientConstraints;
 	struct transientCleanup_t
 	{
+		idSJColliders& self;
 		PhysicsSystem& physics;
 		std::vector<Ref<Constraint>>& constraints;
 		std::vector<sjActorPush_t>& pushes;
@@ -695,11 +727,13 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 			constraints.clear();
 			if ( clearQueues )
 			{
+				const bool hadWeights = !weights.empty();
 				pushes.clear();
 				weights.clear();
+				if ( hadWeights ) self.SyncStepListener( physics );
 			}
 		}
-	} cleanup{ physics, transientConstraints, queuedPushes, queuedWeights, frame != nullptr };
+	} cleanup{ *this, physics, transientConstraints, queuedPushes, queuedWeights, frame != nullptr };
 	if ( stats.rigids || ragdolls.HasAny() )
 	{
 		// Evaluate new filter relationships before applying explicit
@@ -708,6 +742,10 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 			if ( pending[i].invalidate && !pending[i].create )
 				WakeNeighbors( physics, slots[edits[i].slot] );
 	}
+	if ( frame && fluidQueryFn != nullptr && ( !rigids.empty() || ragdolls.HasAny() ) )
+	{
+		SyncStepListener( physics );
+	}
 	if ( stats.rigids )
 	{
 		for ( unsigned i = 0; i < count; ++i )
@@ -715,7 +753,7 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 				UpdateRigid( physics, edits[i], pending[i], frame != nullptr );
 		if ( frame )
 		{
-			if ( fluidQueryFn != nullptr && !rigids.empty() )
+			if ( fluidQueryFn != nullptr && ( !rigids.empty() || ragdolls.HasAny() ) )
 			{
 				WakeSleepingFluids( physics );
 			}
@@ -737,9 +775,14 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 			if ( !queuedPushes.empty() || !queuedWeights.empty() )
 			{
 				if ( ApplyActorActions( physics, transientConstraints ) ) advance = true;
+				if ( !queuedWeights.empty() ) SyncStepListener( physics );
 			}
 			advance |= physics.GetNumActiveBodies( EBodyType::RigidBody ) != 0;
 		}
+	}
+	else if ( frame && fluidQueryFn != nullptr && ragdolls.HasAny() )
+	{
+		WakeSleepingFluids( physics );
 	}
 	if ( frame && !advance && ragdolls.HasAny() )
 	{
@@ -747,11 +790,17 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 	}
 	if ( advance )
 	{
+		idleSnapBatches = 0;
 		lastHz = hz;
 		if ( stats.rigids ) MarkActiveRigids( physics );
 		++stats.steps;
 		pendingFloatSleepSlots.clear();
-		const bool ok = world.Step( runtime, hz );
+		bool ok = world.Step( runtime, hz );
+		if ( !ok && runtime.Temp()->IsEmpty() && world.updateError != EPhysicsUpdateError::None )
+		{
+			++stats.capacityWarnings;
+			ok = true;
+		}
 		if ( ok && stats.rigids && !pendingFloatSleepSlots.empty() )
 		{
 			DrainPendingFloatSleepSlots( physics );
@@ -763,6 +812,7 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 		}
 		for ( unsigned i = 0; i < count; ++i )
 		{
+			slots[edits[i].slot].movedThisStep = false;
 			const auto& p = pending[i];
 			if ( !p.moved ) continue;
 			const auto id = slots[edits[i].slot].body;
@@ -770,15 +820,34 @@ sjUpdateResult_t idSJColliders::Apply( idSJWorld& world, idSJRuntime& runtime, u
 			bodies.SetLinearAndAngularVelocity( id, Vec3::sZero(), Vec3::sZero() );
 			bodies.SetPositionAndRotation( id, p.position, p.rotation, EActivation::DontActivate );
 		}
+		activeMoversInBatch = 0;
 		error = "Jolt collider update";
 		if ( !ok ) return { sjUpdateResult_t::StepFailed };
 	}
-	else if ( creates || removals || stats.snaps != snaps || shapeMutated )
+	else
 	{
-		// FrameSync retires old broadphase nodes even while all bodies
-		// sleep. Zero dt runs tree maintenance without advancing the clock.
-		error = "Jolt broadphase maintenance";
-		if ( physics.Update( 0.0f, 1, runtime.Temp(), runtime.Jobs() ) != EPhysicsUpdateError::None ) return { sjUpdateResult_t::StepFailed };
+		for ( unsigned i = 0; i < count; ++i )
+		{
+			slots[edits[i].slot].movedThisStep = false;
+		}
+		activeMoversInBatch = 0;
+		if ( creates || removals || shapeMutated )
+		{
+			// FrameSync retires old broadphase nodes even while all bodies
+			// sleep. Zero dt runs tree maintenance without advancing the clock.
+			idleSnapBatches = 0;
+			error = "Jolt broadphase maintenance";
+			if ( physics.Update( 0.0f, 1, runtime.Temp(), runtime.Jobs() ) != EPhysicsUpdateError::None ) return { sjUpdateResult_t::StepFailed };
+		}
+		else if ( stats.snaps != snaps )
+		{
+			if ( ++idleSnapBatches >= 16u )
+			{
+				idleSnapBatches = 0;
+				error = "Jolt broadphase maintenance";
+				if ( physics.Update( 0.0f, 1, runtime.Temp(), runtime.Jobs() ) != EPhysicsUpdateError::None ) return { sjUpdateResult_t::StepFailed };
+			}
+		}
 	}
 	stats.awake = ( stats.rigids || ragdolls.HasAny() ) ? physics.GetNumActiveBodies( EBodyType::RigidBody ) : 0;
 	// The player proxy can relink every tick, even on an idle map.
@@ -824,7 +893,7 @@ bool idSJColliders::Ray( const idSJWorld& world, const float start[3], const flo
 			if ( !s ) return false;
 			const auto& e = s->edit;
 			const auto& asset = registry.assets[e.shape.index - 1];
-			const unsigned contents = asset.compound ? ( e.contents | asset.compound->unionPartContents ) : e.contents;
+			const unsigned contents = ( e.contents == 0u ) ? 0u : ( asset.compound ? ( e.contents | asset.compound->unionPartContents ) : e.contents );
 			if ( !( contents & filter.mask ) || ( filter.only && e.serial != filter.only ) ||
 				 ( filter.group && e.group == filter.group ) ) return false;
 			auto skip = [&]( unsigned spawn ) { return spawn && ( e.spawn == spawn || e.owner == spawn ); };

@@ -2311,6 +2311,213 @@ bool Test50RagdollsOn500BoxPileStress( bool performance )
 	REQUIRE( SJ_FreeMap() );
 	return true;
 }
+
+bool TestNeonBiomechanicsContinuityAndBuoyancy()
+{
+	unsigned map = 0;
+	REQUIRE( LoadFloorMap( 4, 4096u, map ) );
+	const char* error = nullptr;
+	sjRigidFrame_t rigidFrame{};
+	sjRagdollFrame_t ragFrame{};
+
+	const sjRagdollDef_t def = BuildHumanoidDef( 0x534A354E454F4E31ULL );
+	unsigned defIdx = 0;
+	REQUIRE( SJ_RegisterRagdollDef( map, def, defIdx, error ) && !error );
+
+	// 1. NM-19 GetDefPartMasses + FS3-15/NB-12 initialActiveTime continuity + NB-13 held ActiveCount + SetPartMass.
+	{
+		float defMasses[SJ_RAGDOLL_MAX_PARTS]{};
+		unsigned outCount = 0;
+		REQUIRE( SJ_GetRagdollDefPartMasses( map, defIdx, defMasses, SJ_RAGDOLL_MAX_PARTS, outCount ) );
+		REQUIRE( outCount == def.numParts );
+		for ( unsigned i = 0; i < outCount; ++i )
+		{
+			REQUIRE( std::isfinite( defMasses[i] ) && defMasses[i] > 0.5f && defMasses[i] < 200.0f );
+		}
+
+		sjRagdollPartPose_t poses[SJ_RAGDOLL_MAX_PARTS]{};
+		const float zero[3] = { 0.0f, 0.0f, 0.0f };
+		BuildInitialPoses( def, 0.0f, 0.0f, 16.0f, 0.0f, zero, zero, poses );
+
+		sjRagdollCreate_t create{};
+		create.defIndex = defIdx;
+		create.entityTag = 9501ULL;
+		create.clipMask = 1u;
+		create.contents = 1u;
+		create.toneDurationSec = 0.30f;
+		create.initialActiveTime = 2.5f;
+		create.startSleeping = false;
+		create.numParts = def.numParts;
+		create.initialPoses = poses;
+
+		unsigned h = 0;
+		REQUIRE( SJ_CreateRagdoll( map, create, h, error ) && h != 0 );
+		REQUIRE( SJ_StepColliders( map, nullptr, 0, 60.0f, rigidFrame, error ) );
+		REQUIRE( SJ_QueryRagdollFrame( map, ragFrame ) && ragFrame.numRagdolls == 1 );
+		REQUIRE( ragFrame.ragdolls[0].activeTime >= 2.5f );
+
+		REQUIRE( SJ_SetRagdollPartMass( map, h, 2, 45.0f ) );
+		REQUIRE( !SJ_SetRagdollPartMass( map, h, -1, 45.0f ) );
+		REQUIRE( !SJ_SetRagdollPartMass( map, h, int( def.numParts ), 45.0f ) );
+		REQUIRE( !SJ_SetRagdollPartMass( map, h, 2, 0.0f ) );
+		REQUIRE( !SJ_SetRagdollPartMass( map, h, 2, -10.0f ) );
+
+		// NB-13: ActiveCount counts held ragdolls using wasActiveBeforeHold.
+		REQUIRE( SJ_GetActiveRagdollCount( map ) == 1u );
+		REQUIRE( SJ_SetRagdollHeld( map, h, true ) );
+		REQUIRE( SJ_GetActiveRagdollCount( map ) == 1u );
+		REQUIRE( SJ_SetRagdollHeld( map, h, false ) );
+		REQUIRE( SJ_GetActiveRagdollCount( map ) == 1u );
+
+		SJ_DestroyRagdoll( map, h );
+	}
+
+	// 2. NM-18 Biological torque-bounded blast fold:
+	//    A heavy chest blast saturates joint muscle-tone torque limits and folds limbs
+	//    significantly more than a gentle nudge even while tone is active, with finite poses.
+	{
+		sjRagdollPartPose_t posesA[SJ_RAGDOLL_MAX_PARTS]{}, posesB[SJ_RAGDOLL_MAX_PARTS]{};
+		const float zero[3] = { 0.0f, 0.0f, 0.0f };
+		BuildInitialPoses( def, 0.0f, -96.0f, 64.0f, 0.0f, zero, zero, posesA );
+		BuildInitialPoses( def, 0.0f,  96.0f, 64.0f, 0.0f, zero, zero, posesB );
+
+		sjRagdollCreate_t createA{};
+		createA.defIndex = defIdx;
+		createA.entityTag = 9502ULL;
+		createA.clipMask = 1u;
+		createA.contents = 1u;
+		createA.toneDurationSec = 1.0f;
+		createA.numParts = def.numParts;
+		createA.initialPoses = posesA;
+
+		sjRagdollCreate_t createB = createA;
+		createB.entityTag = 9503ULL;
+		createB.initialPoses = posesB;
+
+		unsigned hBlast = 0, hGentle = 0;
+		REQUIRE( SJ_CreateRagdoll( map, createA, hBlast, error ) && hBlast != 0 );
+		REQUIRE( SJ_CreateRagdoll( map, createB, hGentle, error ) && hGentle != 0 );
+		REQUIRE( SJ_SetRagdollGravityFactor( map, hBlast, 0.0f ) );
+		REQUIRE( SJ_SetRagdollGravityFactor( map, hGentle, 0.0f ) );
+
+		sjRagdollImpulse_t blastImp{};
+		blastImp.hitPartIdx = 2; // chest
+		std::memcpy( blastImp.point, posesA[2].origin, sizeof( blastImp.point ) );
+		SetVec3( blastImp.dir, 1.0f, 0.0f, 0.0f );
+		blastImp.mag = 28000.0f;
+		blastImp.spread = 0.25f;
+		blastImp.maxDeltaV = 600.0f;
+		blastImp.maxDeltaW = 20.0f;
+		REQUIRE( SJ_QueueRagdollImpulse( map, hBlast, blastImp ) );
+
+		sjRagdollImpulse_t gentleImp = blastImp;
+		std::memcpy( gentleImp.point, posesB[2].origin, sizeof( gentleImp.point ) );
+		gentleImp.mag = 500.0f;
+		REQUIRE( SJ_QueueRagdollImpulse( map, hGentle, gentleImp ) );
+
+		for ( int step = 0; step < 20; ++step )
+		{
+			REQUIRE( SJ_StepColliders( map, nullptr, 0, 60.0f, rigidFrame, error ) );
+		}
+		REQUIRE( SJ_QueryRagdollFrame( map, ragFrame ) && ragFrame.numRagdolls == 2 );
+
+		auto measureFold = [&]( const sjRagdollPublished_t& pub ) -> float
+		{
+			auto angleBetween = []( const float a[3], const float b[3] )
+			{
+				float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+				if ( d > 1.0f ) d = 1.0f;
+				if ( d < -1.0f ) d = -1.0f;
+				return std::acos( d );
+			};
+			return angleBetween( pub.parts[0].axis[2], pub.parts[2].axis[2] ) +
+				   angleBetween( pub.parts[2].axis[2], pub.parts[3].axis[2] ) +
+				   angleBetween( pub.parts[0].axis[2], pub.parts[6].axis[2] );
+		};
+
+		float foldBlast = 0.0f, foldGentle = 0.0f;
+		for ( unsigned i = 0; i < ragFrame.numRagdolls; ++i )
+		{
+			const auto& pub = ragFrame.ragdolls[i];
+			for ( unsigned p = 0; p < pub.numParts; ++p )
+			{
+				REQUIRE( IsValidPose( pub.parts[p] ) );
+			}
+			REQUIRE( MaxJointSeparation( def, pub.parts ) <= 2.0f );
+			if ( pub.handle == hBlast ) foldBlast = measureFold( pub );
+			if ( pub.handle == hGentle ) foldGentle = measureFold( pub );
+		}
+		REQUIRE( foldBlast > foldGentle + 0.25f );
+
+		SJ_DestroyRagdoll( map, hBlast );
+		SJ_DestroyRagdoll( map, hGentle );
+	}
+
+	// 3. FS3-14 + NM-19 Ragdoll buoyancy & river current drift.
+	{
+		struct riverFluid_t
+		{
+			float surfaceZ = 96.0f;
+			float vx = 80.0f;
+		} river{};
+		auto riverQuery = []( const float*, const float*, sjFluidProbe_t& outProbe, void* user ) -> bool
+		{
+			const auto* r = static_cast<const riverFluid_t*>( user );
+			outProbe.hasFluid = true;
+			outProbe.surfaceZ = r->surfaceZ;
+			outProbe.floorZ = 0.0f;
+			outProbe.relDensity = 1.0f;
+			outProbe.linearDrag = 0.8f;
+			outProbe.angularDrag = 0.5f;
+			outProbe.velocity[0] = r->vx;
+			outProbe.velocity[1] = 0.0f;
+			outProbe.velocity[2] = 0.0f;
+			return true;
+		};
+		SJ_SetFluidQueryCallback( map, riverQuery, &river );
+
+		sjRagdollPartPose_t poses[SJ_RAGDOLL_MAX_PARTS]{};
+		const float zero[3] = { 0.0f, 0.0f, 0.0f };
+		BuildInitialPoses( def, 0.0f, 0.0f, 48.0f, 0.0f, zero, zero, poses );
+
+		sjRagdollCreate_t create{};
+		create.defIndex = defIdx;
+		create.entityTag = 9504ULL;
+		create.clipMask = 1u;
+		create.contents = 1u;
+		create.toneDurationSec = 0.15f;
+		create.numParts = def.numParts;
+		create.initialPoses = poses;
+
+		unsigned hRiver = 0;
+		REQUIRE( SJ_CreateRagdoll( map, create, hRiver, error ) && hRiver != 0 );
+		// Lighten torso slightly via SJ_SetRagdollPartMass so corpse is positively buoyant.
+		REQUIRE( SJ_SetRagdollPartMass( map, hRiver, 0, 14.0f ) );
+		REQUIRE( SJ_SetRagdollPartMass( map, hRiver, 1, 12.0f ) );
+		REQUIRE( SJ_SetRagdollPartMass( map, hRiver, 2, 18.0f ) );
+
+		for ( int step = 0; step < 180; ++step )
+		{
+			REQUIRE( SJ_StepColliders( map, nullptr, 0, 60.0f, rigidFrame, error ) );
+		}
+		REQUIRE( SJ_QueryRagdollFrame( map, ragFrame ) && ragFrame.numRagdolls == 1 );
+		const auto& pub = ragFrame.ragdolls[0];
+		for ( unsigned p = 0; p < pub.numParts; ++p )
+		{
+			REQUIRE( IsValidPose( pub.parts[p] ) );
+		}
+		REQUIRE( MaxJointSeparation( def, pub.parts ) <= 1.5f );
+		const float avgTorsoZ = 0.5f * ( pub.parts[0].origin[2] + pub.parts[2].origin[2] );
+		REQUIRE( avgTorsoZ > 60.0f && avgTorsoZ < 115.0f );
+		REQUIRE( pub.parts[0].origin[0] > 40.0f );
+
+		SJ_DestroyRagdoll( map, hRiver );
+		SJ_SetFluidQueryCallback( map, nullptr, nullptr );
+	}
+
+	REQUIRE( SJ_FreeMap() );
+	return true;
+}
 } // anonymous namespace
 
 int main( int argc, char** argv )
@@ -2339,5 +2546,6 @@ int main( int argc, char** argv )
 	if ( !TestMasksWakeNeighborsAndLifecycle() ) return 7;
 	if ( !TestCarbonRemediationRegressions() ) return 8;
 	if ( !Test50RagdollsOn500BoxPileStress( performance ) ) return 9;
+	if ( !TestNeonBiomechanicsContinuityAndBuoyancy() ) return 10;
 	return 0;
 }

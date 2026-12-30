@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Game_local.h"
 #include "gamesys/Schema.h"	//puncho - schema (P1-A1a): expands MOVEABLE_SCHEMA
 #include "physics/Physics_SJWorld.h"
+#include <cmath>
 
 /*
 ===============================================================================
@@ -263,10 +264,7 @@ void idMoveable::Hide()
 {
 	idEntity::Hide();
 	physicsObj.SetContents( 0 );
-	if( physicsObj.UsesSunkJolt() )
-	{
-		physicsObj.ActivateContactEntities();
-	}
+	physicsObj.ActivateContactEntities();
 	gameLocal.NotifyObstacleRemove( this );
 }
 
@@ -297,8 +295,9 @@ Patch #6: Dissipated-energy impact sound gate in lb*u^2/s^2.
 */
 void SJ_PlayDissipatedImpactSound( idMoveable* moveable, float dissipatedEnergyLbU2S2, int& nextSoundTime )
 {
-	static const float SJ_IMPACT_ENERGY_MIN = 35274.0f;
-	static const float SJ_IMPACT_ENERGY_MAX = 22046000.0f;
+	static const float SJ_IMPACT_ENERGY_MIN = 3417.0f;    // ~1.0 J in lb*u^2/s^2
+	static const float SJ_IMPACT_ENERGY_MAX = 6834000.0f; // ~2000 J in lb*u^2/s^2
+	static const float SJ_IMPACT_LOG_RANGE = std::log( SJ_IMPACT_ENERGY_MAX / SJ_IMPACT_ENERGY_MIN );
 
 	if( moveable == NULL || dissipatedEnergyLbU2S2 < SJ_IMPACT_ENERGY_MIN )
 	{
@@ -309,8 +308,7 @@ void SJ_PlayDissipatedImpactSound( idMoveable* moveable, float dissipatedEnergyL
 		return;
 	}
 
-	const float t = idMath::ClampFloat( 0.0f, 1.0f, ( dissipatedEnergyLbU2S2 - SJ_IMPACT_ENERGY_MIN ) / ( SJ_IMPACT_ENERGY_MAX - SJ_IMPACT_ENERGY_MIN ) );
-	const float f = idMath::Sqrt( t );
+	const float f = idMath::ClampFloat( 0.05f, 1.0f, std::log( dissipatedEnergyLbU2S2 / SJ_IMPACT_ENERGY_MIN ) / SJ_IMPACT_LOG_RANGE );
 	if( moveable->StartSound( "snd_bounce", SND_CHANNEL_ANY, 0, false, NULL ) )
 	{
 		moveable->SetSoundVolume( f );

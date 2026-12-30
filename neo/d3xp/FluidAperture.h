@@ -52,6 +52,7 @@ struct sjFluidAperture_t
 	idMat3		worldAxis       = mat3_identity;
 	idBounds	localBounds;
 	idBounds	worldBounds;
+	idBounds	lastNotifiedBounds; // runtime-only wake hysteresis cache (not serialized)
 	idVec3		breakPoint      = vec3_origin;
 	idVec3		breakNormal     = vec3_origin;
 	int			fluidElement    = -1;   // -1 = dam/barrier; >= 0 = sealed tank element id

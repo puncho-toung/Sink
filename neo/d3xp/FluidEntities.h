@@ -111,6 +111,8 @@ private:
 	int64_t					drainedVolumeQ;
 	float					accumFracQ;
 	int						lastThinkTimeMs;
+	uint32_t				lastNoDrainSimStamp;
+	idVec3					lastNoDrainOrigin;
 
 	void					Event_Activate( idEntity* activator );
 	void					Event_GetDrainedVolume();

@@ -1318,18 +1318,9 @@ void idGameLocal::LoadMap( const char* mapName, int randseed, bool allowStaticPr
 		const char* classname = mapEnt->epairs.GetString( "classname" );
 		if( idStr::Icmp( classname, "func_emissive" ) != 0 && mapEnt->GetNumPrimitives() > 0 )
 		{
-			if( idDeclEntityDef::IsMapOnlyClass( classname ) )
+			if( idDeclEntityDef::IsMapOnlyClass( classname ) || idDeclEntityDef::IsDestructClass( classname ) )
 			{
 				mapEnt->RemovePrimitiveData();
-			}
-			else
-			{
-				const idDeclEntityDef* edef = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, classname, false ) );
-				if( idStr::Icmp( classname, "func_destruct" ) == 0 ||
-					( edef != NULL && idStr::Icmp( edef->dict.GetString( "spawnclass" ), "idFuncDestruct" ) == 0 ) )
-				{
-					mapEnt->RemovePrimitiveData();
-				}
 			}
 		}
 	}

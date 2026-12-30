@@ -114,6 +114,7 @@ public:
 	virtual void			Damage( idEntity* inflictor, idEntity* attacker, const idVec3& dir, const char* damageDefName, const float damageScale, const int location ) override;
 	virtual void			Killed( idEntity* inflictor, idEntity* attacker, int damage, const idVec3& dir, int location ) override;
 	virtual bool			Collide( const trace_t& collision, const idVec3& velocity ) override;
+	virtual void			ApplyImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& impulse ) override;
 
 	virtual void			WriteToSnapshot( idBitMsg& msg ) const override;
 	virtual void			ReadFromSnapshot( const idBitMsg& msg ) override;
@@ -134,6 +135,7 @@ public:
 	float					GetEmptyMassLb() const { return emptyMassLb; }
 	float					GetRimRadiusU() const { return rimRadiusU; }
 	float					GetRimHeightU() const { return rimHeightU; }
+	float					GetLocalBottomZ() const { return localBottomZ; }
 	bool					IsOpenTop() const { return openTop; }
 	bool					IsBurning() const { return isBurning; }
 	bool					IsShattered() const { return shattered; }
@@ -316,6 +318,7 @@ public:
 
 private:
 	float					goalRadiusU;
+	idBounds				goalLocalBounds;
 	idBounds				goalWorldBounds;
 	int						requiredElement;		// -1 = any liquid element
 	int64_t					targetVolumeQ;
@@ -346,6 +349,7 @@ int64_t						SJ_ContainerInterceptOverheadFluid(
 int							SJ_ContainerGetActiveGlassShardCount();
 bool						SJ_ContainerGetGlassShardZRange( float& outMinZ, float& outMaxZ );
 void						SJ_ContainerRegisterLive( idFluidContainer* container );
+void						SJ_ContainerWakeRestingForFluid();
 int64_t						SJ_ContainerGetInFlightSpillQ( int elemFilter = -1 );
 int							SJ_ContainerGetActiveSpillParcelCount();
 void						SJ_ContainerFlushAllSpillParcelsToGrid();

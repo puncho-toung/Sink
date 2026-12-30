@@ -1,6 +1,7 @@
 #include "SJ_Colliders.h"
 
 #include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 #include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 #include <Jolt/Physics/StateRecorderImpl.h>
@@ -123,7 +124,8 @@ bool ValidMass( const sjRigidInput_t& r )
 bool Excluded( const sjColliderEdit_t& a, const sjColliderEdit_t& b )
 {
 	return a.spawn == b.spawn || a.owner == b.spawn || b.owner == a.spawn ||
-		( a.owner && a.owner == b.owner ) || ( a.group && a.group == b.group );
+		( a.owner && a.owner == b.owner ) || ( a.group && a.group == b.group ) ||
+		( a.team != 0u && a.team == b.team );
 }
 }
 
@@ -133,6 +135,11 @@ void idSJColliders::Attach( idSJWorld& world, const idSJWorldMesh& mesh )
 	defaultGravitySI = Vec3( 0.0f, 0.0f, -27.0764f );
 	fluidQueryFn = nullptr;
 	fluidQueryUser = nullptr;
+	fluidQueryStamp = 0;
+	lastWakeFluidStamp = 0;
+	idleSnapBatches = 0;
+	activeMoversInBatch = 0;
+	usePrescribedLayer = world.HasPrescribedLayer();
 	pendingFloatSleepSlots.clear();
 	stepListenerActive = false;
 	lastHz = 60.0f;
@@ -249,6 +256,7 @@ bool idSJColliders::PreflightEdits( const PhysicsSystem& physics, unsigned map,
 sjUpdateResult_t idSJColliders::StepWithRagdolls( idSJWorld& world, idSJRuntime& runtime, unsigned map,
 	const sjColliderEdit_t* edits, unsigned count, float hz, const char*& error, sjRigidFrame_t* frame )
 {
+	usePrescribedLayer = world.HasPrescribedLayer();
 	if ( !ragdolls.HasAny() )
 	{
 		return Apply( world, runtime, map, edits, count, hz, error, frame );
@@ -262,13 +270,25 @@ sjUpdateResult_t idSJColliders::StepWithRagdolls( idSJWorld& world, idSJRuntime&
 	{
 		if ( frame )
 		{
+			if ( fluidQueryFn != nullptr )
+			{
+				SyncStepListener( world.physics );
+				WakeSleepingFluids( world.physics );
+			}
 			ragdolls.PreStep( world.physics, 1.0f / hz );
 			bool stepped = false;
 			if ( world.physics.GetNumActiveBodies( EBodyType::RigidBody ) != 0 )
 			{
+				idleSnapBatches = 0;
 				lastHz = hz;
 				++stats.steps;
-				if ( !world.Step( runtime, hz ) )
+				bool ok = world.Step( runtime, hz );
+				if ( !ok && runtime.Temp()->IsEmpty() && world.updateError != EPhysicsUpdateError::None )
+				{
+					++stats.capacityWarnings;
+					ok = true;
+				}
+				if ( !ok )
 				{
 					error = "Jolt collider update";
 					return { sjUpdateResult_t::StepFailed };
@@ -297,7 +317,7 @@ sjUpdateResult_t idSJColliders::StepWithRagdolls( idSJWorld& world, idSJRuntime&
 		ragdolls.PreStep( world.physics, 1.0f / hz );
 	}
 	const unsigned stepsBefore = stats.steps;
-	const sjUpdateResult_t res = Apply( world, runtime, map, edits, count, hz, error, frame );
+	const sjUpdateResult_t res = Apply( world, runtime, map, edits, count, hz, error, frame, count > 0 );
 	if ( !res )
 	{
 		return res;
@@ -311,12 +331,12 @@ sjUpdateResult_t idSJColliders::StepWithRagdolls( idSJWorld& world, idSJRuntime&
 	return res;
 }
 
-bool idSJColliders::PrepareRigid( const sjColliderEdit_t& e, const slot_t* old, pending_t& p ) const
+bool idSJColliders::PrepareRigid( const sjColliderEdit_t& e, const slot_t* old, pending_t& p, bool skipValidation ) const
 {
-	if ( !CanSimulate( e.shape.index ) || !e.rigid ) return false;
+	if ( !skipValidation && ( !CanSimulate( e.shape.index ) || !e.rigid ) ) return false;
 	const auto& r = *e.rigid;
-	if ( !Bounded( r.linear, 1.0e8f ) || !Bounded( r.angular, 1.0e8f ) || !Bounded( r.gravity, 1.0e8f ) ||
-		!Bounded( r.force, 1.0e16f ) || !Bounded( r.torque, 1.0e16f ) ) return false;
+	if ( !skipValidation && ( !Bounded( r.linear, 1.0e8f ) || !Bounded( r.angular, 1.0e8f ) || !Bounded( r.gravity, 1.0e8f ) ||
+		!Bounded( r.force, 1.0e16f ) || !Bounded( r.torque, 1.0e16f ) ) ) return false;
 	if ( !p.create && !p.freshRigid && old != nullptr )
 	{
 		const auto& prev = old->rigid;
@@ -329,7 +349,7 @@ bool idSJColliders::PrepareRigid( const sjColliderEdit_t& e, const slot_t* old, 
 			p.wake = true;
 		}
 	}
-	if ( !p.create && !p.freshRigid && !p.massPropsChanged ) return true;
+	if ( skipValidation || ( !p.create && !p.freshRigid && !p.massPropsChanged ) ) return true;
 	return ValidMass( r );
 }
 
@@ -421,7 +441,7 @@ void idSJColliders::UpdateRigid( PhysicsSystem& physics, const sjColliderEdit_t&
 			bodies.DeactivateBody( id );
 			body.SetLinearVelocity( Vec3::sZero() );
 			body.SetAngularVelocity( Vec3::sZero() );
-			bodies.SetMotionType( id, EMotionType::Kinematic, EActivation::DontActivate );
+			bodies.SetMotionTypePreserveSJ( id, EMotionType::Kinematic, EActivation::DontActivate );
 		}
 		else if ( body.IsActive() )
 		{
@@ -436,7 +456,7 @@ void idSJColliders::UpdateRigid( PhysicsSystem& physics, const sjColliderEdit_t&
 		return;
 	}
 	const bool released = body.IsKinematic();
-	if ( released ) bodies.SetMotionType( id, EMotionType::Dynamic, EActivation::DontActivate );
+	if ( released ) bodies.SetMotionTypePreserveSJ( id, EMotionType::Dynamic, EActivation::DontActivate );
 	if ( body.GetAllowSleeping() != !slot.carried )
 	{
 		body.SetAllowSleeping( !slot.carried );
@@ -499,14 +519,16 @@ bool idSJColliders::UpdateRigidMassProperties( PhysicsSystem& physics, slot_t& s
 			const Quat bodyRot = body->GetRotation();
 			const Vec3 oldLinear = body->GetLinearVelocity();
 			const Vec3 oldAngular = body->GetAngularVelocity();
-			const Vec3 shift = bodyRot * ( ( Load( r.center ) - Load( s.rigid.center ) ) * SJ_METERS );
+			const Vec3 oldShapeCom = body->GetShape()->GetCenterOfMass();
 			const EActivation activation = ( activateIfCompound && !r.held && !s.rigid.held && !r.setSleep )
 				? EActivation::Activate
 				: EActivation::DontActivate;
 			bodies.SetShape( s.body, wrappedShape.GetPtr(), false, activation );
 			didSetShape = true;
-			if ( !s.rigid.held && !r.held && body->IsDynamic() && !r.resetVelocity && shift != Vec3::sZero() )
+			const Vec3 actualDeltaCom = body->GetShape()->GetCenterOfMass() - oldShapeCom;
+			if ( !s.rigid.held && !r.held && body->IsDynamic() && !r.resetVelocity && actualDeltaCom != Vec3::sZero() )
 			{
+				const Vec3 shift = bodyRot * actualDeltaCom;
 				body->SetLinearVelocityClamped( oldLinear + oldAngular.Cross( shift ) );
 			}
 		}
@@ -546,6 +568,22 @@ ValidateResult idSJColliders::OnContactValidate( const Body& a, const Body& b, R
 	const auto* x = Find( a );
 	const auto* y = Find( b );
 	if ( x && y && Excluded( x->edit, y->edit ) ) return ValidateResult::RejectAllContactsForThisBodyPair;
+	if ( x && y && ( ( x->edit.motion == SJ_PROXY && x->edit.groundSupportSerial != 0u ) ||
+					 ( y->edit.motion == SJ_PROXY && y->edit.groundSupportSerial != 0u ) ) )
+	{
+		auto rejectRidingSupport = [&]( const slot_t* proxy, const slot_t* rigid, Vec3Arg normalIntoProxy ) -> bool
+		{
+			if ( !proxy || !rigid || proxy->edit.motion != SJ_PROXY || rigid->edit.motion != SJ_RIGID ) return false;
+			if ( proxy->edit.groundSupportSerial == 0u || proxy->edit.groundSupportSerial != rigid->edit.serial ) return false;
+			const Vec3 up = -defaultGravitySI.NormalizedOr( Vec3( 0.0f, 0.0f, -1.0f ) );
+			return normalIntoProxy.Dot( up ) > 0.5f;
+		};
+		const Vec3 penAxis = hit.mPenetrationAxis.NormalizedOr( Vec3::sZero() );
+		if ( rejectRidingSupport( x, y, -penAxis ) || rejectRidingSupport( y, x, penAxis ) )
+		{
+			return ValidateResult::RejectContact;
+		}
+	}
 	auto accept = [&]( const slot_t* self, const slot_t* other, const Body& otherBody, SubShapeID sub )
 	{
 		if ( !self || self->edit.motion != SJ_RIGID ) return true;
@@ -574,10 +612,16 @@ void idSJColliders::ApplyContactSettings( const Body& a, const Body& b, ContactS
 	{
 		ioSettings.mSJVolatile = true;
 	}
-	const bool aMover = sa && sa->edit.motion == SJ_MOVER;
-	const bool bMover = sb && sb->edit.motion == SJ_MOVER;
-	if ( ( aMover && sb && sb->edit.motion == SJ_RIGID && sb->rigid.moverFrameSleepOk ) ||
-		 ( bMover && sa && sa->edit.motion == SJ_RIGID && sa->rigid.moverFrameSleepOk ) )
+	auto allowKinematicSleep = []( const Body& kinBody, const slot_t* kinSlot, const slot_t* dynSlot ) -> bool
+	{
+		if ( !kinBody.IsKinematic() || !kinSlot || !dynSlot || dynSlot->edit.motion != SJ_RIGID ) return false;
+		if ( kinSlot->edit.motion == SJ_RIGID && kinSlot->rigid.held ) return false;
+		if ( kinSlot->edit.motion == SJ_MOVER && dynSlot->rigid.moverFrameSleepOk ) return true;
+		return !kinSlot->movedThisStep &&
+			kinBody.GetLinearVelocity().IsNearZero() &&
+			kinBody.GetAngularVelocity().IsNearZero();
+	};
+	if ( allowKinematicSleep( a, sa, sb ) || allowKinematicSleep( b, sb, sa ) )
 	{
 		ioSettings.mSJMoverFrameSleepOK = true;
 	}
@@ -608,7 +652,7 @@ void idSJColliders::WakeNeighborsInList( PhysicsSystem& physics, const slot_t& s
 		const auto* n = Find( *body );
 		if ( !n || n->edit.motion != SJ_RIGID || Excluded( s.edit, n->edit ) || !( n->rigid.mask & triggerContents ) ) continue;
 		unsigned nContents = n->edit.contents;
-		if ( n->edit.shape.index > 0 && n->edit.shape.index <= assets.size() && assets[n->edit.shape.index - 1].compound )
+		if ( nContents != 0u && n->edit.shape.index > 0 && n->edit.shape.index <= assets.size() && assets[n->edit.shape.index - 1].compound )
 		{
 			nContents |= assets[n->edit.shape.index - 1].compound->unionPartContents;
 		}
@@ -622,13 +666,11 @@ void idSJColliders::WakeNeighborsInList( PhysicsSystem& physics, const slot_t& s
 	}
 }
 
-void idSJColliders::WakeNeighbors( PhysicsSystem& physics, const slot_t& s )
+void idSJColliders::WakeNeighborsInBox( PhysicsSystem& physics, const slot_t& s, const AABox& inBounds )
 {
 	if ( ( !stats.rigids && !ragdolls.HasAny() ) || s.body.IsInvalid() ) return;
-	const auto& locks = physics.GetBodyLockInterfaceNoLock();
-	const Body* sBody = locks.TryGetBody( s.body );
-	if ( !sBody ) return;
-	AABox bounds = sBody->GetWorldSpaceBounds();
+	if ( !ragdolls.HasAny() && activeMoversInBatch == 0 && physics.GetNumActiveBodies( EBodyType::RigidBody ) >= stats.rigids ) return;
+	AABox bounds = inBounds;
 	bounds.ExpandBy( Vec3::sReplicate( physics.GetPhysicsSettings().mSpeculativeContactDistance ) );
 	struct collector_t final : CollideShapeBodyCollector
 	{
@@ -641,11 +683,21 @@ void idSJColliders::WakeNeighbors( PhysicsSystem& physics, const slot_t& s )
 	physics.GetBroadPhaseQuery().CollideAABox( bounds, collector, SpecifiedBroadPhaseLayerFilter( BroadPhaseLayer( SJ_MOVING ) ) );
 	std::sort( neighbors.begin(), neighbors.end() );
 	unsigned triggerContents = s.edit.contents;
-	if ( s.edit.shape.index > 0 && s.edit.shape.index <= assets.size() && assets[s.edit.shape.index - 1].compound )
+	if ( triggerContents != 0u && s.edit.shape.index > 0 && s.edit.shape.index <= assets.size() && assets[s.edit.shape.index - 1].compound )
 	{
 		triggerContents |= assets[s.edit.shape.index - 1].compound->unionPartContents;
 	}
 	WakeNeighborsInList( physics, s, triggerContents );
+}
+
+void idSJColliders::WakeNeighbors( PhysicsSystem& physics, const slot_t& s )
+{
+	if ( ( !stats.rigids && !ragdolls.HasAny() ) || s.body.IsInvalid() ) return;
+	if ( !ragdolls.HasAny() && activeMoversInBatch == 0 && physics.GetNumActiveBodies( EBodyType::RigidBody ) >= stats.rigids ) return;
+	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+	const Body* sBody = locks.TryGetBody( s.body );
+	if ( !sBody ) return;
+	WakeNeighborsInBox( physics, s, sBody->GetWorldSpaceBounds() );
 }
 
 void idSJColliders::WakeRemovedCompoundParts( PhysicsSystem& physics, const slot_t& s, const compoundAsset_t& comp,
@@ -676,7 +728,7 @@ void idSJColliders::WakeRemovedCompoundParts( PhysicsSystem& physics, const slot
 		const std::uint64_t bit = std::uint64_t( 1 ) << ( part.partId & 63u );
 		const std::uint64_t word = ( part.partId < 64u ) ? removedLo : removedHi;
 		if ( ( word & bit ) == 0 ) continue;
-		triggerContents |= ( part.contents ? part.contents : s.edit.contents );
+		triggerContents |= ( s.edit.contents == 0u ) ? 0u : ( part.contents ? part.contents : s.edit.contents );
 		const Shape* childShape = assets[part.traceAssetIndex - 1].trace->Shape();
 		const Vec3 childComWorld = Vec3( bodyPos ) + bodyRot * ( part.posSI + part.rot * childShape->GetCenterOfMass() );
 		const Mat44 childTransform = Mat44::sRotationTranslation( bodyRot * part.rot, childComWorld );
@@ -740,7 +792,8 @@ void idSJColliders::SetGravity( PhysicsSystem& physics )
 
 void idSJColliders::SyncStepListener( PhysicsSystem& physics )
 {
-	const bool need = !customGravity.empty() || !carryDrives.empty() || ( fluidQueryFn != nullptr && !rigids.empty() );
+	const bool need = !customGravity.empty() || !carryDrives.empty() || !queuedWeights.empty() ||
+		( fluidQueryFn != nullptr && ( !rigids.empty() || ragdolls.HasAny() ) );
 	if ( !stepListenerActive && need )
 	{
 		physics.AddStepListener( this );
@@ -757,8 +810,10 @@ void idSJColliders::SetFluidQueryCallback( PhysicsSystem& physics, sjFluidQueryF
 {
 	fluidQueryFn = fn;
 	fluidQueryUser = user;
+	lastWakeFluidStamp = 0;
 	if ( !fn )
 	{
+		fluidQueryStamp = 0;
 		pendingFloatSleepSlots.clear();
 		for ( unsigned index : rigids )
 		{
@@ -804,7 +859,7 @@ void SeedFluidSlotFromProbe( sjFluidQueryFn_t fluidQueryFn, void* fluidQueryUser
 
 void idSJColliders::SeedFluidSleepState( const PhysicsSystem& physics )
 {
-	if ( fluidQueryFn == nullptr || rigids.empty() ) return;
+	if ( fluidQueryFn == nullptr ) return;
 	const auto& locks = physics.GetBodyLockInterfaceNoLock();
 	for ( unsigned index : rigids )
 	{
@@ -813,6 +868,10 @@ void idSJColliders::SeedFluidSleepState( const PhysicsSystem& physics )
 		const Body* body = locks.TryGetBody( s.body );
 		if ( !body || !body->IsDynamic() || body->IsActive() ) continue;
 		SeedFluidSlotFromProbe( fluidQueryFn, fluidQueryUser, *body, s.lastFluidSurfaceZ, s.lastFluidVel, s.floatEquilTimer, s.hadFluidLastStep );
+	}
+	if ( ragdolls.HasAny() )
+	{
+		ragdolls.SeedFluidSleepState( physics, fluidQueryFn, fluidQueryUser );
 	}
 }
 
@@ -825,10 +884,10 @@ void idSJColliders::DrainPendingFloatSleepSlots( PhysicsSystem& physics )
 	auto& bodies = physics.GetBodyInterfaceNoLock();
 	const auto& locks = physics.GetBodyLockInterfaceNoLock();
 
-	std::vector<unsigned> readySlots;
-	readySlots.reserve( pendingFloatSleepSlots.size() );
-	std::unordered_set<std::uint32_t> readyBodyIds;
-	readyBodyIds.reserve( pendingFloatSleepSlots.size() );
+	floatReadySlots.clear();
+	floatReadyBodyIds.clear();
+	floatReadySlots.reserve( pendingFloatSleepSlots.size() );
+	floatReadyBodyIds.reserve( pendingFloatSleepSlots.size() );
 
 	for ( unsigned slotIdx : pendingFloatSleepSlots )
 	{
@@ -851,8 +910,8 @@ void idSJColliders::DrainPendingFloatSleepSlots( PhysicsSystem& physics )
 			 vComSI.LengthSq() < ( 0.16f * 0.16f ) &&
 			 omegaSI.LengthSq() < ( 0.4f * 0.4f ) )
 		{
-			readySlots.push_back( slotIdx );
-			readyBodyIds.insert( s.body.GetIndexAndSequenceNumber() );
+			floatReadySlots.push_back( slotIdx );
+			floatReadyBodyIds.push_back( s.body.GetIndexAndSequenceNumber() );
 		}
 		else
 		{
@@ -864,37 +923,38 @@ void idSJColliders::DrainPendingFloatSleepSlots( PhysicsSystem& physics )
 	// Deferred bodies keep their accumulated floatEquilTimer so contacting floaters sleep together.
 	const uint32 numActive = physics.GetNumActiveBodies( EBodyType::RigidBody );
 	const BodyID* activeIDs = numActive ? physics.GetActiveBodiesUnsafe( EBodyType::RigidBody ) : nullptr;
-	if ( !readySlots.empty() && activeIDs != nullptr )
+	if ( !floatReadySlots.empty() && activeIDs != nullptr )
 	{
-		std::vector<const Body*> nonReadyActive;
-		nonReadyActive.reserve( numActive );
+		std::sort( floatReadyBodyIds.begin(), floatReadyBodyIds.end() );
+		floatNonReadyActive.clear();
+		floatNonReadyActive.reserve( numActive );
 		for ( uint32 i = 0; i < numActive; ++i )
 		{
 			const BodyID aid = activeIDs[i];
-			if ( readyBodyIds.find( aid.GetIndexAndSequenceNumber() ) != readyBodyIds.end() ) continue;
+			if ( std::binary_search( floatReadyBodyIds.begin(), floatReadyBodyIds.end(), aid.GetIndexAndSequenceNumber() ) ) continue;
 			const Body* b = locks.TryGetBody( aid );
 			if ( b && b->IsDynamic() )
 			{
-				nonReadyActive.push_back( b );
+				floatNonReadyActive.push_back( b );
 			}
 		}
 
-		if ( !nonReadyActive.empty() )
+		if ( !floatNonReadyActive.empty() )
 		{
 			const Vec3 contactPad = Vec3::sReplicate( 0.05f );
 			bool removedAny = true;
-			while ( removedAny && !readySlots.empty() )
+			while ( removedAny && !floatReadySlots.empty() )
 			{
 				removedAny = false;
-				for ( size_t i = 0; i < readySlots.size(); )
+				for ( size_t i = 0; i < floatReadySlots.size(); )
 				{
-					const Body* rb = locks.TryGetBody( slots[readySlots[i]].body );
+					const Body* rb = locks.TryGetBody( slots[floatReadySlots[i]].body );
 					bool blocked = false;
 					if ( rb )
 					{
 						AABox rbBox = rb->GetWorldSpaceBounds();
 						rbBox.ExpandBy( contactPad );
-						for ( const Body* other : nonReadyActive )
+						for ( const Body* other : floatNonReadyActive )
 						{
 							if ( rbBox.Overlaps( other->GetWorldSpaceBounds() ) &&
 								 physics.WereBodiesInContact( rb->GetID(), other->GetID() ) )
@@ -906,10 +966,9 @@ void idSJColliders::DrainPendingFloatSleepSlots( PhysicsSystem& physics )
 					}
 					if ( blocked )
 					{
-						readyBodyIds.erase( slots[readySlots[i]].body.GetIndexAndSequenceNumber() );
-						if ( rb ) nonReadyActive.push_back( rb );
-						readySlots[i] = readySlots.back();
-						readySlots.pop_back();
+						if ( rb ) floatNonReadyActive.push_back( rb );
+						floatReadySlots[i] = floatReadySlots.back();
+						floatReadySlots.pop_back();
 						removedAny = true;
 					}
 					else
@@ -921,7 +980,7 @@ void idSJColliders::DrainPendingFloatSleepSlots( PhysicsSystem& physics )
 		}
 	}
 
-	for ( unsigned slotIdx : readySlots )
+	for ( unsigned slotIdx : floatReadySlots )
 	{
 		auto& s = slots[slotIdx];
 		Body* body = locks.TryGetBody( s.body );
@@ -939,7 +998,8 @@ void idSJColliders::DrainPendingFloatSleepSlots( PhysicsSystem& physics )
 
 void idSJColliders::WakeSleepingFluids( PhysicsSystem& physics )
 {
-	if ( fluidQueryFn == nullptr || rigids.empty() ) return;
+	if ( fluidQueryFn == nullptr || ( rigids.empty() && !ragdolls.HasAny() ) ) return;
+	if ( fluidQueryStamp != 0u && fluidQueryStamp == lastWakeFluidStamp ) return;
 	auto& bodies = physics.GetBodyInterfaceNoLock();
 	const auto& locks = physics.GetBodyLockInterfaceNoLock();
 	bool haveActiveBounds = false;
@@ -979,7 +1039,8 @@ void idSJColliders::WakeSleepingFluids( PhysicsSystem& physics )
 			haveActiveBounds = true;
 		}
 
-		const bool nowInFluid = probe.hasFluid && probe.surfaceZ > boundsMinDoom[2] + 0.1f;
+		const float wf = std::clamp( probe.wetFraction, 0.0f, 1.0f );
+		const bool nowInFluid = probe.hasFluid && wf > 1.0e-4f && probe.surfaceZ > boundsMinDoom[2] + 0.1f;
 		const bool stateChanged = ( nowInFluid != s.hadFluidLastStep );
 		const bool surfaceChanged = nowInFluid && ( std::fabs( probe.surfaceZ - s.lastFluidSurfaceZ ) > 0.25f );
 		const float dvx = probe.velocity[0] - s.lastFluidVel[0];
@@ -998,9 +1059,17 @@ void idSJColliders::WakeSleepingFluids( PhysicsSystem& physics )
 			const float invMass = mp ? mp->GetInverseMass() : 0.0f;
 			const float bodyMassKg = ( invMass > 0.0f ) ? ( 1.0f / invMass ) : 0.0f;
 			const Vec3 boundsSizeSI = bounds.GetSize();
-			const float fullBoxVolSI = boundsSizeSI.GetX() * boundsSizeSI.GetY() * boundsSizeSI.GetZ();
+			float fullBoxVolSI = boundsSizeSI.GetX() * boundsSizeSI.GetY() * boundsSizeSI.GetZ();
+			if ( s.rigid.hasBuoyancyHull )
+			{
+				const Vec3 hullSizeSI = ( Load( s.rigid.buoyancyHullMax ) - Load( s.rigid.buoyancyHullMin ) ) * SJ_METERS;
+				if ( hullSizeSI.GetX() > 1.0e-5f && hullSizeSI.GetY() > 1.0e-5f && hullSizeSI.GetZ() > 1.0e-5f )
+				{
+					fullBoxVolSI = hullSizeSI.GetX() * hullSizeSI.GetY() * hullSizeSI.GetZ();
+				}
+			}
 			const float rhoSI = 1000.0f * std::max( 0.05f, probe.relDensity );
-			const float displacedMassOnFullBoxKg = rhoSI * fullBoxVolSI;
+			const float displacedMassOnFullBoxKg = rhoSI * fullBoxVolSI * wf;
 			const float speedSqDoom = probe.velocity[0] * probe.velocity[0] +
 				probe.velocity[1] * probe.velocity[1] + probe.velocity[2] * probe.velocity[2];
 			if ( s.rigid.mass >= 141.0f && displacedMassOnFullBoxKg < 0.85f * bodyMassKg && speedSqDoom < ( 48.0f * 48.0f ) )
@@ -1026,6 +1095,12 @@ void idSJColliders::WakeSleepingFluids( PhysicsSystem& physics )
 			s.lastFluidVel[0] = s.lastFluidVel[1] = s.lastFluidVel[2] = 0.0f;
 		}
 	}
+
+	if ( ragdolls.HasAny() )
+	{
+		ragdolls.WakeSleepingInFluid( physics, fluidQueryFn, fluidQueryUser );
+	}
+	lastWakeFluidStamp = fluidQueryStamp;
 }
 
 void idSJColliders::MarkSleepCandidate( unsigned slotIdx )
@@ -1122,7 +1197,8 @@ bool idSJColliders::QueueActorPush( const sjActorPush_t& push )
 	if ( push.rigidSerial < SJ_CLIP_SLOTS || !Bounded( push.dir, 1.0e8f ) ||
 		 !std::isfinite( push.desiredSpeed ) || std::abs( push.desiredSpeed ) > 1.0e8f ||
 		 !std::isfinite( push.maxForce ) || push.maxForce < 0.0f || push.maxForce > 1.0e16f ||
-		 !Bounded( push.bargeImpulse, 1.0e16f ) || !Bounded( push.bargePoint, 65504.0f / SJ_METERS ) )
+		 !Bounded( push.bargeImpulse, 1.0e16f ) || !Bounded( push.bargePoint, 65504.0f / SJ_METERS ) ||
+		 ( push.hasPushPoint && !Bounded( push.pushPoint, 65504.0f / SJ_METERS ) ) )
 	{
 		return false;
 	}
@@ -1188,6 +1264,7 @@ bool idSJColliders::SetCarryDrive( PhysicsSystem& physics, const sjCarryDrive_t&
 		return true;
 	}
 	if ( !Bounded( drive.targetPos, 65504.0f / SJ_METERS ) ||
+		 !Bounded( drive.carrierVel, 1.0e8f ) ||
 		 !std::isfinite( drive.carrierMass ) || drive.carrierMass < 0.0f ||
 		 !std::isfinite( drive.strengthMod ) || drive.strengthMod < 0.0f ||
 		 !std::isfinite( drive.maxForce ) || !std::isfinite( drive.maxSpin ) ||
@@ -1245,6 +1322,7 @@ void idSJColliders::ClearCarryDrive( PhysicsSystem& physics, std::uint64_t rigid
 	auto& s = slots[slotIdx];
 	if ( s.edit.serial != rigidSerial ) return;
 	s.carried = false;
+	s.carryContactShare = 0.0f;
 	if ( !s.body.IsInvalid() )
 	{
 		Body* body = physics.GetBodyLockInterfaceNoLock().TryGetBody( s.body );
@@ -1310,9 +1388,24 @@ bool idSJColliders::ApplyActorActions( PhysicsSystem& physics, std::vector<Ref<C
 				const float speedSI = speed * SJ_METERS;
 				SixDOFConstraintSettings settings;
 				settings.mSpace = EConstraintSpace::WorldSpace;
+				settings.mNumVelocityStepsOverride = 16;
 				const RVec3 com = body->GetCenterOfMassPosition();
-				settings.mPosition1 = com;
-				settings.mPosition2 = com;
+				RVec3 attachPt = com;
+				if ( push.hasPushPoint )
+				{
+					const Vec3 up = -defaultGravitySI.NormalizedOr( Vec3( 0.0f, 0.0f, -1.0f ) );
+					const Vec3 rawOff = Vec3( Load( push.pushPoint ) * SJ_METERS ) - Vec3( com );
+					const Vec3 horizOff = rawOff - up * rawOff.Dot( up );
+					const Vec3 halfExtents = body->GetShape()->GetLocalBounds().GetExtent();
+					const Quat bodyRot = body->GetRotation();
+					Vec3 localOff = bodyRot.Conjugated() * ( horizOff * 0.45f );
+					localOff = Vec3::sClamp( localOff, -halfExtents, halfExtents );
+					Vec3 clampedWorld = bodyRot * localOff;
+					clampedWorld -= up * clampedWorld.Dot( up );
+					attachPt = com + clampedWorld;
+				}
+				settings.mPosition1 = attachPt;
+				settings.mPosition2 = attachPt;
 				settings.mAxisX1 = settings.mAxisX2 = dirNorm;
 				settings.mAxisY1 = settings.mAxisY2 = dirNorm.GetNormalizedPerpendicular();
 				settings.mMotorSettings[SixDOFConstraintSettings::TranslationX] = MotorSettings( 0.0f, 0.0f );
@@ -1375,171 +1468,301 @@ void idSJColliders::OnStep( const PhysicsStepListenerContext& context )
 	const float dt = context.mDeltaTime;
 	if ( !( dt > 0.0f ) ) return;
 
-	if ( fluidQueryFn != nullptr && !rigids.empty() )
+	if ( !context.mIsFirstStep && !queuedWeights.empty() )
 	{
-		const uint32 numActive = context.mPhysicsSystem->GetNumActiveBodies( EBodyType::RigidBody );
-		const BodyID* activeIDs = numActive ? context.mPhysicsSystem->GetActiveBodiesUnsafe( EBodyType::RigidBody ) : nullptr;
-		for ( uint32 ai = 0; ai < numActive; ++ai )
+		for ( const auto& weight : queuedWeights )
 		{
-			Body* body = locks.TryGetBody( activeIDs[ai] );
-			if ( !body || !body->IsDynamic() ) continue;
-			const uint64 userData = body->GetUserData();
-			if ( userData == 0 || ( userData & SJ_USERDATA_RAGDOLL_BIT ) != 0 || userData > slots.size() ) continue;
-			const unsigned slotIdx = unsigned( userData - 1 );
-			auto& s = slots[slotIdx];
-			if ( s.body != activeIDs[ai] || s.edit.motion != SJ_RIGID || s.rigid.held ) continue;
+			const unsigned slotIdx = unsigned( weight.rigidSerial % SJ_CLIP_SLOTS );
+			if ( slotIdx >= slots.size() ) continue;
+			const auto& s = slots[slotIdx];
+			if ( s.edit.serial != weight.rigidSerial || s.edit.motion != SJ_RIGID ||
+				 s.body.IsInvalid() || s.rigid.held ) continue;
+			Body* body = locks.TryGetBody( s.body );
+			if ( !body || !body->IsDynamic() || !body->IsActive() ) continue;
+			body->AddForce( Load( weight.force ) * ( SJ_KG * SJ_METERS ), RVec3( Load( weight.point ) * SJ_METERS ) );
+		}
+	}
 
-			const AABox bounds = body->GetWorldSpaceBounds();
-			const float boundsMinDoom[3]{ bounds.mMin.GetX() / SJ_METERS, bounds.mMin.GetY() / SJ_METERS, bounds.mMin.GetZ() / SJ_METERS };
-			const float boundsMaxDoom[3]{ bounds.mMax.GetX() / SJ_METERS, bounds.mMax.GetY() / SJ_METERS, bounds.mMax.GetZ() / SJ_METERS };
-
-			sjFluidProbe_t probe{};
-			fluidQueryFn( boundsMinDoom, boundsMaxDoom, probe, fluidQueryUser );
-
-			const bool inFluid = probe.hasFluid && probe.surfaceZ > boundsMinDoom[2];
-			if ( !inFluid )
+	if ( fluidQueryFn != nullptr && ( !rigids.empty() || ragdolls.HasAny() ) )
+	{
+		if ( !rigids.empty() )
+		{
+			const uint32 numActive = context.mPhysicsSystem->GetNumActiveBodies( EBodyType::RigidBody );
+			const BodyID* activeIDs = numActive ? context.mPhysicsSystem->GetActiveBodiesUnsafe( EBodyType::RigidBody ) : nullptr;
+			for ( uint32 ai = 0; ai < numActive; ++ai )
 			{
-				s.hadFluidLastStep = false;
-				s.floatEquilTimer = 0.0f;
-				s.lastFluidSurfaceZ = -1.0e30f;
-				s.lastFluidVel[0] = s.lastFluidVel[1] = s.lastFluidVel[2] = 0.0f;
-				continue;
-			}
+				Body* body = locks.TryGetBody( activeIDs[ai] );
+				if ( !body || !body->IsDynamic() ) continue;
+				const uint64 userData = body->GetUserData();
+				if ( userData == 0 || ( userData & SJ_USERDATA_RAGDOLL_BIT ) != 0 || userData > slots.size() ) continue;
+				const unsigned slotIdx = unsigned( userData - 1 );
+				auto& s = slots[slotIdx];
+				if ( s.body != activeIDs[ai] || s.edit.motion != SJ_RIGID || s.rigid.held ) continue;
 
-			s.hadFluidLastStep = ( probe.surfaceZ > boundsMinDoom[2] + 0.1f );
-			s.lastFluidSurfaceZ = probe.surfaceZ;
-			s.lastFluidVel[0] = probe.velocity[0];
-			s.lastFluidVel[1] = probe.velocity[1];
-			s.lastFluidVel[2] = probe.velocity[2];
+				const AABox bounds = body->GetWorldSpaceBounds();
+				const float boundsMinDoom[3]{ bounds.mMin.GetX() / SJ_METERS, bounds.mMin.GetY() / SJ_METERS, bounds.mMin.GetZ() / SJ_METERS };
+				const float boundsMaxDoom[3]{ bounds.mMax.GetX() / SJ_METERS, bounds.mMax.GetY() / SJ_METERS, bounds.mMax.GetZ() / SJ_METERS };
 
-			const float surfaceZ_SI = probe.surfaceZ * SJ_METERS;
-			float totalVolSI = 0.0f;
-			float submergedVolSI = 0.0f;
-			Vec3 relCenterOfBuoyancySI = Vec3::sZero();
-			body->GetSubmergedVolume( RVec3( 0.0f, 0.0f, surfaceZ_SI ), Vec3( 0.0f, 0.0f, 1.0f ), totalVolSI, submergedVolSI, relCenterOfBuoyancySI );
+				sjFluidProbe_t probe{};
+				fluidQueryFn( boundsMinDoom, boundsMaxDoom, probe, fluidQueryUser );
 
-			if ( totalVolSI <= 1.0e-8f )
-			{
-				const Vec3 sizeSI = bounds.GetSize();
-				totalVolSI = std::max( 1.0e-8f, sizeSI.GetX() * sizeSI.GetY() * sizeSI.GetZ() );
-				const float subHeightSI = std::clamp( surfaceZ_SI - bounds.mMin.GetZ(), 0.0f, sizeSI.GetZ() );
-				const float frac = sizeSI.GetZ() > 1.0e-6f ? ( subHeightSI / sizeSI.GetZ() ) : 0.0f;
-				submergedVolSI = totalVolSI * frac;
-				const Vec3 cobWorldSI( bounds.GetCenter().GetX(), bounds.GetCenter().GetY(), bounds.mMin.GetZ() + 0.5f * subHeightSI );
-				relCenterOfBuoyancySI = cobWorldSI - Vec3( body->GetCenterOfMassPosition() );
-			}
-
-			if ( submergedVolSI <= 1.0e-9f )
-			{
-				s.floatEquilTimer = 0.0f;
-				continue;
-			}
-
-			MotionProperties* mp = body->GetMotionProperties();
-			const float invMass = mp ? mp->GetInverseMass() : 0.0f;
-			if ( !( invMass > 0.0f ) )
-			{
-				s.floatEquilTimer = 0.0f;
-				continue;
-			}
-
-			const float rhoSI = 1000.0f * std::max( 0.05f, probe.relDensity );
-			const Vec3 gravSI = Load( s.rigid.gravity ) * SJ_METERS;
-			const float bodyMassKg = 1.0f / invMass;
-			const float dispMassKg = rhoSI * submergedVolSI;
-			const float addedMassKg = 0.65f * dispMassKg;
-			const float massScale = bodyMassKg / ( bodyMassKg + addedMassKg );
-
-			// 1. Evaluate hydrodynamic drag FIRST on the body's start-of-substep velocity
-			// (before adding jBuoyLinear, which must pair undamped against JobApplyGravity).
-			const Vec3 vFluidSI( probe.velocity[0] * SJ_METERS, probe.velocity[1] * SJ_METERS, probe.velocity[2] * SJ_METERS );
-			const Vec3 vPointSI = body->GetPointVelocityCOM( relCenterOfBuoyancySI );
-			const Vec3 vRelSI = vFluidSI - vPointSI;
-			const float subFrac = std::clamp( submergedVolSI / std::max( totalVolSI, 1.0e-6f ), 0.0f, 1.0f );
-
-			const float massRatio = std::min( 12.0f, std::max( 1.0f, dispMassKg * invMass ) );
-			const float linDrag = std::max( 0.0f, probe.linearDrag );
-			const float kLin = linDrag * subFrac * std::sqrt( massRatio ) * ( 2.0f + 2.0f * vRelSI.Length() ) * dt;
-			const float alpha = std::min( 0.55f, kLin );
-			Vec3 deltaV = vRelSI * alpha;
-
-			float kVert = alpha;
-			if ( subFrac > 0.02f && subFrac < 0.98f )
-			{
-				const float surfaceHeave = 4.0f * subFrac * ( 1.0f - subFrac );
-				const float kHeave = linDrag * std::sqrt( massRatio ) * ( 2.0f * subFrac + 6.0f * surfaceHeave + 2.5f * subFrac * std::abs( vRelSI.GetZ() ) ) * dt;
-				kVert = std::max( kVert, kHeave );
-			}
-			const Vec3 vCOM = body->GetLinearVelocity();
-			if ( vCOM.GetZ() > vFluidSI.GetZ() )
-			{
-				const float vUp = vCOM.GetZ() - vFluidSI.GetZ();
-				const float kRise = linDrag * subFrac * massRatio * ( 0.45f * vUp ) * dt;
-				kVert += kRise;
-			}
-			deltaV.SetZ( vRelSI.GetZ() * std::min( 0.65f, kVert ) );
-
-			const Vec3 jDrag = deltaV / invMass;
-			body->SetLinearVelocityClamped( body->GetLinearVelocity() + deltaV );
-
-			Vec3 dOmegaDrag = mp->MultiplyWorldSpaceInverseInertiaByVector(
-				body->GetRotation(), relCenterOfBuoyancySI.Cross( jDrag ) );
-			const float maxOmegaKick = 2.0f * dt;
-			const float dOmegaLen = dOmegaDrag.Length();
-			if ( dOmegaLen > maxOmegaKick && dOmegaLen > 0.0f )
-			{
-				dOmegaDrag *= ( maxOmegaKick / dOmegaLen );
-			}
-			body->SetAngularVelocityClamped( body->GetAngularVelocity() + dOmegaDrag );
-
-			// Angular water damping.
-			const float angDrag = std::max( 0.0f, probe.angularDrag );
-			body->SetAngularVelocityClamped( body->GetAngularVelocity() * std::exp( -angDrag * subFrac * 4.0f * dt ) );
-
-			// 2. Hydrodynamic added virtual mass buoyancy impulse (pairs with JobApplyGravity).
-			const float effBuoyMassKg = bodyMassKg * ( dispMassKg + addedMassKg ) / ( bodyMassKg + addedMassKg );
-			const Vec3 jBuoyLinear = -gravSI * ( effBuoyMassKg * dt );
-			body->AddImpulse( jBuoyLinear );
-
-			Vec3 tauImpulse = relCenterOfBuoyancySI.Cross( jBuoyLinear ) * massScale;
-			const Vec3 dOmegaBuoy = mp->MultiplyWorldSpaceInverseInertiaByVector( body->GetRotation(), tauImpulse );
-			const float maxBuoyOmegaKick = 2.5f * dt;
-			const float dOmegaBuoyLen = dOmegaBuoy.Length();
-			if ( dOmegaBuoyLen > maxBuoyOmegaKick && dOmegaBuoyLen > 0.0f )
-			{
-				tauImpulse *= ( maxBuoyOmegaKick / dOmegaBuoyLen );
-			}
-			body->AddAngularImpulse( tauImpulse );
-
-			// Trap Fix 3: Floating equilibrium damp-to-sleep (deferred to owner thread in Apply).
-			// Measure post-gravity velocity (vNow + gravDeltaV) so jBuoyLinear's gravity cancellation is preserved!
-			if ( s.hadFluidLastStep && subFrac > 0.01f )
-			{
-				const Vec3 gravDeltaV = ( mp->GetGravityFactor() > 0.0f ) ? ( gravSI * dt ) : Vec3::sZero();
-				const Vec3 vPostGrav = body->GetLinearVelocity() + gravDeltaV;
-				const Vec3 omegaSI = body->GetAngularVelocity();
-				const Vec3 vRelCom = vPostGrav - vFluidSI;
-				const float horizSlipSq = vRelCom.GetX() * vRelCom.GetX() + vRelCom.GetY() * vRelCom.GetY();
-				if ( std::abs( vPostGrav.GetZ() ) < 0.16f && horizSlipSq < ( 0.16f * 0.16f ) && omegaSI.LengthSq() < ( 0.4f * 0.4f ) )
+				const float wf = std::clamp( probe.wetFraction, 0.0f, 1.0f );
+				const bool inFluid = probe.hasFluid && wf > 1.0e-4f && probe.surfaceZ > boundsMinDoom[2];
+				if ( !inFluid )
 				{
-					s.floatEquilTimer += dt;
-					if ( s.floatEquilTimer >= 0.20f )
+					s.hadFluidLastStep = false;
+					s.floatEquilTimer = 0.0f;
+					s.lastFluidSurfaceZ = -1.0e30f;
+					s.lastFluidVel[0] = s.lastFluidVel[1] = s.lastFluidVel[2] = 0.0f;
+					continue;
+				}
+
+				s.hadFluidLastStep = ( probe.surfaceZ > boundsMinDoom[2] + 0.1f );
+				s.lastFluidSurfaceZ = probe.surfaceZ;
+				s.lastFluidVel[0] = probe.velocity[0];
+				s.lastFluidVel[1] = probe.velocity[1];
+				s.lastFluidVel[2] = probe.velocity[2];
+
+				const float surfaceZ_SI = probe.surfaceZ * SJ_METERS;
+				float totalVolSI = 0.0f;
+				float submergedVolSI = 0.0f;
+				Vec3 relCenterOfBuoyancySI = Vec3::sZero();
+				body->GetSubmergedVolume( RVec3( 0.0f, 0.0f, surfaceZ_SI ), Vec3( 0.0f, 0.0f, 1.0f ), totalVolSI, submergedVolSI, relCenterOfBuoyancySI );
+
+				if ( totalVolSI <= 1.0e-8f )
+				{
+					const Vec3 sizeSI = bounds.GetSize();
+					totalVolSI = std::max( 1.0e-8f, sizeSI.GetX() * sizeSI.GetY() * sizeSI.GetZ() );
+					const float subHeightSI = std::clamp( surfaceZ_SI - bounds.mMin.GetZ(), 0.0f, sizeSI.GetZ() );
+					const float frac = sizeSI.GetZ() > 1.0e-6f ? ( subHeightSI / sizeSI.GetZ() ) : 0.0f;
+					submergedVolSI = totalVolSI * frac;
+					const Vec3 cobWorldSI( bounds.GetCenter().GetX(), bounds.GetCenter().GetY(), bounds.mMin.GetZ() + 0.5f * subHeightSI );
+					relCenterOfBuoyancySI = cobWorldSI - Vec3( body->GetCenterOfMassPosition() );
+				}
+
+				bool usedBuoyancyHull = false;
+				Vec3 hullSizeSI = Vec3::sZero();
+				if ( s.rigid.hasBuoyancyHull )
+				{
+					const Vec3 hullMinSI = Load( s.rigid.buoyancyHullMin ) * SJ_METERS;
+					const Vec3 hullMaxSI = Load( s.rigid.buoyancyHullMax ) * SJ_METERS;
+					hullSizeSI = hullMaxSI - hullMinSI;
+					const Vec3 hullHalfExtSI = hullSizeSI * 0.5f;
+					if ( std::isfinite( hullHalfExtSI.GetX() ) && std::isfinite( hullHalfExtSI.GetY() ) && std::isfinite( hullHalfExtSI.GetZ() ) &&
+						 hullHalfExtSI.GetX() > 1.0e-5f && hullHalfExtSI.GetY() > 1.0e-5f && hullHalfExtSI.GetZ() > 1.0e-5f )
 					{
-						const float settleDecay = std::exp( -dt / 0.15f );
-						const Vec3 vSettled(
-							vFluidSI.GetX() + vRelCom.GetX() * settleDecay,
-							vFluidSI.GetY() + vRelCom.GetY() * settleDecay,
-							vPostGrav.GetZ() * settleDecay );
-						body->SetLinearVelocityClamped( vSettled - gravDeltaV );
-						body->SetAngularVelocityClamped( omegaSI * settleDecay );
+						usedBuoyancyHull = true;
+						const float wallTotalVolSI = totalVolSI;
+						const float wallSubVolSI = submergedVolSI;
+						const Vec3 wallRelCOBSI = relCenterOfBuoyancySI;
+
+						const Quat bodyRot = body->GetRotation();
+						const Vec3 hullCenterLocalSI = ( hullMinSI + hullMaxSI ) * 0.5f;
+						const Vec3 dHullRelCom = bodyRot * ( hullCenterLocalSI - body->GetShape()->GetCenterOfMass() );
+						const Plane surfaceRelCom = Plane::sFromPointAndNormal(
+							Vec3( RVec3( 0.0f, 0.0f, surfaceZ_SI ) - body->GetCenterOfMassPosition() ),
+							Vec3( 0.0f, 0.0f, 1.0f ) );
+
+						BoxShape hullBox( hullHalfExtSI, 0.0f );
+						float hullTotalVolSI = 0.0f;
+						float hullSubVolSI = 0.0f;
+						Vec3 hullRelCOBSI = Vec3::sZero();
+						hullBox.GetSubmergedVolume( Mat44::sRotationTranslation( bodyRot, dHullRelCom ), Vec3::sOne(), surfaceRelCom,
+							hullTotalVolSI, hullSubVolSI, hullRelCOBSI JPH_IF_DEBUG_RENDERER(, body->GetCenterOfMassPosition()) );
+
+						const float cavSubVolSI = std::max( 0.0f, hullSubVolSI - wallSubVolSI );
+						const float liqVolSI = std::max( 0.0f, s.rigid.buoyancyInternalLiquidU3 ) * ( SJ_METERS * SJ_METERS * SJ_METERS );
+						float alphaAir = 1.0f;
+						if ( s.rigid.buoyancyOpenTop )
+						{
+							const Vec3 upW = bodyRot * Vec3::sAxisZ();
+							const Vec3 exW = bodyRot * Vec3::sAxisX();
+							const Vec3 eyW = bodyRot * Vec3::sAxisY();
+							const Vec3 rimCenterLocalSI( hullCenterLocalSI.GetX(), hullCenterLocalSI.GetY(), s.rigid.buoyancyRimLocalZ * SJ_METERS );
+							const Vec3 rimCenterW = Vec3( body->GetPosition() ) + bodyRot * rimCenterLocalSI;
+							const float lowestRimZ_SI = rimCenterW.GetZ() -
+								( std::abs( exW.GetZ() ) * hullHalfExtSI.GetX() + std::abs( eyW.GetZ() ) * hullHalfExtSI.GetY() );
+							alphaAir = std::clamp( upW.GetZ() * 2.0f, 0.0f, 1.0f ) *
+								std::clamp( ( lowestRimZ_SI - surfaceZ_SI ) / 0.03f, 0.0f, 1.0f );
+						}
+
+						const float effCavSubSI = std::max( alphaAir * cavSubVolSI, std::min( cavSubVolSI, liqVolSI ) );
+						const float newSubVolSI = wallSubVolSI + effCavSubSI;
+						if ( newSubVolSI > 1.0e-9f )
+						{
+							relCenterOfBuoyancySI = ( wallRelCOBSI * wallSubVolSI + hullRelCOBSI * effCavSubSI ) / newSubVolSI;
+						}
+						submergedVolSI = newSubVolSI;
+						totalVolSI = std::max( wallTotalVolSI, wallTotalVolSI + alphaAir * std::max( 0.0f, hullTotalVolSI - wallTotalVolSI ) );
 					}
-					if ( s.hadFluidLastStep && s.floatEquilTimer >= 0.65f && vFluidSI.LengthSq() < ( 0.03f * 0.03f ) && !s.carried )
+				}
+
+				submergedVolSI *= wf;
+				if ( probe.hasWetCentroid && wf < 0.99f && submergedVolSI > 1.0e-9f )
+				{
+					const Vec3 comSI = Vec3( body->GetCenterOfMassPosition() );
+					const Vec3 minRel = bounds.mMin - comSI;
+					const Vec3 maxRel = bounds.mMax - comSI;
+					const float wetRelX = std::clamp( probe.wetCentroid[0] * SJ_METERS - comSI.GetX(), minRel.GetX(), maxRel.GetX() );
+					const float wetRelY = std::clamp( probe.wetCentroid[1] * SJ_METERS - comSI.GetY(), minRel.GetY(), maxRel.GetY() );
+					const float blend = 1.0f - wf;
+					relCenterOfBuoyancySI.SetX( relCenterOfBuoyancySI.GetX() + ( wetRelX - relCenterOfBuoyancySI.GetX() ) * blend );
+					relCenterOfBuoyancySI.SetY( relCenterOfBuoyancySI.GetY() + ( wetRelY - relCenterOfBuoyancySI.GetY() ) * blend );
+				}
+
+				if ( submergedVolSI <= 1.0e-9f )
+				{
+					s.floatEquilTimer = 0.0f;
+					continue;
+				}
+
+				MotionProperties* mp = body->GetMotionProperties();
+				const float invMass = mp ? mp->GetInverseMass() : 0.0f;
+				if ( !( invMass > 0.0f ) )
+				{
+					s.floatEquilTimer = 0.0f;
+					continue;
+				}
+
+				const float rhoSI = 1000.0f * std::max( 0.05f, probe.relDensity );
+				const Vec3 gravSI = Load( s.rigid.gravity ) * SJ_METERS;
+				const float bodyMassKg = 1.0f / invMass;
+				const float dispMassKg = rhoSI * submergedVolSI;
+				const float addedMassKg = 0.65f * dispMassKg;
+
+				// 1. Evaluate anisotropic shape-projected hydrodynamic drag FIRST on start-of-substep velocity.
+				const Vec3 vFluidSI( probe.velocity[0] * SJ_METERS, probe.velocity[1] * SJ_METERS, probe.velocity[2] * SJ_METERS );
+				const Vec3 vPointSI = body->GetPointVelocityCOM( relCenterOfBuoyancySI );
+				const Vec3 vRelSI = vFluidSI - vPointSI;
+				const float subFrac = std::clamp( submergedVolSI / std::max( totalVolSI, 1.0e-6f ), 0.0f, 1.0f );
+
+				const Quat bodyRot = body->GetRotation();
+				const Quat invBodyRot = bodyRot.Conjugated();
+				const Vec3 localSize = usedBuoyancyHull ? hullSizeSI : body->GetShape()->GetLocalBounds().GetSize();
+				const float sx = std::max( 1.0e-3f, localSize.GetX() );
+				const float sy = std::max( 1.0e-3f, localSize.GetY() );
+				const float sz = std::max( 1.0e-3f, localSize.GetZ() );
+				const Vec3 faceAreas( sy * sz, sz * sx, sx * sy );
+				const float charLen = std::max( 0.05f, std::cbrt( std::max( 1.0e-6f, sx * sy * sz ) ) );
+				const float charArea = charLen * charLen;
+				const float vRelLen = vRelSI.Length();
+				float areaFactor = 1.0f;
+				if ( vRelLen > 1.0e-4f )
+				{
+					const Vec3 uLocal = invBodyRot * ( vRelSI / vRelLen );
+					areaFactor = std::clamp( uLocal.Abs().Dot( faceAreas ) / charArea, 0.25f, 4.0f );
+				}
+				const float zAreaFactor = std::clamp( ( invBodyRot * Vec3::sAxisZ() ).Abs().Dot( faceAreas ) / charArea, 0.25f, 4.0f );
+
+				const float massRatio = std::min( 12.0f, std::max( 1.0f, dispMassKg * invMass ) );
+				const float linDrag = std::max( 0.0f, probe.linearDrag );
+				const float rateLin = linDrag * subFrac * std::sqrt( massRatio ) * areaFactor * ( 2.0f + 2.0f * vRelLen );
+				const float alpha = 1.0f - std::exp( -std::min( 40.0f, rateLin ) * dt );
+				Vec3 deltaV = vRelSI * alpha;
+
+				float rateVert = linDrag * subFrac * std::sqrt( massRatio ) * zAreaFactor * ( 2.0f + 2.0f * vRelLen );
+				if ( subFrac > 0.02f && subFrac < 0.98f )
+				{
+					const float surfaceHeave = 4.0f * subFrac * ( 1.0f - subFrac );
+					const float rateHeave = linDrag * std::sqrt( massRatio ) * zAreaFactor *
+						( 2.0f * subFrac + 6.0f * surfaceHeave + 2.5f * subFrac * std::abs( vRelSI.GetZ() ) );
+					rateVert = std::max( rateVert, rateHeave );
+				}
+				const Vec3 vCOM = body->GetLinearVelocity();
+				if ( vCOM.GetZ() > vFluidSI.GetZ() )
+				{
+					const float vUp = vCOM.GetZ() - vFluidSI.GetZ();
+					const float rateRise = linDrag * subFrac * massRatio * zAreaFactor * ( 0.45f * vUp );
+					rateVert += rateRise;
+				}
+				const float alphaVert = 1.0f - std::exp( -std::min( 60.0f, rateVert ) * dt );
+				deltaV.SetZ( vRelSI.GetZ() * std::min( 0.65f, alphaVert ) );
+
+				const Vec3 jDrag = deltaV / invMass;
+				body->SetLinearVelocityClamped( body->GetLinearVelocity() + deltaV );
+
+				Vec3 dOmegaDrag = mp->MultiplyWorldSpaceInverseInertiaByVector(
+					bodyRot, relCenterOfBuoyancySI.Cross( jDrag ) );
+				const float maxOmegaKick = std::min( 1.0f, 20.0f * dt );
+				const float dOmegaLen = dOmegaDrag.Length();
+				if ( dOmegaLen > maxOmegaKick && dOmegaLen > 0.0f )
+				{
+					dOmegaDrag *= ( maxOmegaKick / dOmegaLen );
+				}
+				body->SetAngularVelocityClamped( body->GetAngularVelocity() + dOmegaDrag );
+
+				// Anisotropic angular water damping.
+				const float angDrag = std::max( 0.0f, probe.angularDrag );
+				const float sMeanSq = std::max( 1.0e-6f, ( sx * sx + sy * sy + sz * sz ) / 3.0f );
+				const float axAniso = std::clamp( ( sy * sy + sz * sz ) / ( 2.0f * sMeanSq ), 0.35f, 2.5f );
+				const float ayAniso = std::clamp( ( sz * sz + sx * sx ) / ( 2.0f * sMeanSq ), 0.35f, 2.5f );
+				const float azAniso = std::clamp( ( sx * sx + sy * sy ) / ( 2.0f * sMeanSq ), 0.35f, 2.5f );
+				Vec3 wLocal = invBodyRot * body->GetAngularVelocity();
+				wLocal.SetX( wLocal.GetX() * std::exp( -angDrag * subFrac * 4.0f * axAniso * dt ) );
+				wLocal.SetY( wLocal.GetY() * std::exp( -angDrag * subFrac * 4.0f * ayAniso * dt ) );
+				wLocal.SetZ( wLocal.GetZ() * std::exp( -angDrag * subFrac * 4.0f * azAniso * dt ) );
+				body->SetAngularVelocityClamped( bodyRot * wLocal );
+
+				// 2. Hydrodynamic added virtual mass linear buoyancy + pure Archimedes righting torque.
+				const float effBuoyMassKg = bodyMassKg * ( dispMassKg + addedMassKg ) / ( bodyMassKg + addedMassKg );
+				const Vec3 jBuoyLinear = -gravSI * ( effBuoyMassKg * dt );
+				body->AddImpulse( jBuoyLinear );
+
+				const float rotAddedScale = bodyMassKg / ( bodyMassKg + 0.35f * dispMassKg );
+				const Vec3 jArchimedesSI = -gravSI * ( dispMassKg * dt );
+				Vec3 tauImpulse = relCenterOfBuoyancySI.Cross( jArchimedesSI ) * rotAddedScale;
+				const Vec3 dOmegaBuoy = mp->MultiplyWorldSpaceInverseInertiaByVector( bodyRot, tauImpulse );
+				const float maxBuoyOmegaKick = std::min( 1.5f, 35.0f * dt );
+				const float dOmegaBuoyLen = dOmegaBuoy.Length();
+				if ( dOmegaBuoyLen > maxBuoyOmegaKick && dOmegaBuoyLen > 0.0f )
+				{
+					tauImpulse *= ( maxBuoyOmegaKick / dOmegaBuoyLen );
+				}
+				body->AddAngularImpulse( tauImpulse );
+
+				// 3. External-load-guarded floating equilibrium damp-to-sleep (deferred to owner thread in Apply).
+				const bool hasExternalLoad = !body->GetAccumulatedForce().IsNearZero( 1.0e-4f ) ||
+					!body->GetAccumulatedTorque().IsNearZero( 1.0e-4f );
+				if ( hasExternalLoad && subFrac > 0.01f && ( !mp->mSJ.mSupported || ( rhoSI * totalVolSI * wf > bodyMassKg ) ) )
+				{
+					body->ResetSleepTimer();
+					mp->mSJ.mBrakeTime = 0.0f;
+					mp->mSJ.mLongTime = 0.0f;
+				}
+				const float gravLenSI = gravSI.Length();
+				const float netAccelZ = std::abs( ( dispMassKg - bodyMassKg ) / ( bodyMassKg + addedMassKg ) ) * gravLenSI;
+				if ( s.hadFluidLastStep && subFrac > 0.01f && !hasExternalLoad && !s.carried && netAccelZ < 0.5f * gravLenSI )
+				{
+					const Vec3 gravDeltaV = ( mp->GetGravityFactor() > 0.0f ) ? ( gravSI * dt ) : Vec3::sZero();
+					const Vec3 vPostGrav = body->GetLinearVelocity() + gravDeltaV;
+					const Vec3 omegaSI = body->GetAngularVelocity();
+					const Vec3 vRelCom = vPostGrav - vFluidSI;
+					const float horizSlipSq = vRelCom.GetX() * vRelCom.GetX() + vRelCom.GetY() * vRelCom.GetY();
+					if ( std::abs( vPostGrav.GetZ() ) < 0.16f && horizSlipSq < ( 0.16f * 0.16f ) && omegaSI.LengthSq() < ( 0.4f * 0.4f ) )
 					{
-						body->SetLinearVelocityClamped( -gravDeltaV );
-						body->SetAngularVelocityClamped( Vec3::sZero() );
-						body->ResetForce();
-						body->ResetTorque();
-						pendingFloatSleepSlots.push_back( slotIdx );
+						s.floatEquilTimer += dt;
+						if ( s.floatEquilTimer >= 0.20f )
+						{
+							const float settleDecay = std::exp( -dt / 0.15f );
+							const Vec3 vSettled(
+								vFluidSI.GetX() + vRelCom.GetX() * settleDecay,
+								vFluidSI.GetY() + vRelCom.GetY() * settleDecay,
+								vPostGrav.GetZ() * settleDecay );
+							body->SetLinearVelocityClamped( vSettled - gravDeltaV );
+							body->SetAngularVelocityClamped( omegaSI * settleDecay );
+						}
+						if ( s.hadFluidLastStep && s.floatEquilTimer >= 0.65f && vFluidSI.LengthSq() < ( 0.03f * 0.03f ) )
+						{
+							body->SetLinearVelocityClamped( -gravDeltaV );
+							body->SetAngularVelocityClamped( Vec3::sZero() );
+							body->ResetForce();
+							body->ResetTorque();
+							pendingFloatSleepSlots.push_back( slotIdx );
+						}
+					}
+					else
+					{
+						s.floatEquilTimer = 0.0f;
 					}
 				}
 				else
@@ -1547,10 +1770,11 @@ void idSJColliders::OnStep( const PhysicsStepListenerContext& context )
 					s.floatEquilTimer = 0.0f;
 				}
 			}
-			else
-			{
-				s.floatEquilTimer = 0.0f;
-			}
+		}
+
+		if ( ragdolls.HasAny() )
+		{
+			ragdolls.ApplyFluidBuoyancy( *context.mPhysicsSystem, fluidQueryFn, fluidQueryUser, defaultGravitySI, dt );
 		}
 	}
 
@@ -1574,12 +1798,13 @@ void idSJColliders::OnStep( const PhysicsStepListenerContext& context )
 		const float damping = drive.damping > 0.0f ? std::clamp( drive.damping, 0.1f, 2.0f ) : 0.5f;
 		const float tau = std::max( dt, 0.06f * std::sqrt( std::max( 0.1f, massLb ) / 11.0231f ) );
 
+		const float cm = drive.carrierMass > 0.0f ? drive.carrierMass : 100.0f;
+		const float sm = std::max( 0.0f, drive.strengthMod );
+		const float gCarry = std::max( 250.0f, std::max( defaultGravitySI.Length() / SJ_METERS, Load( s.rigid.gravity ).Length() ) );
 		float maxForceLbU = drive.maxForce;
 		if ( maxForceLbU < 0.0f )
 		{
-			const float cm = drive.carrierMass > 0.0f ? drive.carrierMass : 100.0f;
-			const float sm = std::max( 0.0f, drive.strengthMod );
-			maxForceLbU = 2.0f * cm * 1066.0f * sm;
+			maxForceLbU = 2.0f * cm * gCarry * sm;
 		}
 		const float maxForceSI = maxForceLbU * ( SJ_KG * SJ_METERS );
 		if ( maxForceSI <= 0.0f )
@@ -1587,20 +1812,41 @@ void idSJColliders::OnStep( const PhysicsStepListenerContext& context )
 			continue;
 		}
 
-		// Linear velocity servo with real gravity kept ON.
-		// Pending gravity is what JobApplyGravity will add immediately after OnStep.
-		const Vec3 posErr = entry.targetPosSI - Vec3( body->GetPosition() );
-		const Vec3 vDes = posErr / tau;
+		// COM-matched linear velocity servo with carrier velocity feedforward & gravity-priority 2*g*m sphere clamp.
+		const Vec3 targetComSI = entry.targetPosSI + entry.targetQuat * body->GetShape()->GetCenterOfMass();
+		const Vec3 posErr = targetComSI - Vec3( body->GetCenterOfMassPosition() );
+		const float ffGain = std::clamp( 0.92f - 0.002f * massLb, 0.65f, 0.92f );
+		const Vec3 vDes = Load( drive.carrierVel ) * ( ffGain * SJ_METERS ) + posErr / tau;
 		const float gFactor = mp->GetGravityFactor();
 		const Vec3 pendingGravity = gFactor > 0.0f ? ( gFactor * worldGravity ) : Vec3::sZero();
-		const float linAlpha = std::clamp( 8.0f * damping * ( dt / tau ), 0.0f, 1.0f );
-		Vec3 force = massKg * ( ( ( vDes - body->GetLinearVelocity() ) * linAlpha ) / dt ) - massKg * pendingGravity;
-
-		const float fLen = force.Length();
-		if ( fLen > maxForceSI ) force *= ( maxForceSI / fLen );
+		const float linAlpha = 1.0f - std::exp( -8.0f * damping * ( dt / tau ) );
+		const float maxLiftMassKg = cm * sm * SJ_KG;
+		const float gravCompMassKg = std::min( massKg, maxLiftMassKg );
+		const Vec3 fGrav = -gravCompMassKg * pendingGravity;
+		const Vec3 fTrack = massKg * ( ( ( vDes - body->GetLinearVelocity() ) * linAlpha ) / dt );
+		Vec3 force = fGrav + fTrack;
+		if ( force.LengthSq() > maxForceSI * maxForceSI )
+		{
+			Vec3 fGravClamped = fGrav;
+			const float gLen = fGravClamped.Length();
+			if ( gLen > maxForceSI && gLen > 0.0f )
+			{
+				fGravClamped *= ( maxForceSI / gLen );
+			}
+			const float a = fTrack.LengthSq();
+			const float b = 2.0f * fGravClamped.Dot( fTrack );
+			const float c = fGravClamped.LengthSq() - maxForceSI * maxForceSI;
+			float t = 0.0f;
+			if ( a > 1.0e-12f )
+			{
+				const float disc = std::max( 0.0f, b * b - 4.0f * a * c );
+				t = std::clamp( ( -b + std::sqrt( disc ) ) / ( 2.0f * a ), 0.0f, 1.0f );
+			}
+			force = fGravClamped + fTrack * t;
+		}
 		body->SetLinearVelocityClamped( body->GetLinearVelocity() + ( force / massKg ) * dt );
 
-		// Angular velocity servo with contact^3 spin falloff.
+		// Angular velocity servo with wall/ceiling/floor contact^3 spin falloff & rate-invariant exponential smoothing.
 		Quat qErr = entry.targetQuat * body->GetRotation().Conjugated();
 		if ( qErr.GetW() < 0.0f ) qErr = -qErr;
 		Vec3 rotAxis = Vec3::sZero();
@@ -1611,11 +1857,10 @@ void idSJColliders::OnStep( const PhysicsStepListenerContext& context )
 		const float wDesLen = wDes.Length();
 		if ( wDesLen > maxSpin && wDesLen > 0.0f ) wDes *= ( maxSpin / wDesLen );
 
-		float contactShare = std::clamp( mp->mSJ.mShare, 0.0f, 1.0f );
-		if ( mp->mSJ.mSupported ) contactShare = std::max( contactShare, 0.5f );
+		const float contactShare = std::clamp( std::max( s.carryContactShare, mp->mSJ.mShare ), 0.0f, 1.0f );
 		const float contactGain = std::pow( 1.0f - 0.85f * contactShare, 3.0f );
-		const float alpha = std::clamp( 8.0f * damping * ( dt / tau ) * contactGain, 0.0f, contactGain );
-		Vec3 wNew = body->GetAngularVelocity() + ( wDes - body->GetAngularVelocity() ) * alpha;
+		const float angAlpha = contactGain * ( 1.0f - std::exp( -8.0f * damping * ( dt / tau ) ) );
+		Vec3 wNew = body->GetAngularVelocity() + ( wDes - body->GetAngularVelocity() ) * angAlpha;
 		const float wNewLen = wNew.Length();
 		if ( wNewLen > maxSpin && wNewLen > 0.0f ) wNew *= ( maxSpin / wNewLen );
 		body->SetAngularVelocityClamped( wNew );
@@ -1649,7 +1894,25 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 	if ( substeps )
 	{
 		const auto& events = physics.GetSJEvents();
+		const bool hasCarries = !carryDrives.empty();
+		if ( hasCarries )
+		{
+			for ( const auto& entry : carryDrives )
+			{
+				const unsigned slotIdx = unsigned( entry.drive.rigidSerial % SJ_CLIP_SLOTS );
+				if ( slotIdx < slots.size() && slots[slotIdx].edit.serial == entry.drive.rigidSerial )
+				{
+					slots[slotIdx].carryContactShare = 0.0f;
+				}
+			}
+		}
+
+		const bool collectWitnesses = ( stats.movers > 0u );
+		bool sawMoverWitness = false;
 		witnesses.clear();
+		contactsRaw.clear();
+		contactKeys.clear();
+
 		for ( const auto& event : events )
 		{
 			const Body& a = *locks.TryGetBody( event.mPair.GetBody1ID() );
@@ -1657,35 +1920,56 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 			const auto* sa = a.IsDynamic() ? Find( a ) : nullptr;
 			const auto* sb = b.IsDynamic() ? Find( b ) : nullptr;
 			if ( !sa && !sb ) continue;
-			const Vec3 relative = a.GetPointVelocity( event.mPoint ) - b.GetPointVelocity( event.mPoint );
-			// The ring records pre-solve approach. Only the tangential component
-			// comes from the final point velocity, before stopping any movers.
-			const Vec3 velocity = relative + event.mNormal * ( event.mApproach - relative.Dot( event.mNormal ) );
-			const bool touching = event.mStep + 1 == substeps && physics.WereBodiesInContact( a.GetID(), b.GetID() );
+
+			const bool finalSub = ( event.mStep + 1 == substeps );
+			if ( hasCarries && finalSub && event.mImpulse > 0.0f )
+			{
+				if ( sa && sa->carried ) slots[sa->edit.slot].carryContactShare += event.mImpulse;
+				if ( sb && sb->carried ) slots[sb->edit.slot].carryContactShare += event.mImpulse;
+			}
+
+			const bool touching = finalSub && physics.WereBodiesInContact( a.GetID(), b.GetID() );
+			const bool keepContact = touching || event.mNew || event.IsCCD();
 			const float impulseLbUS = event.mImpulse / ( SJ_KG * SJ_METERS );
+			if ( !keepContact && !( collectWitnesses && impulseLbUS > 0.0f ) ) continue;
+
+			Vec3 velocity = Vec3::sZero();
+			if ( keepContact )
+			{
+				const Vec3 relative = a.GetPointVelocity( event.mPoint ) - b.GetPointVelocity( event.mPoint );
+				// The ring records pre-solve approach. Only the tangential component
+				// comes from the final point velocity, before stopping any movers.
+				velocity = relative + event.mNormal * ( event.mApproach - relative.Dot( event.mNormal ) );
+			}
+
 			auto emit = [&]( const slot_t* s, const Body& selfBody, SubShapeID selfSub, const Body& other, SubShapeID sub, Vec3Arg normal, Vec3Arg v )
 			{
 				if ( !s ) return;
 				const auto* target = Find( other );
-				if ( impulseLbUS > 0.0f && s->edit.motion == SJ_RIGID && !s->rigid.held )
+				if ( collectWitnesses && impulseLbUS > 0.0f && s->edit.motion == SJ_RIGID && !s->rigid.held )
 				{
 					const bool isMover = target && target->edit.motion == SJ_MOVER;
+					if ( isMover ) sawMoverWitness = true;
 					witnesses.push_back( {
 						s->edit.slot,
 						event.mStep,
 						normal,
 						impulseLbUS,
 						isMover,
+						other.IsDynamic(),
+						target ? target->edit.slot : ~0u,
 						isMover ? target->edit.serial : 0ULL,
 						isMover ? target->edit.spawn : 0u,
 						other.GetID()
 					} );
 				}
+				if ( !keepContact ) return;
+
 				// GetSJEvents is sorted by body and subshape pair, witness
 				// ordinal and substep. Retain that order through equal-speed
 				// ties without allocating stable-sort scratch every frame.
-				const unsigned order = unsigned( contacts.size() );
-				auto& c = contacts.emplace_back();
+				const unsigned order = unsigned( contactsRaw.size() );
+				auto& c = contactsRaw.emplace_back();
 				c.order = order;
 				c.serial = s->edit.serial;
 				c.spawn = s->edit.spawn;
@@ -1764,22 +2048,97 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 						c.hit.polygonID = p->polygonID;
 					}
 				}
+				contactKeys.push_back( { c.serial, c.otherSerial, c.approach, c.order, order } );
 			};
 			emit( sa, a, event.mPair.GetSubShapeID1(), b, event.mPair.GetSubShapeID2(), -event.mNormal, velocity );
 			emit( sb, b, event.mPair.GetSubShapeID2(), a, event.mPair.GetSubShapeID1(), event.mNormal, -velocity );
 		}
 
-		// Mover 5x crush detection: opposing contact impulses in the same substep
-		// where at least one partner is an SJ_MOVER and squeezeForce > 5 * m * g.
-		if ( !witnesses.empty() )
+		const float substepDt = ( 1.0f / lastHz ) / float( substeps );
+		if ( hasCarries )
 		{
-			const float substepDt = ( 1.0f / lastHz ) / float( substeps );
+			const float worldGMagSI = physics.GetGravity().Length();
+			for ( const auto& entry : carryDrives )
+			{
+				const unsigned slotIdx = unsigned( entry.drive.rigidSerial % SJ_CLIP_SLOTS );
+				if ( slotIdx >= slots.size() ) continue;
+				auto& s = slots[slotIdx];
+				if ( s.edit.serial != entry.drive.rigidSerial ) continue;
+				const float massKg = std::max( 1.0e-3f, s.rigid.mass ) * SJ_KG;
+				const float bodyGMagSI = Load( s.rigid.gravity ).Length() * SJ_METERS;
+				const float gMagSI = std::max( { 250.0f * SJ_METERS, worldGMagSI, bodyGMagSI } );
+				const float denom = std::max( 1.0e-4f, massKg * gMagSI * substepDt );
+				s.carryContactShare = std::clamp( s.carryContactShare / denom, 0.0f, 1.0f );
+			}
+		}
+
+		// Mover 5x crush detection: directional non-dynamic backstop across ALL substeps
+		// pushed by an active SJ_MOVER with min-substep squeezeForce > 5 * m * gRef.
+		if ( sawMoverWitness )
+		{
 			std::stable_sort( witnesses.begin(), witnesses.end(), []( const crushWitness_t& x, const crushWitness_t& y )
 			{
 				if ( x.rigidSlot != y.rigidSlot ) return x.rigidSlot < y.rigidSlot;
 				if ( x.substep != y.substep ) return x.substep < y.substep;
 				return x.otherID.GetIndexAndSequenceNumber() < y.otherID.GetIndexAndSequenceNumber();
 			} );
+
+			auto findWitnessRange = [&]( unsigned slot, unsigned sub, size_t& outBegin, size_t& outEnd )
+			{
+				const std::pair<unsigned, unsigned> key{ slot, sub };
+				auto it = std::lower_bound( witnesses.begin(), witnesses.end(), key,
+					[]( const crushWitness_t& w, const std::pair<unsigned, unsigned>& k )
+					{
+						return w.rigidSlot != k.first ? w.rigidSlot < k.first : w.substep < k.second;
+					} );
+				outBegin = size_t( it - witnesses.begin() );
+				outEnd = outBegin;
+				while ( outEnd < witnesses.size() && witnesses[outEnd].rigidSlot == slot && witnesses[outEnd].substep == sub )
+				{
+					++outEnd;
+				}
+			};
+
+			auto hasDirectionalBackstop = [&]( unsigned startOtherSlot, unsigned sub, Vec3Arg axis, BodyID moverID, unsigned rootSlot ) -> bool
+			{
+				if ( startOtherSlot == ~0u || startOtherSlot == rootSlot ) return false;
+				struct dfsFrame_t { unsigned slot; unsigned depth; };
+				dfsFrame_t stack[16];
+				unsigned stackTop = 0;
+				unsigned visited[16];
+				unsigned numVisited = 0;
+				visited[numVisited++] = rootSlot;
+				visited[numVisited++] = startOtherSlot;
+				stack[stackTop++] = { startOtherSlot, 1u };
+				while ( stackTop > 0 )
+				{
+					const dfsFrame_t cur = stack[--stackTop];
+					size_t b = 0, e = 0;
+					findWitnessRange( cur.slot, sub, b, e );
+					for ( size_t k = b; k < e; ++k )
+					{
+						const auto& w = witnesses[k];
+						if ( w.otherID == moverID ) continue;
+						if ( w.normal.Dot( axis ) >= -0.5f ) continue;
+						if ( !w.otherDynamic ) return true;
+						if ( cur.depth < 4u && w.otherSlot != ~0u && stackTop < 16u && numVisited < 16u )
+						{
+							bool seen = false;
+							for ( unsigned vi = 0; vi < numVisited; ++vi )
+							{
+								if ( visited[vi] == w.otherSlot ) { seen = true; break; }
+							}
+							if ( !seen )
+							{
+								visited[numVisited++] = w.otherSlot;
+								stack[stackTop++] = { w.otherSlot, cur.depth + 1u };
+							}
+						}
+					}
+				}
+				return false;
+			};
+
 			size_t idx = 0;
 			while ( idx < witnesses.size() )
 			{
@@ -1788,84 +2147,148 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 				while ( rigidEnd < witnesses.size() && witnesses[rigidEnd].rigidSlot == rigidSlot ) ++rigidEnd;
 
 				const auto& s = slots[rigidSlot];
-				const float thresholdForce = 5.0f * s.rigid.mass * 1066.0f;
-				float bestSqueezeForce = 0.0f;
-				std::uint64_t bestMoverSerial = 0;
-				unsigned bestMoverSpawn = 0;
+				const float gRef = std::max( { 1066.0f, defaultGravitySI.Length() / SJ_METERS, Load( s.rigid.gravity ).Length() } );
+				const float thresholdForce = 5.0f * s.rigid.mass * gRef;
 
-				size_t subStart = idx;
-				while ( subStart < rigidEnd )
+				struct moverSqueeze_t
 				{
-					const unsigned sub = witnesses[subStart].substep;
-					size_t subEnd = subStart;
+					std::uint64_t serial;
+					unsigned spawn;
+					float force;
+					unsigned subsMatched;
+				};
+				moverSqueeze_t moverSqueezes[8]{};
+				unsigned numMoverSqueezes = 0;
+
+				for ( unsigned sub = 0; sub < substeps; ++sub )
+				{
+					size_t subStart = 0, subEnd = 0;
+					findWitnessRange( rigidSlot, sub, subStart, subEnd );
+					if ( subStart == subEnd ) break;
+
 					bool hasMover = false;
-					while ( subEnd < rigidEnd && witnesses[subEnd].substep == sub )
+					for ( size_t k = subStart; k < subEnd; ++k )
 					{
-						hasMover |= witnesses[subEnd].isMover;
-						++subEnd;
+						if ( witnesses[k].isMover ) { hasMover = true; break; }
 					}
-					if ( hasMover )
+					if ( !hasMover ) break;
+
+					crushFaces.clear();
+					for ( size_t k = subStart; k < subEnd; ++k )
 					{
-						struct face_t
+						const auto& w = witnesses[k];
+						bool merged = false;
+						for ( auto& f : crushFaces )
 						{
-							Vec3 normal;
-							float impulse;
-							bool isMover;
-							std::uint64_t moverSerial;
-							unsigned moverSpawn;
-							BodyID otherID;
-						};
-						std::vector<face_t> faces;
-						for ( size_t k = subStart; k < subEnd; ++k )
-						{
-							const auto& w = witnesses[k];
-							bool merged = false;
-							for ( auto& f : faces )
+							if ( f.otherID == w.otherID && f.normal.Dot( w.normal ) > 0.9f )
 							{
-								if ( f.otherID == w.otherID && f.normal.Dot( w.normal ) > 0.9f )
-								{
-									f.impulse += w.impulse;
-									merged = true;
-									break;
-								}
-							}
-							if ( !merged )
-							{
-								faces.push_back( { w.normal, w.impulse, w.isMover, w.moverSerial, w.moverSpawn, w.otherID } );
+								f.impulse += w.impulse;
+								merged = true;
+								break;
 							}
 						}
-						for ( size_t i = 0; i < faces.size(); ++i )
+						if ( !merged )
 						{
-							if ( !faces[i].isMover ) continue;
-							const Vec3 axis = faces[i].normal;
-							float posImp = 0.0f;
-							float negImp = 0.0f;
-							bool hasOpposing = false;
-							for ( size_t j = 0; j < faces.size(); ++j )
+							crushFaces.push_back( { w.normal, w.impulse, w.isMover, w.otherDynamic, w.otherSlot, w.moverSerial, w.moverSpawn, w.otherID } );
+						}
+					}
+
+					moverSqueeze_t subMovers[8]{};
+					unsigned numSubMovers = 0;
+
+					for ( size_t i = 0; i < crushFaces.size(); ++i )
+					{
+						if ( !crushFaces[i].isMover ) continue;
+						const slot_t* moverSlot = ( crushFaces[i].otherSlot < slots.size() ) ? &slots[crushFaces[i].otherSlot] : nullptr;
+						bool moverActive = ( moverSlot != nullptr && moverSlot->movedThisStep );
+						if ( !moverActive )
+						{
+							const Body* mb = locks.TryGetBody( crushFaces[i].otherID );
+							if ( mb && ( !mb->GetLinearVelocity().IsNearZero() || !mb->GetAngularVelocity().IsNearZero() ) )
 							{
-								const float proj = faces[j].normal.Dot( axis );
-								if ( proj > 0.5f )
+								moverActive = true;
+							}
+						}
+						if ( !moverActive ) continue;
+
+						const Vec3 axis = crushFaces[i].normal;
+						float posImp = 0.0f;
+						float negImp = 0.0f;
+						bool hasOpposing = false;
+						for ( size_t j = 0; j < crushFaces.size(); ++j )
+						{
+							const float proj = crushFaces[j].normal.Dot( axis );
+							if ( proj > 0.5f )
+							{
+								posImp += crushFaces[j].impulse * proj;
+							}
+							else if ( proj < -0.5f && crushFaces[j].otherID != crushFaces[i].otherID )
+							{
+								const bool backed = !crushFaces[j].otherDynamic ||
+									hasDirectionalBackstop( crushFaces[j].otherSlot, sub, axis, crushFaces[i].otherID, rigidSlot );
+								if ( backed )
 								{
-									posImp += faces[j].impulse * proj;
-								}
-								else if ( proj < -0.5f )
-								{
-									negImp += faces[j].impulse * ( -proj );
+									negImp += crushFaces[j].impulse * ( -proj );
 									hasOpposing = true;
 								}
 							}
-							if ( !hasOpposing ) continue;
-							const float squeezeForce = std::min( posImp, negImp ) / substepDt;
-							if ( squeezeForce > bestSqueezeForce ||
-								 ( squeezeForce == bestSqueezeForce && faces[i].moverSerial < bestMoverSerial ) )
+						}
+						if ( !hasOpposing ) continue;
+						const float squeezeForce = std::min( posImp, negImp ) / substepDt;
+						bool updated = false;
+						for ( unsigned mi = 0; mi < numSubMovers; ++mi )
+						{
+							if ( subMovers[mi].serial == crushFaces[i].moverSerial )
 							{
-								bestSqueezeForce = squeezeForce;
-								bestMoverSerial = faces[i].moverSerial;
-								bestMoverSpawn = faces[i].moverSpawn;
+								subMovers[mi].force = std::max( subMovers[mi].force, squeezeForce );
+								updated = true;
+								break;
+							}
+						}
+						if ( !updated && numSubMovers < 8u )
+						{
+							subMovers[numSubMovers++] = { crushFaces[i].moverSerial, crushFaces[i].moverSpawn, squeezeForce, 1u };
+						}
+					}
+
+					if ( sub == 0 )
+					{
+						for ( unsigned mi = 0; mi < numSubMovers && numMoverSqueezes < 8u; ++mi )
+						{
+							moverSqueezes[numMoverSqueezes++] = subMovers[mi];
+						}
+						if ( numMoverSqueezes == 0 ) break;
+					}
+					else
+					{
+						for ( unsigned mi = 0; mi < numMoverSqueezes; ++mi )
+						{
+							for ( unsigned si = 0; si < numSubMovers; ++si )
+							{
+								if ( subMovers[si].serial == moverSqueezes[mi].serial )
+								{
+									moverSqueezes[mi].force = std::min( moverSqueezes[mi].force, subMovers[si].force );
+									++moverSqueezes[mi].subsMatched;
+									break;
+								}
 							}
 						}
 					}
-					subStart = subEnd;
+				}
+
+				float bestSqueezeForce = 0.0f;
+				std::uint64_t bestMoverSerial = 0;
+				unsigned bestMoverSpawn = 0;
+				for ( unsigned mi = 0; mi < numMoverSqueezes; ++mi )
+				{
+					if ( moverSqueezes[mi].subsMatched != substeps ) continue;
+					if ( moverSqueezes[mi].force > bestSqueezeForce ||
+						 ( moverSqueezes[mi].force == bestSqueezeForce && moverSqueezes[mi].serial < bestMoverSerial ) )
+					{
+						bestSqueezeForce = moverSqueezes[mi].force;
+						bestMoverSerial = moverSqueezes[mi].serial;
+						bestMoverSpawn = moverSqueezes[mi].spawn;
+					}
 				}
 
 				if ( bestSqueezeForce > thresholdForce && bestMoverSerial != 0 )
@@ -1879,14 +2302,27 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 				return a.rigidSerial < b.rigidSerial;
 			} );
 		}
+
+		if ( contactKeys.size() <= 1 )
+		{
+			contacts.swap( contactsRaw );
+		}
+		else
+		{
+			std::sort( contactKeys.begin(), contactKeys.end(), []( const contactSortKey_t& a, const contactSortKey_t& b )
+			{
+				if ( a.serial != b.serial ) return a.serial < b.serial;
+				if ( a.otherSerial != b.otherSerial ) return a.otherSerial < b.otherSerial;
+				if ( a.approach != b.approach ) return a.approach > b.approach;
+				return a.order < b.order;
+			} );
+			contacts.resize( contactKeys.size() );
+			for ( size_t k = 0; k < contactKeys.size(); ++k )
+			{
+				contacts[k] = contactsRaw[contactKeys[k].idx];
+			}
+		}
 	}
-	std::sort( contacts.begin(), contacts.end(), []( const sjRigidContact_t& a, const sjRigidContact_t& b )
-	{
-		if ( a.serial != b.serial ) return a.serial < b.serial;
-		if ( a.otherSerial != b.otherSerial ) return a.otherSerial < b.otherSerial;
-		if ( a.approach != b.approach ) return a.approach > b.approach;
-		return a.order < b.order;
-	} );
 	frame.poses = poses.empty() ? nullptr : poses.data();
 	frame.numPoses = unsigned( poses.size() );
 	frame.contacts = contacts.empty() ? nullptr : contacts.data();
@@ -2473,7 +2909,7 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 				Vec4( Load( s.edit.axis[2] ), 0 ), Vec4( 0, 0, 0, 1 ) ).GetQuaternion().Normalized();
 			item.settings = BodyCreationSettings( assets[s.edit.shape.index - 1].Shape(), pos, rot,
 				s.edit.motion == SJ_FIXED ? EMotionType::Static : s.edit.motion == SJ_RIGID ? EMotionType::Dynamic : EMotionType::Kinematic,
-				s.edit.motion == SJ_RIGID ? SJ_MOVING : SJ_STATIC );
+				ObjectLayerFor( s.edit.motion, usePrescribedLayer ) );
 			SJ_ApplyBodySettings( item.settings );
 			item.settings.mUserData = uint64( s.edit.slot ) + 1;
 			if ( s.edit.motion == SJ_RIGID )
@@ -2656,6 +3092,43 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 		return false;
 	}
 
+	// Verify no saved targetID collides with an existing non-entity body (e.g. a live ragdoll body)
+	// before removing/destroying any live entity bodies.
+	{
+		std::unordered_set<std::uint32_t> liveEntityIndices;
+		liveEntityIndices.reserve( live.size() );
+		for ( const auto& item : live )
+		{
+			const BodyID curID = slots[item.slotIdx].body;
+			if ( !curID.IsInvalid() )
+			{
+				liveEntityIndices.insert( curID.GetIndex() );
+			}
+		}
+		BodyIDVector existingBodies;
+		physics.GetBodies( existingBodies );
+		for ( const BodyID existing : existingBodies )
+		{
+			const std::uint32_t idx = existing.GetIndex();
+			if ( claimedIndices.find( idx ) != claimedIndices.end() &&
+				 liveEntityIndices.find( idx ) == liveEntityIndices.end() )
+			{
+				error = "saved BodyID conflicts with non-entity body";
+				return false;
+			}
+		}
+		for ( const auto& item : live )
+		{
+			if ( item.targetEmpty || !item.hasCustomID ) continue;
+			if ( bodies.IsAdded( item.targetID ) &&
+				 liveEntityIndices.find( item.targetID.GetIndex() ) == liveEntityIndices.end() )
+			{
+				error = "saved BodyID conflicts with non-entity body";
+				return false;
+			}
+		}
+	}
+
 	// Pre-allocate all replacement bodies before retiring any existing body.
 	for ( auto& item : live )
 	{
@@ -2723,6 +3196,8 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 			s.sleepPending = false;
 			s.sleepPoseReset = false;
 			s.carried = false;
+			s.carryContactShare = 0.0f;
+			s.movedThisStep = false;
 			s.lastFluidSurfaceZ = -1.0e30f;
 			s.lastFluidVel[0] = s.lastFluidVel[1] = s.lastFluidVel[2] = 0.0f;
 			s.floatEquilTimer = 0.0f;
@@ -2737,6 +3212,8 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 		pendingFloatSleepSlots.clear();
 		sleepEvents.clear();
 		crushes.clear();
+		lastWakeFluidStamp = 0;
+		idleSnapBatches = 0;
 		SyncStepListener( physics );
 		stats.fixed = stats.movers = stats.proxies = stats.rigids = stats.awake = 0;
 		error = why;
@@ -2788,6 +3265,8 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 		s.sleepPending = false;
 		s.sleepPoseReset = false;
 		s.carried = false;
+		s.carryContactShare = 0.0f;
+		s.movedThisStep = false;
 		s.lastFluidSurfaceZ = -1.0e30f;
 		s.lastFluidVel[0] = s.lastFluidVel[1] = s.lastFluidVel[2] = 0.0f;
 		s.floatEquilTimer = 0.0f;
@@ -2799,6 +3278,8 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 			s.wakeOnRelease = false;
 		}
 	}
+	lastWakeFluidStamp = 0;
+	idleSnapBatches = 0;
 	for ( const auto& item : live )
 	{
 		auto& s = slots[item.slotIdx];

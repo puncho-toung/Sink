@@ -896,7 +896,7 @@ void idPlayer::UpdateAir()
 		const bool feetSubmerged = feetSample.hasSpan &&
 								   feetSample.totalLiquidDepth >= 0.5f &&
 								   feetSample.surfaceZ > org.z + 0.5f &&
-								   org.z >= feetSample.crustTopZ - 8.0f;
+								   org.z >= feetSample.floorZ - 8.0f;
 		effFeetSubmersion = feetSubmerged
 			? Max( feetSample.submersionDepth, feetSample.surfaceZ - org.z )
 			: 0.0f;

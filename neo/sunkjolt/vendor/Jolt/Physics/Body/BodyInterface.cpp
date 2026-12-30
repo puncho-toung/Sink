@@ -886,6 +886,21 @@ void BodyInterface::SetMotionType(const BodyID &inBodyID, EMotionType inMotionTy
 	}
 }
 
+void BodyInterface::SetMotionTypePreserveSJ(const BodyID &inBodyID, EMotionType inMotionType, EActivation inActivationMode)
+{
+	JPH_ASSERT(inMotionType != EMotionType::Static);
+	BodyLockWrite lock(*mBodyLockInterface, inBodyID);
+	if (lock.Succeeded())
+	{
+		Body &body = lock.GetBody();
+		JPH_ASSERT(!body.IsStatic());
+		body.SetMotionType(inMotionType);
+
+		if (inMotionType != EMotionType::Static && inActivationMode == EActivation::Activate && body.IsInBroadPhase())
+			ActivateBodyInternal(body);
+	}
+}
+
 EBodyType BodyInterface::GetBodyType(const BodyID &inBodyID) const
 {
 	BodyLockRead lock(*mBodyLockInterface, inBodyID);

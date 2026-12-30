@@ -58,6 +58,8 @@ struct sjRagdollJointDef_t
 	float twistMaxRad = 0.436332f;					// swing-twist max twist OR hinge max angle (radians)
 	float viscousDamping = 5.0f;					// MassNormalizedStiffnessAndDamping damping (1/s)
 	float toneStiffness = 28.0f;					// initial death muscle-tone stiffness (1/s^2), decays to 0
+	float toneTorqueCapNm = 0.0f;					// <= 0 = auto biological ceiling; > 0 = explicit N*m cap
+	float passiveTorqueCapNm = 0.0f;				// <= 0 = auto passive viscous ceiling; > 0 = explicit N*m cap
 	bool pyramidSwing = false;						// true for Pyramid swing limits, false for Cone
 	bool useSeparateChildAxes = false;				// CORR-4: separate parent cone frame and child shaft frame
 };
@@ -92,6 +94,7 @@ struct sjRagdollCreate_t
 	unsigned contents = 0;
 	float toneDurationSec = 0.30f;
 	float jointDampingScale = 1.0f;
+	float initialActiveTime = 0.0f;
 	bool startSleeping = false;
 	unsigned numParts = 0;
 	const sjRagdollPartPose_t* initialPoses = nullptr;
@@ -114,6 +117,7 @@ struct sjRagdollImpact_t
 	int partIdx = 0;
 	unsigned otherSpawn = 0;
 	int otherClipId = 0;
+	int otherPartId = -1;
 	sjMapHit_t hit{};
 	float velocity[3] = { 0.0f, 0.0f, 0.0f };
 	float impulse = 0.0f;
@@ -156,5 +160,7 @@ bool SJ_SetRagdollGravityFactor( unsigned map, unsigned handle, float gravityFac
 bool SJ_SetRagdollHeld( unsigned map, unsigned handle, bool held );
 void SJ_SetRagdollDefaultGravity( unsigned map, const float gravity[3] );
 void SJ_SetRagdollSettleTime( unsigned map, float settleTimeSec );
+bool SJ_GetRagdollDefPartMasses( unsigned map, unsigned defIndex, float* outMassesLb, unsigned maxParts, unsigned& outCount );
+bool SJ_SetRagdollPartMass( unsigned map, unsigned handle, int partIdx, float massLb );
 
 #endif

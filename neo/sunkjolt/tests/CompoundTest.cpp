@@ -687,6 +687,69 @@ bool TestSaveRestoreMidCollapse()
 
 	return true;
 }
+
+// 5. NB-6 Hidden compound zero-contents gate:
+//    A hidden SJ_RIGID compound (e.contents == 0) must reject both SJ_ColliderRay and
+//    dynamic contacts even when individual parts specify nonzero part.contents.
+bool TestHiddenCompoundZeroContentsGate( int threads )
+{
+	unsigned map = 0;
+	REQUIRE( LoadFloorMap( threads, map ) );
+	const char* error = nullptr;
+
+	sjShapeRef_t paneTrace{}, crateTrace{};
+	REQUIRE( SJ_TraceCollider( map, MakeBoxTrace( 16.0f, 16.0f, 4.0f ), paneTrace, error ) );
+	REQUIRE( SJ_TraceCollider( map, MakeBoxTrace( 8.0f, 8.0f, 8.0f ), crateTrace, error ) );
+
+	sjCompoundPart_t parts[2] = {
+		MakePart( paneTrace, 0, -16.0f, 0.0f, 0.0f, 1u, 11 ),
+		MakePart( paneTrace, 1,  16.0f, 0.0f, 0.0f, 1u, 12 )
+	};
+	sjShapeRef_t compShape{};
+	REQUIRE( SJ_CompoundCollider( map, parts, 2, compShape, error ) );
+
+	auto rHidden = MakeRigid( 40.0f, 20.0f, 16.0f, 4.0f );
+	rHidden.sleeping = true;
+	auto hiddenEdit = MakeEdit( compShape, 1, 901, -1, SJ_RIGID, &rHidden, 0.0f, 0.0f, 4.0f, 0u, 19 );
+
+	auto rCrate = MakeRigid( 20.0f, 8.0f, 8.0f, 8.0f );
+	rCrate.mask = 1u;
+	auto crateEdit = MakeEdit( crateTrace, 2, 902, -2, SJ_RIGID, &rCrate, -16.0f, 0.0f, 32.0f, 1u, 19 );
+
+	sjColliderEdit_t edits[2] = { hiddenEdit, crateEdit };
+	REQUIRE( SJ_UpdateColliders( map, edits, 2, 60.0f, error ) && !error );
+
+	// Raycast against hidden compound rigid must miss despite nonzero part.contents.
+	sjColliderHit_t hit{};
+	const float rayStart[3] = { -16.0f, 0.0f, 80.0f };
+	const float rayEnd[3] = { -16.0f, 0.0f, 0.0f };
+	REQUIRE( !SJ_ColliderRay( rayStart, rayEnd, { 1u, 0, 0, 0, hiddenEdit.serial }, hit ) );
+
+	// Falling crate must pass straight through the hidden compound rigid and land on the floor (z ~ 8 u, not 16 u).
+	sjRigidFrame_t frame{};
+	float crateZ = 32.0f;
+	for ( int i = 0; i < 60; ++i )
+	{
+		REQUIRE( SJ_StepColliders( map, nullptr, 0, 60.0f, frame, error ) );
+		for ( unsigned p = 0; p < frame.numPoses; ++p )
+		{
+			if ( frame.poses[p].serial == crateEdit.serial )
+			{
+				crateZ = frame.poses[p].origin[2];
+			}
+		}
+	}
+	REQUIRE( crateZ < 10.0f );
+
+	// Restoring contents = 1u re-enables compound raycast attribution.
+	hiddenEdit.contents = 1u;
+	REQUIRE( SJ_UpdateColliders( map, &hiddenEdit, 1, 60.0f, error ) && !error );
+	REQUIRE( SJ_ColliderRay( rayStart, rayEnd, { 1u, 0, 0, 0, hiddenEdit.serial }, hit ) );
+	REQUIRE( hit.partId == 0 && hit.hit.contents == 1u );
+
+	REQUIRE( SJ_FreeMap() );
+	return true;
+}
 }
 
 int main()
@@ -696,6 +759,7 @@ int main()
 		if ( !TestValidationAndRaycast( threads ) ) return 1;
 		if ( !TestMaskMutationWakeAndZeroPartWithdraw( threads ) ) return 1;
 		if ( !TestDynamicCompoundRigid( threads ) ) return 1;
+		if ( !TestHiddenCompoundZeroContentsGate( threads ) ) return 1;
 	}
 	if ( !TestSaveRestoreMidCollapse() ) return 1;
 	std::printf( "CompoundTest passed\n" );

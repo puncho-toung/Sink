@@ -56,9 +56,10 @@ public:
 	idPhysics_SJRagdoll();
 	~idPhysics_SJRagdoll();
 
-	static bool				IsEligible( const idEntity* ent, const idDeclAF* file, const idPhysics_AF& afPhys, bool hasBindConstraints );
+	static bool				IsEligible( const idEntity* ent, const idDeclAF* file, const idPhysics_AF& afPhys, bool hasBindConstraints, bool ignoreBudget = false, bool ignoreCvar = false );
 	static bool				HasAnyAwake( unsigned generation );
 	static bool				HasAnyFastGroupAwake( unsigned generation );
+	static bool				WakeSleepingInFluid( unsigned generation, const idBounds& changedFluidBounds );
 	static unsigned			GetActiveCount();
 
 	bool					InitFromAF( idEntity* ent, const idDeclAF* file, const idPhysics_AF& afPhys, idAnimator* animator, int modifiedAnim,
@@ -111,6 +112,9 @@ public: // idPhysics_Base overrides
 	bool					IsAtRest() const;
 	int						GetRestStartTime() const;
 	bool					IsPushable() const;
+
+	void					SaveState();
+	void					RestoreState();
 
 	void					SetOrigin( const idVec3& newOrigin, int id = -1 );
 	void					SetAxis( const idMat3& newAxis, int id = -1 );
@@ -176,6 +180,17 @@ private:
 
 	mutable idBounds		cachedRelBounds;
 	mutable idBounds		cachedAbsBounds;
+
+	// SaveState/RestoreState snapshot for idPush rollback (FS3-3)
+	bool					hasSavedState;
+	uint32_t				savedPoseSerial;
+	bool					savedAtRest;
+	int						savedRestStartTime;
+	float					savedActiveTime;
+	idVec3					savedOrigins[MAX_PARTS];
+	idMat3					savedAxes[MAX_PARTS];
+	idVec3					savedLinearVels[MAX_PARTS];
+	idVec3					savedAngularVels[MAX_PARTS];
 };
 
 #endif /* !__PHYSICS_SJRAGDOLL_H__ */

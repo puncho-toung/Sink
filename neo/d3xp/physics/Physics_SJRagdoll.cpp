@@ -26,6 +26,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #pragma hdrstop
 
 #include "../Game_local.h"
+#include "../FluidSystem.h"
 #include "Physics_SJRagdoll.h"
 #include "Physics_SJWorld.h"
 #include "../../sunkjolt/SJ_Ragdoll.h"
@@ -245,6 +246,55 @@ float AnatomicalTwistHalfDeg( const idStr& constraintName )
 	return 25.0f;
 }
 
+void ClassifyJointProfile( const idStr& constraintName, float& outToneStiffness, float& outViscousDamping, float& outTorqueScale )
+{
+	idStr lower = constraintName;
+	lower.ToLower();
+	if( idStr::FindText( lower.c_str(), "waist", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "spine", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "pelvis", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "chest", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "torso", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "body", true ) >= 0 )
+	{
+		outToneStiffness = 42.0f;
+		outViscousDamping = 4.2f;
+		outTorqueScale = 1.4f;
+		return;
+	}
+	if( idStr::FindText( lower.c_str(), "knee", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "loleg", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "ankle", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "foot", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "elbow", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "loarm", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "wrist", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "hand", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "neck", true ) >= 0 ||
+		idStr::FindText( lower.c_str(), "head", true ) >= 0 )
+	{
+		outToneStiffness = 18.0f;
+		outViscousDamping = 2.2f;
+		outTorqueScale = 0.55f;
+		return;
+	}
+	// Proximal (hips, shoulders, upper arms/legs) and default fallback.
+	outToneStiffness = 30.0f;
+	outViscousDamping = 3.4f;
+	outTorqueScale = 1.0f;
+}
+
+void ApplyJointTorqueCaps( sjRagdollJointDef_t& joint, const sjRagdollPartDef_t& childPart, float torqueScale )
+{
+	const float childMassKg = Max( 0.25f, childPart.mass * 0.45359237f );
+	const float limbHalfExtentU = ( childPart.shapeType == SJ_RSHAPE_CAPSULE )
+		? ( childPart.halfHeight + childPart.radius )
+		: Max( childPart.halfExtents[0], Max( childPart.halfExtents[1], childPart.halfExtents[2] ) );
+	const float limbRadiusM = idMath::ClampFloat( 0.12f, 0.75f, limbHalfExtentU * 0.0254f );
+	joint.toneTorqueCapNm = idMath::ClampFloat( 10.0f, 120.0f, 1.8f * childMassKg * 9.81f * limbRadiusM * torqueScale );
+	joint.passiveTorqueCapNm = idMath::ClampFloat( 2.0f, 25.0f, 0.35f * childMassKg * 9.81f * limbRadiusM * torqueScale );
+}
+
 void MakeOrthonormalPair( const idVec3& rawPrimary, const idVec3& rawSecondary, const idVec3& fallbackDir, idVec3& outPrimary, idVec3& outSecondary )
 {
 	outPrimary = IsFiniteVec3( rawPrimary ) ? rawPrimary : vec3_zero;
@@ -354,6 +404,8 @@ uint64_t HashRagdollDef( const char* declName, const sjRagdollDef_t& def )
 		h = FNV64_UpdateFloat( h, j.twistMaxRad );
 		h = FNV64_UpdateFloat( h, j.viscousDamping );
 		h = FNV64_UpdateFloat( h, j.toneStiffness );
+		h = FNV64_UpdateFloat( h, j.toneTorqueCapNm );
+		h = FNV64_UpdateFloat( h, j.passiveTorqueCapNm );
 		h = FNV64_UpdateU8( h, j.pyramidSwing ? 1u : 0u );
 		h = FNV64_UpdateU8( h, j.useSeparateChildAxes ? 1u : 0u );
 	}
@@ -444,6 +496,19 @@ idPhysics_SJRagdoll::idPhysics_SJRagdoll()
 	}
 	cachedRelBounds.Zero();
 	cachedAbsBounds.Zero();
+
+	hasSavedState = false;
+	savedPoseSerial = 0;
+	savedAtRest = true;
+	savedRestStartTime = -1;
+	savedActiveTime = 0.0f;
+	for( int i = 0; i < MAX_PARTS; ++i )
+	{
+		savedOrigins[i].Zero();
+		savedAxes[i].Identity();
+		savedLinearVels[i].Zero();
+		savedAngularVels[i].Zero();
+	}
 }
 
 /*
@@ -527,9 +592,9 @@ void idPhysics_SJRagdoll::Shutdown()
 idPhysics_SJRagdoll::IsEligible
 ================
 */
-bool idPhysics_SJRagdoll::IsEligible( const idEntity* ent, const idDeclAF* file, const idPhysics_AF& afPhys, bool hasBindConstraints )
+bool idPhysics_SJRagdoll::IsEligible( const idEntity* ent, const idDeclAF* file, const idPhysics_AF& afPhys, bool hasBindConstraints, bool ignoreBudget, bool ignoreCvar )
 {
-	if( common->IsClient() || !SJ_RigidBackendActive() || !sj_ragdolls.GetBool() )
+	if( common->IsClient() || !SJ_RigidBackendActive() || ( !ignoreCvar && !sj_ragdolls.GetBool() ) )
 	{
 		return false;
 	}
@@ -620,10 +685,13 @@ bool idPhysics_SJRagdoll::IsEligible( const idEntity* ent, const idDeclAF* file,
 		}
 	}
 
-	const int maxActive = sj_maxActiveRagdolls.GetInteger();
-	if( maxActive <= 0 || SJ_GetActiveRagdollCount( gen ) >= unsigned( maxActive ) )
+	if( !ignoreBudget )
 	{
-		return false;
+		const int maxActive = sj_maxActiveRagdolls.GetInteger();
+		if( maxActive <= 0 || SJ_GetActiveRagdollCount( gen ) >= unsigned( maxActive ) )
+		{
+			return false;
+		}
 	}
 
 	return true;
@@ -662,16 +730,53 @@ bool idPhysics_SJRagdoll::HasAnyFastGroupAwake( unsigned generation )
 	{
 		return false;
 	}
+	const bool cinematicFreeze = g_cinematic.GetBool() && gameLocal.inCinematic;
 	for( int i = 0; i < sjLiveRagdolls.Num(); ++i )
 	{
 		const idPhysics_SJRagdoll* rag = sjLiveRagdolls[i];
 		if( rag != NULL && rag->mapGeneration == generation && rag->ragdollHandle != 0 && !rag->atRest &&
-			rag->self != NULL && rag->self->GetTimeGroup() != TIME_GROUP1 )
+			rag->self != NULL && rag->self->GetTimeGroup() != TIME_GROUP1 &&
+			( !cinematicFreeze || rag->self->IsCinematic() ) )
 		{
 			return true;
 		}
 	}
 	return false;
+}
+
+/*
+================
+idPhysics_SJRagdoll::WakeSleepingInFluid
+================
+*/
+bool idPhysics_SJRagdoll::WakeSleepingInFluid( unsigned generation, const idBounds& changedFluidBounds )
+{
+	if( generation == 0 || sjLiveRagdolls.Num() == 0 || changedFluidBounds.IsCleared() )
+	{
+		return false;
+	}
+	bool wokeAny = false;
+	for( int i = 0; i < sjLiveRagdolls.Num(); ++i )
+	{
+		idPhysics_SJRagdoll* rag = sjLiveRagdolls[i];
+		if( rag == NULL || rag->mapGeneration != generation || rag->ragdollHandle == 0 || !rag->atRest )
+		{
+			continue;
+		}
+		const idBounds& b = rag->GetAbsBounds( -1 );
+		if( b.IsCleared() || !b.IntersectsBounds( changedFluidBounds ) )
+		{
+			continue;
+		}
+		sjFluidSample_t sample;
+		if( SJ_FluidSampleColumnBounds( b, sample ) && sample.hasSpan &&
+			sample.totalLiquidDepth > 0.5f && sample.surfaceZ > b[0].z + 1.0f )
+		{
+			rag->Activate();
+			wokeAny = true;
+		}
+	}
+	return wokeAny;
 }
 
 /*
@@ -1157,8 +1262,13 @@ bool idPhysics_SJRagdoll::InitFromAF( idEntity* ent, const idDeclAF* file, const
 					const float twistHalfRad = DEG2RAD( AnatomicalTwistHalfDeg( fc->name ) );
 					joint.twistMinRad = -twistHalfRad;
 					joint.twistMaxRad = twistHalfRad;
-					joint.viscousDamping = 5.0f;
-					joint.toneStiffness = 28.0f;
+					float toneStiff = 30.0f;
+					float viscDamp = 3.4f;
+					float torqueScale = 1.0f;
+					ClassifyJointProfile( fc->name, toneStiff, viscDamp, torqueScale );
+					joint.viscousDamping = viscDamp;
+					joint.toneStiffness = toneStiff;
+					ApplyJointTorqueCaps( joint, def.parts[joint.childIdx], torqueScale );
 					break;
 				}
 				case DECLAF_CONSTRAINT_HINGE:
@@ -1169,37 +1279,57 @@ bool idPhysics_SJRagdoll::InitFromAF( idEntity* ent, const idDeclAF* file, const
 
 					idVec3 hingeAxis, refAxis;
 					MakeOrthonormalPair( fc->axis.ToVec3(), vec3_zero, idVec3( 1.0f, 0.0f, 0.0f ), hingeAxis, refAxis );
-					StoreVec3( joint.twistAxis, hingeAxis );
-					StoreVec3( joint.planeAxis, refAxis );
-					StoreVec3( joint.twistAxis2, hingeAxis );
-					StoreVec3( joint.planeAxis2, refAxis );
-					joint.useSeparateChildAxes = false;
 
 					if( fc->limit == idDeclAF_Constraint::LIMIT_CONE )
 					{
-						// Doom 3 hinge limit: limitAxis at -limitAngles[0], shaft at -limitAngles[2], full cone width limitAngles[1].
-						const float centerDeltaDeg = idMath::AngleNormalize180( fc->limitAngles[2] - fc->limitAngles[0] );
-						const float halfWidthDeg = Max( 1.0f, fc->limitAngles[1] * 0.5f );
-						float minDeg = centerDeltaDeg - halfWidthDeg;
-						float maxDeg = centerDeltaDeg + halfWidthDeg;
-						if( swapped )
+						// Match native idAF::Load (AF.cpp:1174-1177) + idAFConstraint_Hinge::SetLimit:
+						// body2 carries limitVec (limitAngles[0]), body1 carries shaftVec (limitAngles[2]),
+						// full cone width is limitAngles[1]. In Jolt HingeConstraint, mNormalAxis1 is on
+						// parentIdx and mNormalAxis2 is on childIdx, with angle 0 when they align.
+						idVec3 left, up;
+						hingeAxis.OrthogonalBasis( left, up );
+						idVec3 limitVec = left * idRotation( vec3_origin, hingeAxis, fc->limitAngles[0] );
+						idVec3 shaftVec = left * idRotation( vec3_origin, hingeAxis, fc->limitAngles[2] );
+						limitVec -= hingeAxis * ( limitVec * hingeAxis );
+						shaftVec -= hingeAxis * ( shaftVec * hingeAxis );
+						if( limitVec.Normalize() < 1.0e-4f )
 						{
-							const float tmp = minDeg;
-							minDeg = -maxDeg;
-							maxDeg = -tmp;
+							limitVec = refAxis;
 						}
-						joint.twistMinRad = idMath::ClampFloat( -idMath::PI, 0.0f, DEG2RAD( minDeg ) );
-						joint.twistMaxRad = idMath::ClampFloat( 0.0f, idMath::PI, DEG2RAD( maxDeg ) );
+						if( shaftVec.Normalize() < 1.0e-4f )
+						{
+							shaftVec = refAxis;
+						}
+						const float halfWidthRad = idMath::ClampFloat( 0.01f, idMath::PI - 0.02f, DEG2RAD( Max( 1.0f, fc->limitAngles[1] * 0.5f ) ) );
+						const idVec3& parentRef = swapped ? shaftVec : limitVec;
+						const idVec3& childRef = swapped ? limitVec : shaftVec;
+						StoreVec3( joint.twistAxis, hingeAxis );
+						StoreVec3( joint.planeAxis, parentRef );
+						StoreVec3( joint.twistAxis2, hingeAxis );
+						StoreVec3( joint.planeAxis2, childRef );
+						joint.useSeparateChildAxes = true;
+						joint.twistMinRad = -halfWidthRad;
+						joint.twistMaxRad = halfWidthRad;
 					}
 					else
 					{
+						StoreVec3( joint.twistAxis, hingeAxis );
+						StoreVec3( joint.planeAxis, refAxis );
+						StoreVec3( joint.twistAxis2, hingeAxis );
+						StoreVec3( joint.planeAxis2, refAxis );
+						joint.useSeparateChildAxes = false;
 						joint.twistMinRad = -idMath::PI;
 						joint.twistMaxRad = idMath::PI;
 					}
 					joint.normalHalfConeRad = 0.0f;
 					joint.planeHalfConeRad = 0.0f;
-					joint.viscousDamping = 5.0f;
-					joint.toneStiffness = 28.0f;
+					float toneStiff = 30.0f;
+					float viscDamp = 3.4f;
+					float torqueScale = 1.0f;
+					ClassifyJointProfile( fc->name, toneStiff, viscDamp, torqueScale );
+					joint.viscousDamping = viscDamp;
+					joint.toneStiffness = toneStiff;
+					ApplyJointTorqueCaps( joint, def.parts[joint.childIdx], torqueScale );
 					joint.pyramidSwing = false;
 					break;
 				}
@@ -1241,6 +1371,23 @@ bool idPhysics_SJRagdoll::InitFromAF( idEntity* ent, const idDeclAF* file, const
 		{
 			common->DWarning( "idPhysics_SJRagdoll: SJ_RegisterRagdollDef failed for '%s' (%s)", file->GetName(), err ? err : "unknown" );
 			return false;
+		}
+
+		// NM-19: Read back post-Stabilize() per-part masses so GetMass/GetImpactInfo/impulses match Jolt.
+		float stabilizedMasses[SJ_RAGDOLL_MAX_PARTS];
+		unsigned stabilizedCount = 0;
+		if( SJ_GetRagdollDefPartMasses( gen, defIndex, stabilizedMasses, SJ_RAGDOLL_MAX_PARTS, stabilizedCount ) &&
+			int( stabilizedCount ) == numBodies )
+		{
+			scaledTotalMass = 0.0f;
+			for( int b = 0; b < numBodies; ++b )
+			{
+				if( std::isfinite( stabilizedMasses[b] ) && stabilizedMasses[b] > 0.01f )
+				{
+					masses[b] = stabilizedMasses[b];
+				}
+				scaledTotalMass += masses[b];
+			}
 		}
 
 		sjRagdollDefCacheEntry_t entry{};
@@ -1297,6 +1444,7 @@ bool idPhysics_SJRagdoll::InitFromAF( idEntity* ent, const idDeclAF* file, const
 	create.contents = unsigned( combinedContents );
 	create.toneDurationSec = Max( 0.0f, sj_ragdollToneTime.GetFloat() );
 	create.jointDampingScale = Max( 0.0f, sj_ragdollJointDamping.GetFloat() );
+	create.initialActiveTime = Max( 0.0f, savedActiveTime );
 	create.startSleeping = startSleeping;
 	create.numParts = unsigned( numBodies );
 	create.initialPoses = initialPoses;
@@ -1622,6 +1770,9 @@ void idPhysics_SJRagdoll::ApplyPublishedPose( const sjRagdollPublished_t& pub )
 		poseSerial = 1;
 	}
 
+	idBounds unionAbsBounds;
+	unionAbsBounds.Clear();
+
 	for( int i = 0; i < numParts; ++i )
 	{
 		const sjRagdollPartPose_t& p = pub.parts[i];
@@ -1631,6 +1782,9 @@ void idPhysics_SJRagdoll::ApplyPublishedPose( const sjRagdollPublished_t& pub )
 		const idVec3 newLin = LoadVec3( p.linear );
 		const idVec3 newAng = LoadVec3( p.angular );
 
+		const idVec3 prevOrigin = origins[i];
+		const idMat3 prevAxis = axes[i];
+
 		if( IsFiniteVec3( newOrigin ) )
 		{
 			origins[i] = newOrigin;
@@ -1639,17 +1793,35 @@ void idPhysics_SJRagdoll::ApplyPublishedPose( const sjRagdollPublished_t& pub )
 		linearVels[i] = IsFiniteVec3( newLin ) ? newLin : vec3_zero;
 		angularVels[i] = IsFiniteVec3( newAng ) ? newAng : vec3_zero;
 
+		const bool partMoved = !prevOrigin.Compare( origins[i], 1.0e-4f ) || !prevAxis.Compare( axes[i], 1.0e-4f );
 		if( clipModels[i] != NULL )
 		{
+			if( partMoved )
+			{
+				if( clipModels[i]->IsLinked() )
+				{
+					SJ_RelinkRagdollClip( clipModels[i], self, i, origins[i], axes[i] );
+				}
+				else
+				{
+					clipModels[i]->SetPosition( origins[i], axes[i] );
+				}
+			}
 			if( clipModels[i]->IsLinked() )
 			{
-				SJ_RelinkRagdollClip( clipModels[i], self, i, origins[i], axes[i] );
+				unionAbsBounds.AddBounds( clipModels[i]->GetAbsBounds() );
 			}
 			else
 			{
-				clipModels[i]->SetPosition( origins[i], axes[i] );
+				idBounds partAbs;
+				partAbs.FromTransformedBounds( clipModels[i]->GetBounds(), origins[i], axes[i] );
+				unionAbsBounds.AddBounds( partAbs );
 			}
 		}
+	}
+	if( !unionAbsBounds.IsCleared() )
+	{
+		cachedAbsBounds = unionAbsBounds;
 	}
 
 	if( stateChanged )
@@ -1673,7 +1845,7 @@ void idPhysics_SJRagdoll::ApplyPublishedPose( const sjRagdollPublished_t& pub )
 		}
 	}
 
-	if( moved && IsOutsideWorld() )
+	if( moved && !unionAbsBounds.IsCleared() && !gameLocal.clip.GetWorldBounds().Expand( 128.0f ).IntersectsBounds( unionAbsBounds ) )
 	{
 		gameLocal.Warning( "sunkJolt ragdoll '%s' outside world bounds", self->name.c_str() );
 		PutToRest();
@@ -1762,6 +1934,10 @@ void idPhysics_SJRagdoll::SetMass( float mass, int id )
 		{
 			totalMass += masses[i];
 		}
+		if( mapGeneration != 0 && ragdollHandle != 0 )
+		{
+			SJ_SetRagdollPartMass( mapGeneration, ragdollHandle, id, masses[id] );
+		}
 		dirtyForSave = true;
 	}
 	else if( totalMass > 1.0e-5f )
@@ -1772,6 +1948,10 @@ void idPhysics_SJRagdoll::SetMass( float mass, int id )
 		{
 			masses[i] = Max( 0.5f, masses[i] * scale );
 			totalMass += masses[i];
+			if( mapGeneration != 0 && ragdollHandle != 0 )
+			{
+				SJ_SetRagdollPartMass( mapGeneration, ragdollHandle, i, masses[i] );
+			}
 		}
 		dirtyForSave = true;
 	}
@@ -2177,6 +2357,87 @@ void idPhysics_SJRagdoll::SetOrigin( const idVec3& newOrigin, int id )
 
 /*
 ================
+idPhysics_SJRagdoll::SaveState
+================
+*/
+void idPhysics_SJRagdoll::SaveState()
+{
+	if( numParts <= 0 )
+	{
+		hasSavedState = false;
+		return;
+	}
+	hasSavedState = true;
+	savedPoseSerial = poseSerial;
+	savedAtRest = atRest;
+	savedRestStartTime = restStartTime;
+	savedActiveTime = activeTime;
+	for( int i = 0; i < numParts; ++i )
+	{
+		savedOrigins[i] = origins[i];
+		savedAxes[i] = axes[i];
+		savedLinearVels[i] = linearVels[i];
+		savedAngularVels[i] = angularVels[i];
+	}
+}
+
+/*
+================
+idPhysics_SJRagdoll::RestoreState
+================
+*/
+void idPhysics_SJRagdoll::RestoreState()
+{
+	if( !hasSavedState || numParts <= 0 )
+	{
+		return;
+	}
+	// Only push pose back to Jolt if poseSerial actually changed since SaveState (avoids resetting warm contacts / mActiveTime).
+	if( poseSerial == savedPoseSerial )
+	{
+		return;
+	}
+	atRest = savedAtRest;
+	restStartTime = savedRestStartTime;
+	activeTime = savedActiveTime;
+	for( int i = 0; i < numParts; ++i )
+	{
+		origins[i] = savedOrigins[i];
+		axes[i] = savedAxes[i];
+		linearVels[i] = savedLinearVels[i];
+		angularVels[i] = savedAngularVels[i];
+		if( clipModels[i] != NULL )
+		{
+			if( clipEnabled && self != NULL )
+			{
+				SJ_RelinkRagdollClip( clipModels[i], self, i, origins[i], axes[i] );
+			}
+			else
+			{
+				clipModels[i]->SetPosition( origins[i], axes[i] );
+			}
+		}
+	}
+	PushPoseToJolt( !savedAtRest );
+	if( savedAtRest )
+	{
+		if( mapGeneration != 0 && ragdollHandle != 0 )
+		{
+			SJ_PutRagdollToRest( mapGeneration, ragdollHandle );
+		}
+		if( self != NULL )
+		{
+			self->BecomeInactive( TH_PHYSICS );
+		}
+	}
+	else if( self != NULL )
+	{
+		self->BecomeActive( TH_PHYSICS );
+	}
+}
+
+/*
+================
 idPhysics_SJRagdoll::SetAxis
 ================
 */
@@ -2396,8 +2657,12 @@ void idPhysics_SJRagdoll::SetGravity( const idVec3& newGravity )
 	}
 	if( mapGeneration != 0 && ragdollHandle != 0 )
 	{
-		const float factor = ( newGravity.LengthSqr() <= 1.0e-6f ) ? 0.0f : 1.0f;
-		if( factor != gravityFactor )
+		const idVec3 worldG = gameLocal.GetGravity();
+		const float worldGLenSq = worldG.LengthSqr();
+		const float factor = ( worldGLenSq > 1.0e-4f )
+			? idMath::ClampFloat( 0.0f, 10.0f, ( newGravity * worldG ) / worldGLenSq )
+			: 0.0f;
+		if( idMath::Fabs( factor - gravityFactor ) > 1.0e-4f )
 		{
 			gravityFactor = factor;
 			SJ_SetRagdollGravityFactor( mapGeneration, ragdollHandle, factor );
@@ -2621,31 +2886,6 @@ void idPhysics_SJRagdoll::LinkClip()
 	}
 }
 
-namespace
-{
-const float	SJ_AF_VELOCITY_MAX				= 16000.0f;
-const int	SJ_AF_VELOCITY_TOTAL_BITS		= 16;
-const int	AF_VELOCITY_EXPONENT_BITS		= idMath::BitsForInteger( idMath::BitsForFloat( SJ_AF_VELOCITY_MAX ) ) + 1;
-const int	AF_VELOCITY_MANTISSA_BITS		= SJ_AF_VELOCITY_TOTAL_BITS - 1 - AF_VELOCITY_EXPONENT_BITS;
-
-void WriteAFBodyPState_WorldAxis( idBitMsg& msg, const AFBodyPState_t& s )
-{
-	const idCQuat quat = s.worldAxis.ToCQuat();
-	msg.WriteFloat( quat.x );
-	msg.WriteFloat( quat.y );
-	msg.WriteFloat( quat.z );
-}
-
-void ReadAFBodyPState_WorldAxis( const idBitMsg& msg, AFBodyPState_t& s )
-{
-	idCQuat quat;
-	quat.x = msg.ReadFloat();
-	quat.y = msg.ReadFloat();
-	quat.z = msg.ReadFloat();
-	s.worldAxis = quat.ToMat3();
-}
-} // anonymous namespace
-
 /*
 ================
 idPhysics_SJRagdoll::WriteToSnapshot
@@ -2653,29 +2893,7 @@ idPhysics_SJRagdoll::WriteToSnapshot
 */
 void idPhysics_SJRagdoll::WriteToSnapshot( idBitMsg& msg ) const
 {
-	AFPState_t afState{};
-	afState.atRest = atRest ? ( ( restStartTime >= 0 ) ? restStartTime : 0 ) : -1;
-	afState.noMoveTime = 0.0f;
-	afState.activateTime = activeTime;
-	if( backingAFPhysics != NULL )
-	{
-		afState.pushVelocity.SubVec3( 0 ) = backingAFPhysics->GetPushedLinearVelocity( 0 );
-		afState.pushVelocity.SubVec3( 1 ) = backingAFPhysics->GetPushedAngularVelocity( 0 );
-	}
-	AF_PSTATE_SCHEMA( SCHEMA_WRITE, afState )
-
-	const int bodyCount = idMath::ClampInt( 0, 255, numParts );
-	msg.WriteByte( bodyCount );
-
-	for( int i = 0; i < bodyCount; ++i )
-	{
-		AFBodyPState_t bodyState{};
-		bodyState.worldOrigin = origins[i];
-		bodyState.worldAxis = axes[i];
-		bodyState.spatialVelocity.SubVec3( 0 ) = linearVels[i];
-		bodyState.spatialVelocity.SubVec3( 1 ) = angularVels[i];
-		AF_BODY_PSTATE_SCHEMA( SCHEMA_WRITE, bodyState )
-	}
+	idPhysics_AF::WriteCompactSnapshot( msg, atRest, origins, axes, numParts );
 }
 
 /*
@@ -2685,56 +2903,49 @@ idPhysics_SJRagdoll::ReadFromSnapshot
 */
 void idPhysics_SJRagdoll::ReadFromSnapshot( const idBitMsg& msg )
 {
-	AFPState_t afState{};
-	AF_PSTATE_SCHEMA( SCHEMA_READ, afState )
+	bool newAtRest = false;
+	idVec3 decodedOrigins[MAX_PARTS];
+	idQuat decodedQuats[MAX_PARTS];
+	const int count = idPhysics_AF::ReadCompactSnapshot( msg, newAtRest, decodedOrigins, decodedQuats, MAX_PARTS );
 
-	const int count = msg.ReadByte();
-	atRest = ( afState.atRest >= 0 );
-	restStartTime = atRest ? afState.atRest : -1;
-	activeTime = ( std::isfinite( afState.activateTime ) && afState.activateTime >= 0.0f ) ? afState.activateTime : 0.0f;
+	atRest = newAtRest;
+	restStartTime = atRest ? gameLocal.time : -1;
 
-	const int copyCount = Min( numParts, count );
-	for( int i = 0; i < count; ++i )
+	const int copyCount = Min( numParts, Min( count, MAX_PARTS ) );
+	for( int i = 0; i < copyCount; ++i )
 	{
-		AFBodyPState_t bodyState{};
-		AF_BODY_PSTATE_SCHEMA( SCHEMA_READ, bodyState )
-		if( i < copyCount )
+		if( IsFiniteVec3( decodedOrigins[i] ) )
 		{
-			if( IsFiniteVec3( bodyState.worldOrigin ) )
-			{
-				origins[i] = bodyState.worldOrigin;
-			}
-			axes[i] = SanitizeAxis( bodyState.worldAxis );
-			const idVec3 newLin = bodyState.spatialVelocity.SubVec3( 0 );
-			const idVec3 newAng = bodyState.spatialVelocity.SubVec3( 1 );
-			linearVels[i] = IsFiniteVec3( newLin ) ? newLin : vec3_zero;
-			angularVels[i] = IsFiniteVec3( newAng ) ? newAng : vec3_zero;
+			origins[i] = decodedOrigins[i];
+		}
+		axes[i] = SanitizeAxis( decodedQuats[i].ToMat3() );
+		linearVels[i].Zero();
+		angularVels[i].Zero();
 
-			if( clipModels[i] != NULL )
+		if( clipModels[i] != NULL )
+		{
+			if( clipEnabled && self != NULL )
 			{
-				if( clipEnabled && self != NULL )
-				{
-					SJ_RelinkRagdollClip( clipModels[i], self, i, origins[i], axes[i] );
-				}
-				else
-				{
-					clipModels[i]->SetPosition( origins[i], axes[i] );
-				}
+				SJ_RelinkRagdollClip( clipModels[i], self, i, origins[i], axes[i] );
 			}
-			if( backingAFPhysics != NULL && i < backingAFPhysics->GetNumBodies() )
+			else
 			{
-				idAFBody* afBody = backingAFPhysics->GetBody( i );
-				if( afBody != NULL )
+				clipModels[i]->SetPosition( origins[i], axes[i] );
+			}
+		}
+		if( backingAFPhysics != NULL && i < backingAFPhysics->GetNumBodies() )
+		{
+			idAFBody* afBody = backingAFPhysics->GetBody( i );
+			if( afBody != NULL )
+			{
+				afBody->SetWorldOrigin( origins[i] );
+				afBody->SetWorldAxis( axes[i] );
+				afBody->SetLinearVelocity( linearVels[i] );
+				afBody->SetAngularVelocity( angularVels[i] );
+				idClipModel* afClip = afBody->GetClipModel();
+				if( afClip != NULL )
 				{
-					afBody->SetWorldOrigin( origins[i] );
-					afBody->SetWorldAxis( axes[i] );
-					afBody->SetLinearVelocity( linearVels[i] );
-					afBody->SetAngularVelocity( angularVels[i] );
-					idClipModel* afClip = afBody->GetClipModel();
-					if( afClip != NULL )
-					{
-						afClip->SetPosition( origins[i], axes[i] );
-					}
+					afClip->SetPosition( origins[i], axes[i] );
 				}
 			}
 		}
@@ -2879,7 +3090,7 @@ void SJ_DispatchPublishedRagdollImpacts( unsigned generation )
 				if( otherEnt != NULL && unsigned( gameLocal.GetSpawnId( otherEnt ) ) == imp.otherSpawn )
 				{
 					otherEntityNum = otherEnt->entityNumber;
-					otherClipId = imp.otherClipId;
+					otherClipId = ( imp.otherPartId >= 0 ) ? imp.otherPartId : imp.otherClipId;
 				}
 			}
 		}
@@ -2933,6 +3144,7 @@ void SJ_SetRagdollsHeld( unsigned generation, bool holdSlowGroup )
 	{
 		return;
 	}
+	const bool cinematicFreeze = g_cinematic.GetBool() && gameLocal.inCinematic;
 	for( int i = 0; i < sjLiveRagdolls.Num(); ++i )
 	{
 		idPhysics_SJRagdoll* rag = sjLiveRagdolls[i];
@@ -2945,7 +3157,8 @@ void SJ_SetRagdollsHeld( unsigned generation, bool holdSlowGroup )
 		{
 			continue;
 		}
-		const bool shouldHold = holdSlowGroup && ( ent->GetTimeGroup() == TIME_GROUP1 );
+		const bool shouldHold = ( holdSlowGroup && ( ent->GetTimeGroup() == TIME_GROUP1 ) ) ||
+								( cinematicFreeze && !ent->IsCinematic() );
 		rag->SyncHeldState( shouldHold );
 	}
 }

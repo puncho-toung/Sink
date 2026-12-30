@@ -280,6 +280,10 @@ private:	// routing data
 	int							fluidProbeCursor = 0;
 	int							fluidLastServiceMs = -1000;
 	int							numFluidVetoedAreas = 0;
+	uint32						lastFluidVetoSimStamp = 0u;
+	bool						fluidVetoStampValid = false;
+	bool						fluidVetoNeedsRetry = false;
+	int							fluidRollingScanRemaining = 0;
 	// WP-AD3: Legacy-mode (aas_flatReach 0) lookup tables (populated ONLY when !file->HasFlatReach())
 	idList<uint32, TAG_AAS>		legacyAreaReachOffset;
 	idList<idReachability*, TAG_AAS> legacyReachById;

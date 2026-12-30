@@ -47,6 +47,12 @@ struct sjRigidInput_t
 	bool sleeping, resetPose, resetVelocity, setSleep, noContact;
 	bool held = false; // Freeze for ungranted ticks. Release consumes velocity and sleep.
 	bool moverFrameSleepOk = false; // Opt in when riding a mover with a tracked rest frame.
+	bool hasBuoyancyHull = false;
+	bool buoyancyOpenTop = false;
+	float buoyancyHullMin[3]{ 0.0f, 0.0f, 0.0f };
+	float buoyancyHullMax[3]{ 0.0f, 0.0f, 0.0f };
+	float buoyancyRimLocalZ = 0.0f;
+	float buoyancyInternalLiquidU3 = 0.0f;
 };
 
 struct sjRigidPose_t
@@ -98,6 +104,8 @@ struct sjActorPush_t
 	float maxForce;
 	float bargeImpulse[3];
 	float bargePoint[3];
+	bool hasPushPoint = false;
+	float pushPoint[3]{ 0.0f, 0.0f, 0.0f };
 };
 
 struct sjActorWeight_t
@@ -119,6 +127,7 @@ struct sjCarryDrive_t
 	float maxSpin;
 	float damping;
 	bool active;
+	float carrierVel[3]{ 0.0f, 0.0f, 0.0f };
 };
 
 // Borrowed owner-thread views, valid until the next update or map release.
@@ -150,6 +159,8 @@ struct sjColliderEdit_t
 	const sjRigidInput_t* rigid = nullptr; // Required for live SJ_RIGID edits only.
 	std::uint64_t compoundMaskLo = ~std::uint64_t( 0 );
 	std::uint64_t compoundMaskHi = ~std::uint64_t( 0 );
+	unsigned team = 0;
+	std::uint64_t groundSupportSerial = 0;
 };
 
 struct sjColliderQuery_t
@@ -174,6 +185,7 @@ struct sjColliderStats_t
 	unsigned created, destroyed, targets, snaps, steps;
 	unsigned rigids, awake;
 	std::uint64_t sleepEventsDropped = 0;
+	std::uint64_t capacityWarnings = 0;
 };
 
 // Owner thread, between updates. Shapes are immutable and map-local.
@@ -216,9 +228,13 @@ struct sjFluidProbe_t
 	bool hasActiveBounds = false;
 	float activeBoundsMin[3]{ 0.0f, 0.0f, 0.0f };
 	float activeBoundsMax[3]{ 0.0f, 0.0f, 0.0f };
+	float wetFraction = 1.0f;
+	bool hasWetCentroid = false;
+	float wetCentroid[2]{ 0.0f, 0.0f };
 };
 typedef bool ( *sjFluidQueryFn_t )( const float worldBoundsMin[3], const float worldBoundsMax[3], sjFluidProbe_t& outProbe, void* user );
 void SJ_SetFluidQueryCallback( unsigned map, sjFluidQueryFn_t fn, void* user );
+void SJ_SetFluidQueryStamp( unsigned map, std::uint64_t stamp );
 void SJ_SeedFluidSleepState( unsigned map );
 
 // SJ2 deterministic state snapshot / restore. Pass buffer == nullptr to query outSize.

@@ -35,6 +35,7 @@ Various utility objects and functions.
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "FluidSystem.h"
 #include "../idlib/MapInline.h"	//puncho - P2b.1.10b: dmap's inline rule, shared
 
 /*
@@ -1700,6 +1701,10 @@ idStaticEntity::~idStaticEntity
 */
 idStaticEntity::~idStaticEntity()
 {
+	if( GetPhysics() != NULL )
+	{
+		SJ_FluidInvalidateStaticGeometry( GetPhysics()->GetAbsBounds() );
+	}
 	gameLocal.NotifyObstacleRemove( this );
 }
 
@@ -1870,6 +1875,7 @@ void idStaticEntity::Hide()
 {
 	idEntity::Hide();
 	GetPhysics()->SetContents( 0 );
+	SJ_FluidInvalidateStaticGeometry( GetPhysics()->GetAbsBounds() );
 	gameLocal.NotifyObstacleRemove( this );
 }
 
@@ -1889,6 +1895,7 @@ void idStaticEntity::Show()
 			gameLocal.NotifyObstacleSleep( this );
 		}
 	}
+	SJ_FluidInvalidateStaticGeometry( GetPhysics()->GetAbsBounds() );
 }
 
 /*

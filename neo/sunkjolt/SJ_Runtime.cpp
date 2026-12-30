@@ -388,10 +388,11 @@ bool idSJRuntime::Shutdown()
 	return ok;
 }
 
-bool idSJWorld::Init( const idSJRuntime& runtime, unsigned maxBodies )
+bool idSJWorld::Init( const idSJRuntime& runtime, unsigned maxBodies, bool usePrescribedLayer )
 {
 	if ( initialized || !runtime.Jobs() ) return false;
 	idSJFloatScope fp;
+	numLayers = usePrescribedLayer ? 3u : 2u;
 	maxBodies = std::clamp( maxBodies, 4096U, 32768U );
 	const unsigned maxPairs = maxBodies * 4U;
 	const unsigned maxConstraints = maxBodies * 2U;
@@ -415,6 +416,7 @@ bool idSJWorld::Init( const idSJRuntime& runtime, unsigned maxBodies )
 
 bool idSJWorld::Step( idSJRuntime& runtime, float hz )
 {
+	updateError = JPH::EPhysicsUpdateError::None;
 	if ( !initialized || !runtime.Jobs() || !SJ_ValidRate( hz ) ) return false;
 	idSJFloatScope fp;
 	idSJCallerLlcScope callerLlc( runtime.LlcAffinity(), physics.GetNumActiveBodies( JPH::EBodyType::RigidBody ) > 0 );

@@ -33,6 +33,9 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 namespace
 {
 bool					sjDeclsInitialized = false;
+bool					sjDeclsLoaded = false;
+const idRenderWorld*	sjDeclsRenderWorld = NULL;
+int						sjDeclsElemCount = -1;
 sjFluidElementSpec_t	sjElemSpecs[SJ_NUM_LIQUID_ELEMS];
 sjFluidGasSpec_t		sjGasSpecs[SJ_NUM_GAS_ELEMS];
 sjFluidReactionConfig_t	sjReactionConfig;
@@ -322,8 +325,23 @@ void SJ_ActivateScaldingSteam( sjFluidReactionSpan_t& span, int simTimeMs, float
 }
 } // namespace
 
+void SJ_FluidResetDeclsCache()
+{
+	sjDeclsLoaded = false;
+	sjDeclsRenderWorld = NULL;
+	sjDeclsElemCount = -1;
+}
+
 void SJ_FluidInitDecls()
 {
+	if( sjDeclsLoaded &&
+		sjDeclsRenderWorld == gameRenderWorld &&
+		declManager != NULL &&
+		declManager->GetNumDecls( DECL_ELEMENT ) == sjDeclsElemCount )
+	{
+		return;
+	}
+
 	SJ_SetCanonicalDefaults();
 
 	if( declManager == NULL )
@@ -424,6 +442,10 @@ void SJ_FluidInitDecls()
 			// overridden via fluid_rate_u on the element decl.
 		}
 	}
+
+	sjDeclsLoaded = true;
+	sjDeclsRenderWorld = gameRenderWorld;
+	sjDeclsElemCount = numElemDecls;
 }
 
 const sjFluidElementSpec_t& SJ_FluidGetElementSpec( sjFluidElement_t elem )
@@ -591,7 +613,7 @@ bool SJ_FluidApplyStimulusToSpan(
 		{
 			const int64_t coolQ = Min( span.liquidQ[SJ_ELEM_LAVA], SJ_FLUID_Q_PER_CELL_UNIT );
 			span.liquidQ[SJ_ELEM_LAVA] -= coolQ;
-			*span.crustHeightQ += coolQ;
+			*span.crustHeightQ = Min<int64_t>( 8 * SJ_FLUID_Q_PER_CELL_UNIT, *span.crustHeightQ + coolQ );
 			outReactedQ += coolQ;
 			SJ_FluidEmitGasInSpan( span, SJ_GAS_STEAM, float( coolQ ) * 2.0f / float( SJ_FLUID_Q_PER_CELL_UNIT ) );
 			changed = true;
@@ -746,7 +768,7 @@ bool SJ_FluidStepSpanLocalReactions(
 			}
 			span.liquidQ[SJ_ELEM_LAVA] -= consumePerSide;
 			span.liquidQ[ce] -= consumePerSide;
-			*span.crustHeightQ += consumePerSide;
+			*span.crustHeightQ = Min<int64_t>( 8 * SJ_FLUID_Q_PER_CELL_UNIT, *span.crustHeightQ + consumePerSide );
 			outReactedQ += consumePerSide * 2;
 
 			const float reactedU = float( consumePerSide * 2 ) / float( SJ_FLUID_Q_PER_CELL_UNIT );
@@ -850,7 +872,7 @@ bool SJ_FluidStepSpanNeighborReaction(
 			}
 			src.liquidQ[SJ_ELEM_LAVA] -= consumePerSide;
 			dst.liquidQ[ce] -= consumePerSide;
-			*src.crustHeightQ += consumePerSide;
+			*src.crustHeightQ = Min<int64_t>( 8 * SJ_FLUID_Q_PER_CELL_UNIT, *src.crustHeightQ + consumePerSide );
 			outReactedQ += consumePerSide * 2;
 
 			const float reactedU = float( consumePerSide * 2 ) / float( SJ_FLUID_Q_PER_CELL_UNIT );

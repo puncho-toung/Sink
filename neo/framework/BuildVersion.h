@@ -73,7 +73,8 @@ const int BUILD_NUMBER_SAVE_VERSION_DESTRUCT = 1439; // SJ4-A: func_destruct, id
 const int BUILD_NUMBER_SAVE_VERSION_FLUID = 1440; // SJ4-B: 16u layered fluids, connected water bodies, reactions, fuel fire & ceiling gas (saves from 1433..1439 still load)
 const int BUILD_NUMBER_SAVE_VERSION_CONTAINER = 1441; // SJ4-C: idFluidContainer slosh/spill/fill, puzzle triggers & spill parcels (saves from 1433..1440 still load)
 const int BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V5 = 1442; // SJ4-R: Jolt v5 buoyancy sleep state, adapter fluid wake state & surface-fuel persistence (saves from 1433..1441 still load)
-const int BUILD_NUMBER = BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V5;
+const int BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V6 = 1443; // SJ4-R2: compact <=512B AF MP snapshots, idAF savedSJBackend & func_destruct sourceHash64 save parity (saves from 1433..1442 still load)
+const int BUILD_NUMBER = BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V6;
 const int BUILD_NUMBER_MINOR = 0;
 
 //puncho start - DL3g (R-DL-5): the mixer build's save wire, MD13 as WP-DL applies it. The distance law's tagged sound

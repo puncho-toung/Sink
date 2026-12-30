@@ -84,6 +84,11 @@ int64_t SJ_ReadInt64( idRestoreGame* savefile )
 	return static_cast<int64_t>( u );
 }
 
+ID_INLINE int SJ_ApertureSpatialHashKey( int cx, int cy )
+{
+	return int( ( uint32_t( cx ) * 73856093u ) ^ ( uint32_t( cy ) * 19349663u ) );
+}
+
 void SJ_RebuildClosedSpatialIndex()
 {
 	sjApertureContext_t& ctx = *sjActiveApertureCtx;
@@ -117,7 +122,7 @@ void SJ_RebuildClosedSpatialIndex()
 		{
 			for( int cx = minX; cx <= maxX; ++cx )
 			{
-				const int key = ctx.closedHash.GenerateKey( cx, cy );
+				const int key = SJ_ApertureSpatialHashKey( cx, cy );
 				const int nodeIdx = ctx.closedNodes.Append( i );
 				ctx.closedHash.Add( key, nodeIdx );
 			}
@@ -360,6 +365,7 @@ uint32_t SJ_RegisterFluidAperture(
 	ap.thinNormalAxis = thinNormalAxis;
 	ap.openedTimeMs = 0;
 	SJ_RecomputeApertureWorldBounds( ap );
+	ap.lastNotifiedBounds = ap.worldBounds;
 	ctx.closedSpatialDirty = true;
 
 	return handle;
@@ -425,17 +431,26 @@ void SJ_UpdateFluidApertureTransform( uint32_t handle, const idVec3& origin, con
 	SJ_RecomputeApertureWorldBounds( ap );
 	if( !ap.isOpen )
 	{
-		ctx.closedSpatialDirty = true;
-		const bool moved = oldBounds.IsCleared() != ap.worldBounds.IsCleared() ||
-			( !oldBounds.IsCleared() && !oldBounds.Compare( ap.worldBounds, 0.25f ) );
-		if( moved )
+		const bool geomChanged = oldBounds.IsCleared() != ap.worldBounds.IsCleared() ||
+			( !oldBounds.IsCleared() && !oldBounds.Compare( ap.worldBounds, 1.0e-4f ) );
+		if( geomChanged )
 		{
-			idBounds wakeBounds = oldBounds;
+			ctx.closedSpatialDirty = true;
+		}
+		const bool accumMoved = ap.lastNotifiedBounds.IsCleared() != ap.worldBounds.IsCleared() ||
+			( !ap.lastNotifiedBounds.IsCleared() && !ap.lastNotifiedBounds.Compare( ap.worldBounds, 0.25f ) );
+		const bool stoppedWithPending = !geomChanged &&
+			( ap.lastNotifiedBounds.IsCleared() != ap.worldBounds.IsCleared() ||
+			  ( !ap.lastNotifiedBounds.IsCleared() && !ap.lastNotifiedBounds.Compare( ap.worldBounds, 1.0e-3f ) ) );
+		if( accumMoved || stoppedWithPending )
+		{
+			idBounds wakeBounds = ap.lastNotifiedBounds;
 			if( !ap.worldBounds.IsCleared() )
 			{
 				wakeBounds.AddBounds( ap.worldBounds );
 			}
 			SJ_EmitWakeOnlyApertureEvent( ap, wakeBounds );
+			ap.lastNotifiedBounds = ap.worldBounds;
 		}
 	}
 }
@@ -490,6 +505,7 @@ void SJ_SetFluidApertureOpenState( uint32_t handle, bool isOpen )
 		return;
 	}
 	ap.isOpen = isOpen;
+	ap.lastNotifiedBounds = ap.worldBounds;
 	ctx.closedSpatialDirty = true;
 	if( !ap.worldBounds.IsCleared() )
 	{
@@ -538,7 +554,7 @@ bool SJ_FluidFaceBlockedByClosedAperture( const idBounds& faceWorldBounds )
 	{
 		for( int cx = minX; cx <= maxX; ++cx )
 		{
-			const int key = ctx.closedHash.GenerateKey( cx, cy );
+			const int key = SJ_ApertureSpatialHashKey( cx, cy );
 			for( int nodeIdx = ctx.closedHash.First( key ); nodeIdx != -1; nodeIdx = ctx.closedHash.Next( nodeIdx ) )
 			{
 				const int slot = ctx.closedNodes[nodeIdx];
@@ -571,7 +587,7 @@ bool SJ_FluidQueryClosedApertureSill( const idBounds& faceSlabBounds, float wett
 	queryBounds[0].z = Min( queryBounds[0].z, wettedBottomZ );
 	queryBounds[1].z = Max( queryBounds[1].z, wettedTopZ );
 
-	idList<idVec2> intervals;
+	idStaticList<idVec2, 32> intervals;
 	auto considerAperture = [&]( const sjFluidAperture_t& ap ) -> bool
 	{
 		if( !ap.active || ap.isOpen || ap.worldBounds.IsCleared() || !ap.worldBounds.IntersectsBounds( queryBounds ) )
@@ -585,7 +601,7 @@ bool SJ_FluidQueryClosedApertureSill( const idBounds& faceSlabBounds, float wett
 		}
 		const float z0 = Max( wettedBottomZ, ap.worldBounds[0].z );
 		const float z1 = Min( wettedTopZ, ap.worldBounds[1].z );
-		if( z1 > z0 )
+		if( z1 > z0 && intervals.Num() < intervals.Max() )
 		{
 			intervals.Append( idVec2( z0, z1 ) );
 		}
@@ -609,7 +625,7 @@ bool SJ_FluidQueryClosedApertureSill( const idBounds& faceSlabBounds, float wett
 	{
 		for( int cx = minX; cx <= maxX; ++cx )
 		{
-			const int key = ctx.closedHash.GenerateKey( cx, cy );
+			const int key = SJ_ApertureSpatialHashKey( cx, cy );
 			for( int nodeIdx = ctx.closedHash.First( key ); nodeIdx != -1; nodeIdx = ctx.closedHash.Next( nodeIdx ) )
 			{
 				const int slot = ctx.closedNodes[nodeIdx];
@@ -776,6 +792,7 @@ void SJ_RestoreFluidApertures( idRestoreGame* savefile )
 			ap.thinNormalAxis = -1;
 		}
 		savefile->ReadInt( ap.openedTimeMs );
+		ap.lastNotifiedBounds = ap.worldBounds;
 	}
 
 	int freeCount = 0;
@@ -784,16 +801,27 @@ void SJ_RestoreFluidApertures( idRestoreGame* savefile )
 	{
 		savefile->Error( "SJ_RestoreFluidApertures: invalid free slot count %d", freeCount );
 	}
-	for( int i = 0; i < freeCount; ++i )
-	{
-		int dummyFreeSlot = 0;
-		savefile->ReadInt( dummyFreeSlot );
-	}
-	// Reconstruct freeSlots deterministically from !active rather than trusting saved indices.
-	ctx.freeSlots.SetNum( 0 );
+	idList<uint8_t> seenFree;
+	seenFree.SetNum( count );
 	for( int i = 0; i < count; ++i )
 	{
-		if( !ctx.apertures[i].active )
+		seenFree[i] = 0u;
+	}
+	// Preserve validated LIFO freeSlots order from savefile (FS3-8b), appending any missing !active slots safely.
+	ctx.freeSlots.SetNum( 0 );
+	for( int i = 0; i < freeCount; ++i )
+	{
+		int savedFreeSlot = -1;
+		savefile->ReadInt( savedFreeSlot );
+		if( savedFreeSlot >= 0 && savedFreeSlot < count && !ctx.apertures[savedFreeSlot].active && seenFree[savedFreeSlot] == 0u )
+		{
+			seenFree[savedFreeSlot] = 1u;
+			ctx.freeSlots.Append( savedFreeSlot );
+		}
+	}
+	for( int i = 0; i < count; ++i )
+	{
+		if( !ctx.apertures[i].active && seenFree[i] == 0u )
 		{
 			ctx.freeSlots.Append( i );
 		}

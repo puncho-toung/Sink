@@ -305,6 +305,8 @@ idPhysics_AF::idPhysics_AF()
 	noImpact = false;
 	worldConstraintsLocked = false;
 	forcePushable = false;
+	snapValid = false;
+	snapAtRest = false;
 
 #ifdef AF_TIMINGS
 	af_lastTimerReset = 0;
@@ -1917,45 +1919,209 @@ void idPhysics_AF::SetMaster( idEntity* master, const bool orientated )
 }
 
 
-const float	AF_VELOCITY_MAX				= 16000;
-const int	AF_VELOCITY_TOTAL_BITS		= 16;
-const int	AF_VELOCITY_EXPONENT_BITS	= idMath::BitsForInteger( idMath::BitsForFloat( AF_VELOCITY_MAX ) ) + 1;
-const int	AF_VELOCITY_MANTISSA_BITS	= AF_VELOCITY_TOTAL_BITS - 1 - AF_VELOCITY_EXPONENT_BITS;
-const float	AF_FORCE_MAX				= 1e20f;
-const int	AF_FORCE_TOTAL_BITS			= 16;
-const int	AF_FORCE_EXPONENT_BITS		= idMath::BitsForInteger( idMath::BitsForFloat( AF_FORCE_MAX ) ) + 1;
-const int	AF_FORCE_MANTISSA_BITS		= AF_FORCE_TOTAL_BITS - 1 - AF_FORCE_EXPONENT_BITS;
+static_assert( 128 + 9 + 144 + ( idPhysics_AF::AF_SNAP_MAX_BODIES - 1 ) * 96 <= MAX_ENTITY_STATE_SIZE * 8,
+			   "32-body compact AF snapshot must fit inside MAX_ENTITY_STATE_SIZE" );
 
-//puncho start - P2b.2.5d: AF_BODY_PSTATE_SCHEMA's HAND row (Physics_AF.h), hand-written at its place in the list
 /*
 ================
-WriteAFBodyPState_WorldAxis
+idPhysics_AF::ResetSnapshotInterpolation
 ================
 */
-static void WriteAFBodyPState_WorldAxis( idBitMsg& msg, const AFBodyPState_t& s )
+void idPhysics_AF::ResetSnapshotInterpolation()
 {
-	const idCQuat quat = s.worldAxis.ToCQuat();
-
-	msg.WriteFloat( quat.x );
-	msg.WriteFloat( quat.y );
-	msg.WriteFloat( quat.z );
+	snapPrevOrigins.SetNum( 0 );
+	snapPrevQuats.SetNum( 0 );
+	snapNextOrigins.SetNum( 0 );
+	snapNextQuats.SetNum( 0 );
+	snapValid = false;
+	snapAtRest = false;
 }
 
 /*
 ================
-ReadAFBodyPState_WorldAxis
+idPhysics_AF::Interpolate
 ================
 */
-static void ReadAFBodyPState_WorldAxis( const idBitMsg& msg, AFBodyPState_t& s )
+bool idPhysics_AF::Interpolate( const float fraction )
 {
-	idCQuat quat;
+	if( !snapValid || bodies.Num() <= 0 )
+	{
+		return false;
+	}
+	const int count = Min( bodies.Num(), Min( snapPrevOrigins.Num(), snapNextOrigins.Num() ) );
+	if( count <= 0 )
+	{
+		return false;
+	}
 
-	quat.x = msg.ReadFloat();
-	quat.y = msg.ReadFloat();
-	quat.z = msg.ReadFloat();
-	s.worldAxis = quat.ToMat3();
+	const float f = idMath::ClampFloat( 0.0f, 1.0f, fraction );
+	const bool useLatest = snapAtRest || ( self != NULL && self->GetInterpolationBehavior() == idEntity::USE_LATEST_SNAP_ONLY );
+	bool changed = false;
+
+	for( int i = 0; i < count; ++i )
+	{
+		idAFBody* body = bodies[i];
+		if( body == NULL )
+		{
+			continue;
+		}
+		idVec3 targetOrigin;
+		idMat3 targetAxis;
+		if( useLatest )
+		{
+			targetOrigin = snapNextOrigins[i];
+			targetAxis = snapNextQuats[i].ToMat3();
+		}
+		else
+		{
+			targetOrigin = Lerp( snapPrevOrigins[i], snapNextOrigins[i], f );
+			idQuat q;
+			q.Slerp( snapPrevQuats[i], snapNextQuats[i], f );
+			q.Normalize();
+			targetAxis = q.ToMat3();
+		}
+
+		if( !body->current->worldOrigin.Compare( targetOrigin, 1.0e-4f ) ||
+			!body->current->worldAxis.Compare( targetAxis, 1.0e-4f ) )
+		{
+			body->current->worldOrigin = targetOrigin;
+			body->current->worldAxis = targetAxis;
+			if( body->clipModel != NULL )
+			{
+				body->clipModel->SetPosition( targetOrigin, targetAxis );
+			}
+			changed = true;
+		}
+	}
+
+	return changed;
 }
-//puncho end
+
+/*
+================
+idPhysics_AF::WriteCompactSnapshot
+
+  Bit-symmetric <= 512 B active-AF snapshot wire codec shared by idPhysics_AF and idPhysics_SJRagdoll:
+  - Header: atRest (1 bit), bodyCount (8 bits, clamped [0, 32] and remaining-bit guarded)
+  - Body 0: worldOrigin (3 * 32 = 96 bits) + quantized idCQuat (3 * 16 = 48 bits) = 144 bits
+  - Bodies 1..N-1: relative offset from body 0 in 1/16 u (3 * 16 = 48 bits, +-2047.9 u) + quantized idCQuat (48 bits) = 96 bits
+  Worst-case 32 bodies = 9 + 144 + 31 * 96 = 3,129 bits (392 B).
+================
+*/
+void idPhysics_AF::WriteCompactSnapshot( idBitMsg& msg, bool atRest, const idVec3* origins, const idMat3* axes, int numBodies )
+{
+	const int rawCount = idMath::ClampInt( 0, AF_SNAP_MAX_BODIES, numBodies );
+	// Reserve 16 bits for subclass trailing flags (e.g. idAFEntity_Gibbable::gibbed).
+	const int availBits = Max( 0, msg.GetRemainingWriteBits() - 16 - 9 );
+	const int maxFit = ( availBits >= 144 ) ? ( 1 + ( availBits - 144 ) / 96 ) : 0;
+	const int bodyCount = Min( rawCount, maxFit );
+
+	msg.WriteBool( atRest );
+	msg.WriteByte( static_cast<uint8>( bodyCount ) );
+
+	if( bodyCount <= 0 || origins == NULL || axes == NULL )
+	{
+		return;
+	}
+
+	auto writeQuantizedCQuat = [&msg]( const idMat3& axis )
+	{
+		idCQuat cq = axis.ToCQuat();
+		if( !std::isfinite( cq.x ) || !std::isfinite( cq.y ) || !std::isfinite( cq.z ) )
+		{
+			cq.Set( 0.0f, 0.0f, 0.0f );
+		}
+		for( int k = 0; k < 3; ++k )
+		{
+			const float clamped = idMath::ClampFloat( -1.0f, 1.0f, cq[k] );
+			const int q = idMath::ClampInt( -32767, 32767, idMath::Ftoi( std::floor( clamped * 32767.0f + 0.5f ) ) );
+			msg.WriteShort( static_cast<int16>( q ) );
+		}
+	};
+
+	idVec3 rootOrigin = origins[0];
+	if( !std::isfinite( rootOrigin.x ) || !std::isfinite( rootOrigin.y ) || !std::isfinite( rootOrigin.z ) )
+	{
+		rootOrigin.Zero();
+	}
+	msg.WriteFloat( rootOrigin.x );
+	msg.WriteFloat( rootOrigin.y );
+	msg.WriteFloat( rootOrigin.z );
+	writeQuantizedCQuat( axes[0] );
+
+	for( int i = 1; i < bodyCount; ++i )
+	{
+		idVec3 org = origins[i];
+		if( !std::isfinite( org.x ) || !std::isfinite( org.y ) || !std::isfinite( org.z ) )
+		{
+			org = rootOrigin;
+		}
+		const idVec3 delta = org - rootOrigin;
+		for( int k = 0; k < 3; ++k )
+		{
+			const float scaled = idMath::ClampFloat( -32767.0f, 32767.0f, delta[k] * 16.0f );
+			const int q = idMath::ClampInt( -32767, 32767, idMath::Ftoi( std::floor( scaled + 0.5f ) ) );
+			msg.WriteShort( static_cast<int16>( q ) );
+		}
+		writeQuantizedCQuat( axes[i] );
+	}
+}
+
+/*
+================
+idPhysics_AF::ReadCompactSnapshot
+================
+*/
+int idPhysics_AF::ReadCompactSnapshot( const idBitMsg& msg, bool& outAtRest, idVec3* outOrigins, idQuat* outQuats, int maxBodies )
+{
+	outAtRest = msg.ReadBool();
+	const int count = msg.ReadByte();
+	if( count <= 0 )
+	{
+		return 0;
+	}
+
+	auto readQuantizedCQuat = [&msg]() -> idQuat
+	{
+		const float x = idMath::ClampFloat( -1.0f, 1.0f, float( msg.ReadShort() ) / 32767.0f );
+		const float y = idMath::ClampFloat( -1.0f, 1.0f, float( msg.ReadShort() ) / 32767.0f );
+		const float z = idMath::ClampFloat( -1.0f, 1.0f, float( msg.ReadShort() ) / 32767.0f );
+		const float wSq = Max( 0.0f, 1.0f - ( x * x + y * y + z * z ) );
+		idQuat q( x, y, z, idMath::Sqrt( wSq ) );
+		q.Normalize();
+		return q;
+	};
+
+	idVec3 rootOrigin;
+	rootOrigin.x = msg.ReadFloat();
+	rootOrigin.y = msg.ReadFloat();
+	rootOrigin.z = msg.ReadFloat();
+	if( !std::isfinite( rootOrigin.x ) || !std::isfinite( rootOrigin.y ) || !std::isfinite( rootOrigin.z ) )
+	{
+		rootOrigin.Zero();
+	}
+	const idQuat rootQuat = readQuantizedCQuat();
+	if( maxBodies > 0 && outOrigins != NULL && outQuats != NULL )
+	{
+		outOrigins[0] = rootOrigin;
+		outQuats[0] = rootQuat;
+	}
+
+	for( int i = 1; i < count; ++i )
+	{
+		const float dx = float( msg.ReadShort() ) * ( 1.0f / 16.0f );
+		const float dy = float( msg.ReadShort() ) * ( 1.0f / 16.0f );
+		const float dz = float( msg.ReadShort() ) * ( 1.0f / 16.0f );
+		const idQuat q = readQuantizedCQuat();
+		if( i < maxBodies && outOrigins != NULL && outQuats != NULL )
+		{
+			outOrigins[i] = rootOrigin + idVec3( dx, dy, dz );
+			outQuats[i] = q;
+		}
+	}
+
+	return count;
+}
 
 /*
 ================
@@ -1964,25 +2130,16 @@ idPhysics_AF::WriteToSnapshot
 */
 void idPhysics_AF::WriteToSnapshot( idBitMsg& msg ) const
 {
-	int i;
-
-	AF_PSTATE_SCHEMA( SCHEMA_WRITE, current )	//puncho - P2b.2.5d: from current (Physics_AF.h)
-
-	msg.WriteByte( bodies.Num() );
-
-	for( i = 0; i < bodies.Num(); i++ )
+	idVec3 bodyOrigins[AF_SNAP_MAX_BODIES];
+	idMat3 bodyAxes[AF_SNAP_MAX_BODIES];
+	const int count = Min( bodies.Num(), AF_SNAP_MAX_BODIES );
+	for( int i = 0; i < count; ++i )
 	{
-		AFBodyPState_t* state = bodies[i]->current;
-
-		AF_BODY_PSTATE_SCHEMA( SCHEMA_WRITE, ( *state ) )	//puncho - P2b.2.5d: from each body's current state (Physics_AF.h)
-		/*		msg.WriteDeltaFloat( 0.0f, state->externalForce[0], AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-				msg.WriteDeltaFloat( 0.0f, state->externalForce[1], AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-				msg.WriteDeltaFloat( 0.0f, state->externalForce[2], AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-				msg.WriteDeltaFloat( 0.0f, state->externalForce[3], AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-				msg.WriteDeltaFloat( 0.0f, state->externalForce[4], AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-				msg.WriteDeltaFloat( 0.0f, state->externalForce[5], AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-		*/
+		const AFBodyPState_t* state = bodies[i]->current;
+		bodyOrigins[i] = state->worldOrigin;
+		bodyAxes[i] = state->worldAxis;
 	}
+	WriteCompactSnapshot( msg, current.atRest >= 0, bodyOrigins, bodyAxes, count );
 }
 
 /*
@@ -1992,38 +2149,67 @@ idPhysics_AF::ReadFromSnapshot
 */
 void idPhysics_AF::ReadFromSnapshot( const idBitMsg& msg )
 {
-	int i, num;
+	bool newAtRest = false;
+	idVec3 decodedOrigins[AF_SNAP_MAX_BODIES];
+	idQuat decodedQuats[AF_SNAP_MAX_BODIES];
+	const int num = ReadCompactSnapshot( msg, newAtRest, decodedOrigins, decodedQuats, AF_SNAP_MAX_BODIES );
 
-	AF_PSTATE_SCHEMA( SCHEMA_READ, current )	//puncho - P2b.2.5d: into current (Physics_AF.h)
-
-	num = msg.ReadByte();
-	const int copyCount = Min( num, bodies.Num() );
-
-	for( i = 0; i < num; i++ )
+	// Always consume all bits for cursor symmetry before checking unchanged early-out.
+	if( snapValid && !msg.HasChanged() )
 	{
-		if( i < copyCount )
-		{
-			AFBodyPState_t* state = bodies[i]->current;
+		return;
+	}
 
-			AF_BODY_PSTATE_SCHEMA( SCHEMA_READ, ( *state ) )	//puncho - P2b.2.5d: into each body's current state (Physics_AF.h)
+	current.atRest = newAtRest ? gameLocal.time : -1;
+	current.noMoveTime = 0.0f;
+	current.pushVelocity.Zero();
+	snapAtRest = newAtRest;
+
+	const int copyCount = Min( num, Min( bodies.Num(), AF_SNAP_MAX_BODIES ) );
+	if( copyCount <= 0 )
+	{
+		return;
+	}
+
+	bool snapDirect = !snapValid || snapNextOrigins.Num() != copyCount;
+	if( !snapDirect && ( decodedOrigins[0] - snapNextOrigins[0] ).LengthSqr() > ( 256.0f * 256.0f ) )
+	{
+		snapDirect = true;
+	}
+
+	snapPrevOrigins.SetNum( copyCount );
+	snapPrevQuats.SetNum( copyCount );
+	snapNextOrigins.SetNum( copyCount );
+	snapNextQuats.SetNum( copyCount );
+
+	const bool applyNow = snapDirect || snapAtRest || !common->IsClient();
+
+	for( int i = 0; i < copyCount; ++i )
+	{
+		if( snapDirect )
+		{
+			snapPrevOrigins[i] = decodedOrigins[i];
+			snapPrevQuats[i] = decodedQuats[i];
 		}
 		else
 		{
-			AFBodyPState_t dummyState;
-
-			AF_BODY_PSTATE_SCHEMA( SCHEMA_READ, dummyState )
+			snapPrevOrigins[i] = snapNextOrigins[i];
+			snapPrevQuats[i] = snapNextQuats[i];
 		}
-		/*		state->externalForce[0] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-				state->externalForce[1] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-				state->externalForce[2] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-				state->externalForce[3] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-				state->externalForce[4] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-				state->externalForce[5] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-		*/
-	}
+		snapNextOrigins[i] = decodedOrigins[i];
+		snapNextQuats[i] = decodedQuats[i];
 
-	if( bodies.Num() > 0 )
-	{
-		UpdateClipModels();
+		if( applyNow )
+		{
+			AFBodyPState_t* state = bodies[i]->current;
+			state->worldOrigin = decodedOrigins[i];
+			state->worldAxis = decodedQuats[i].ToMat3();
+			state->spatialVelocity.Zero();
+			if( bodies[i]->clipModel != NULL )
+			{
+				bodies[i]->clipModel->SetPosition( state->worldOrigin, state->worldAxis );
+			}
+		}
 	}
+	snapValid = true;
 }

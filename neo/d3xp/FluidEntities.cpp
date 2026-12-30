@@ -771,7 +771,9 @@ idFuncFluidDrain::idFuncFluidDrain() :
 	active( true ),
 	drainedVolumeQ( 0 ),
 	accumFracQ( 0.0f ),
-	lastThinkTimeMs( 0 )
+	lastThinkTimeMs( 0 ),
+	lastNoDrainSimStamp( 0xFFFFFFFFu ),
+	lastNoDrainOrigin( vec3_origin )
 {
 	localDrainBounds.Clear();
 }
@@ -818,6 +820,8 @@ void idFuncFluidDrain::Spawn()
 	drainedVolumeQ = 0;
 	accumFracQ = 0.0f;
 	lastThinkTimeMs = gameLocal.time;
+	lastNoDrainSimStamp = 0xFFFFFFFFu;
+	lastNoDrainOrigin = GetPhysics()->GetOrigin();
 
 	if( active )
 	{
@@ -834,6 +838,20 @@ void idFuncFluidDrain::Think()
 	if( !active )
 	{
 		BecomeInactive( TH_THINK );
+		return;
+	}
+
+	if( !SJ_FluidHasAnyActiveOrWetState() )
+	{
+		lastThinkTimeMs = gameLocal.time;
+		return;
+	}
+
+	const uint32_t simStamp = SJ_FluidGetSimChangeStamp();
+	const idVec3 curOrigin = GetPhysics()->GetOrigin();
+	if( lastNoDrainSimStamp == simStamp && curOrigin.Compare( lastNoDrainOrigin, 1.0e-3f ) )
+	{
+		lastThinkTimeMs = gameLocal.time;
 		return;
 	}
 
@@ -855,10 +873,19 @@ void idFuncFluidDrain::Think()
 
 	if( maxDrainQ > 0 )
 	{
-		const idBounds worldDrain( GetPhysics()->GetOrigin() + localDrainBounds[0],
-								   GetPhysics()->GetOrigin() + localDrainBounds[1] );
+		const idBounds worldDrain( curOrigin + localDrainBounds[0],
+								   curOrigin + localDrainBounds[1] );
 		const int64_t drained = SJ_FluidDrainVolume( worldDrain, elemMask, maxDrainQ, NULL );
 		drainedVolumeQ += drained;
+		if( drained == 0 )
+		{
+			lastNoDrainSimStamp = SJ_FluidGetSimChangeStamp();
+			lastNoDrainOrigin = curOrigin;
+		}
+		else
+		{
+			lastNoDrainSimStamp = 0xFFFFFFFFu;
+		}
 	}
 }
 
@@ -866,6 +893,7 @@ void idFuncFluidDrain::Event_Activate( idEntity* activator )
 {
 	( void )activator;
 	active = !active;
+	lastNoDrainSimStamp = 0xFFFFFFFFu;
 	if( active )
 	{
 		lastThinkTimeMs = gameLocal.time;
@@ -904,6 +932,8 @@ void idFuncFluidDrain::Restore( idRestoreGame* savefile )
 	ReadInt64Restore( savefile, drainedVolumeQ );
 	savefile->ReadFloat( accumFracQ );
 	savefile->ReadInt( lastThinkTimeMs );
+	lastNoDrainSimStamp = 0xFFFFFFFFu;
+	lastNoDrainOrigin = GetPhysics()->GetOrigin();
 }
 
 // ---------------------------------------------------------------------------

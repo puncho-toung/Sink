@@ -518,6 +518,10 @@ void idAASLocal::CalculateAreaTravelTimes()
 	fluidProbeCursor = 0;
 	fluidLastServiceMs = -1000;
 	numFluidVetoedAreas = 0;
+	lastFluidVetoSimStamp = 0u;
+	fluidVetoStampValid = false;
+	fluidVetoNeedsRetry = false;
+	fluidRollingScanRemaining = 0;
 	areaTravelTimeBase.Clear();
 	areaTravelTimesFilled.Clear();
 	legacyAreaReachOffset.Clear();
@@ -955,6 +959,10 @@ void idAASLocal::DeleteAreaTravelTimes()
 	fluidProbeCursor = 0;
 	fluidLastServiceMs = -1000;
 	numFluidVetoedAreas = 0;
+	lastFluidVetoSimStamp = 0u;
+	fluidVetoStampValid = false;
+	fluidVetoNeedsRetry = false;
+	fluidRollingScanRemaining = 0;
 	legacyAreaReachOffset.Clear();
 	legacyReachById.Clear();
 	//puncho start - R2 widening
@@ -2759,6 +2767,10 @@ void idAASLocal::ResetForKeepReload()
 	fluidProbeCursor = 0;
 	fluidLastServiceMs = -1000;
 	numFluidVetoedAreas = 0;
+	lastFluidVetoSimStamp = 0u;
+	fluidVetoStampValid = false;
+	fluidVetoNeedsRetry = false;
+	fluidRollingScanRemaining = 0;
 	numRoutingFlagSets = 0;
 
 	areaBlockers.Clear();
@@ -4308,6 +4320,10 @@ void idAASLocal::RemoveAllObstacles()
 		fluidProbeCursor = 0;
 		fluidLastServiceMs = -1000;
 		numFluidVetoedAreas = 0;
+		lastFluidVetoSimStamp = 0u;
+		fluidVetoStampValid = false;
+		fluidVetoNeedsRetry = false;
+		fluidRollingScanRemaining = 0;
 		if( invAreas.Num() > 0 )
 		{
 			InvalidateScopedAreas( invAreas );
@@ -4345,10 +4361,25 @@ void idAASLocal::ServiceFluidAreaVetoes( int gameTimeMs, bool immediate )
 	const bool fluidActive = SJ_FluidHasAnyActiveOrWetState();
 	if( file == NULL || ( !fluidActive && numFluidVetoedAreas == 0 ) )
 	{
+		if( !fluidActive )
+		{
+			fluidScannedSleepingBodies.SetNum( 0 );
+			lastFluidVetoSimStamp = 0u;
+			fluidVetoStampValid = false;
+			fluidVetoNeedsRetry = false;
+			fluidRollingScanRemaining = 0;
+		}
 		return;
 	}
 	if( !immediate && gameTimeMs >= fluidLastServiceMs && ( gameTimeMs - fluidLastServiceMs ) < 250 )
 	{
+		return;
+	}
+	const uint32 curSimStamp = fluidActive ? SJ_FluidGetSimChangeStamp() : 0u;
+	const bool stampChanged = fluidActive && ( !fluidVetoStampValid || curSimStamp != lastFluidVetoSimStamp );
+	if( !immediate && fluidActive && !stampChanged && !fluidVetoNeedsRetry && fluidRollingScanRemaining <= 0 )
+	{
+		fluidLastServiceMs = gameTimeMs;
 		return;
 	}
 	fluidLastServiceMs = gameTimeMs;
@@ -4379,56 +4410,71 @@ void idAASLocal::ServiceFluidAreaVetoes( int gameTimeMs, bool immediate )
 	fluidCandidateAreas.SetNum( 0 );
 	idList<fluidScannedBody_t, TAG_AAS> nextSleepingBodies;
 	idList<uint8, TAG_AAS> nextBodyWasAlreadyScanned;
+	bool refreshedBodies = false;
 	if( fluidActive )
 	{
-		idList<sjFluidBodyInfo_t> bodies;
-		SJ_FluidGetAllBodies( bodies );
-		for( int b = 0; b < bodies.Num(); b++ )
+		if( stampChanged || immediate )
 		{
-			if( bodies[b].worldBounds.IsCleared() )
+			fluidRollingScanRemaining = numAreas - 1;
+			lastFluidVetoSimStamp = curSimStamp;
+			fluidVetoStampValid = true;
+		}
+		if( stampChanged || immediate || fluidVetoNeedsRetry )
+		{
+			refreshedBodies = true;
+			idList<sjFluidBodyInfo_t> bodies;
+			SJ_FluidGetAllBodies( bodies );
+			for( int b = 0; b < bodies.Num(); b++ )
 			{
-				continue;
-			}
-			bool alreadyScanned = false;
-			if( bodies[b].activeCellCount == 0 )
-			{
-				for( int s = 0; s < fluidScannedSleepingBodies.Num(); s++ )
+				if( bodies[b].worldBounds.IsCleared() )
 				{
-					const fluidScannedBody_t& sb = fluidScannedSleepingBodies[s];
-					if( sb.bodyId == bodies[b].bodyId &&
-						sb.generation == bodies[b].generation &&
-						sb.worldBounds.Compare( bodies[b].worldBounds, 0.05f ) )
-					{
-						alreadyScanned = true;
-						break;
-					}
+					continue;
 				}
-				fluidScannedBody_t entry;
-				entry.bodyId = bodies[b].bodyId;
-				entry.generation = bodies[b].generation;
-				entry.worldBounds = bodies[b].worldBounds;
-				nextSleepingBodies.Append( entry );
-				nextBodyWasAlreadyScanned.Append( alreadyScanned ? 1 : 0 );
-			}
-			if( immediate || !alreadyScanned )
-			{
-				GetBoundsAreas_r( 1, bodies[b].worldBounds.Expand( 16.0f ), fluidCandidateAreas );
+				bool alreadyScanned = false;
+				if( bodies[b].activeCellCount == 0 )
+				{
+					for( int s = 0; s < fluidScannedSleepingBodies.Num(); s++ )
+					{
+						const fluidScannedBody_t& sb = fluidScannedSleepingBodies[s];
+						if( sb.bodyId == bodies[b].bodyId &&
+							sb.generation == bodies[b].generation &&
+							sb.worldBounds.Compare( bodies[b].worldBounds, 0.05f ) )
+						{
+							alreadyScanned = true;
+							break;
+						}
+					}
+					fluidScannedBody_t entry;
+					entry.bodyId = bodies[b].bodyId;
+					entry.generation = bodies[b].generation;
+					entry.worldBounds = bodies[b].worldBounds;
+					nextSleepingBodies.Append( entry );
+					nextBodyWasAlreadyScanned.Append( alreadyScanned ? 1 : 0 );
+				}
+				if( immediate || !alreadyScanned )
+				{
+					GetBoundsAreas_r( 1, bodies[b].worldBounds.Expand( 16.0f ), fluidCandidateAreas );
+				}
 			}
 		}
-		// Rolling slice catches isolated burning/thin-film cells not in a body
-		const int sliceCount = Min( 64, numAreas - 1 );
-		if( fluidNextScanCursor < 1 || fluidNextScanCursor >= numAreas )
+		// Bounded rolling catch-up slice catches isolated burning/thin-film cells after fluid changes
+		if( fluidRollingScanRemaining > 0 )
 		{
-			fluidNextScanCursor = 1;
-		}
-		for( int k = 0; k < sliceCount; k++ )
-		{
-			fluidCandidateAreas.Append( fluidNextScanCursor );
-			fluidNextScanCursor++;
-			if( fluidNextScanCursor >= numAreas )
+			const int sliceCount = Min( 64, Min( numAreas - 1, fluidRollingScanRemaining ) );
+			if( fluidNextScanCursor < 1 || fluidNextScanCursor >= numAreas )
 			{
 				fluidNextScanCursor = 1;
 			}
+			for( int k = 0; k < sliceCount; k++ )
+			{
+				fluidCandidateAreas.Append( fluidNextScanCursor );
+				fluidNextScanCursor++;
+				if( fluidNextScanCursor >= numAreas )
+				{
+					fluidNextScanCursor = 1;
+				}
+			}
+			fluidRollingScanRemaining -= sliceCount;
 		}
 	}
 	for( int i = 0; i < fluidActiveVetoList.Num(); i++ )
@@ -4440,10 +4486,18 @@ void idAASLocal::ServiceFluidAreaVetoes( int gameTimeMs, bool immediate )
 		if( !fluidActive )
 		{
 			fluidScannedSleepingBodies.SetNum( 0 );
+			lastFluidVetoSimStamp = 0u;
+			fluidVetoStampValid = false;
+			fluidVetoNeedsRetry = false;
+			fluidRollingScanRemaining = 0;
 		}
 		else
 		{
-			fluidScannedSleepingBodies = nextSleepingBodies;
+			if( refreshedBodies )
+			{
+				fluidScannedSleepingBodies = nextSleepingBodies;
+			}
+			fluidVetoNeedsRetry = false;
 		}
 		return;
 	}
@@ -4753,19 +4807,31 @@ void idAASLocal::ServiceFluidAreaVetoes( int gameTimeMs, bool immediate )
 	if( !fluidActive )
 	{
 		fluidScannedSleepingBodies.SetNum( 0 );
+		lastFluidVetoSimStamp = 0u;
+		fluidVetoStampValid = false;
+		fluidVetoNeedsRetry = false;
+		fluidRollingScanRemaining = 0;
 	}
 	else if( !hitCap && !skippedByDwell )
 	{
-		fluidScannedSleepingBodies = nextSleepingBodies;
+		if( refreshedBodies )
+		{
+			fluidScannedSleepingBodies = nextSleepingBodies;
+		}
+		fluidVetoNeedsRetry = false;
 	}
 	else
 	{
-		fluidScannedSleepingBodies.SetNum( 0 );
-		for( int s = 0; s < nextSleepingBodies.Num(); s++ )
+		fluidVetoNeedsRetry = true;
+		if( refreshedBodies )
 		{
-			if( nextBodyWasAlreadyScanned[s] != 0 )
+			fluidScannedSleepingBodies.SetNum( 0 );
+			for( int s = 0; s < nextSleepingBodies.Num(); s++ )
 			{
-				fluidScannedSleepingBodies.Append( nextSleepingBodies[s] );
+				if( nextBodyWasAlreadyScanned[s] != 0 )
+				{
+					fluidScannedSleepingBodies.Append( nextSleepingBodies[s] );
+				}
 			}
 		}
 	}

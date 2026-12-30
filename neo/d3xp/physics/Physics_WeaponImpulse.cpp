@@ -116,7 +116,12 @@ bool SJ_ComputeClippedRigidImpulse( idEntity* target, idEntity* inflictor, int c
 		memset( &info, 0, sizeof( info ) );
 		target->GetImpactInfo( inflictor, clipModelId, outPoint, &info );
 		const idVec3 comWorld = outPoint - info.position;
-		const idVec3 deltaW = info.invInertiaTensor * info.position.Cross( outImpulse );
+		idMat3 invInertia = info.invInertiaTensor;
+		if( phys->IsType( idPhysics_RigidBody::Type ) )
+		{
+			invInertia = static_cast<const idPhysics_RigidBody*>( phys )->GetWorldInverseInertiaTensorUnheld();
+		}
+		const idVec3 deltaW = invInertia * info.position.Cross( outImpulse );
 		const float angSpeed = deltaW.Length();
 		if( std::isfinite( angSpeed ) && angSpeed > 1.0e-5f )
 		{
@@ -238,11 +243,15 @@ void SJ_ApplyWeaponImpulse( idEntity* target, idEntity* inflictor, int clipModel
 	}
 	if( upBias > 0.0f )
 	{
-		dir += idVec3( 0.0f, 0.0f, upBias );
-		const float dirLen1 = dir.Normalize();
-		if( !std::isfinite( dirLen1 ) || dirLen1 <= 1.0e-5f )
+		const float loftWeight = params.isExplosion ? idMath::ClampFloat( 0.0f, 1.0f, ( dir.z + 0.35f ) / 0.50f ) : 1.0f;
+		if( loftWeight > 0.0f )
 		{
-			dir.Set( 0.0f, 0.0f, 1.0f );
+			dir += idVec3( 0.0f, 0.0f, upBias * loftWeight );
+			const float dirLen1 = dir.Normalize();
+			if( !std::isfinite( dirLen1 ) || dirLen1 <= 1.0e-5f )
+			{
+				dir.Set( 0.0f, 0.0f, 1.0f );
+			}
 		}
 	}
 

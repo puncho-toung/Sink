@@ -146,6 +146,7 @@ public:	// common physics interface
 	int						GetTime() const;
 
 	void					GetImpactInfo( const int id, const idVec3& point, impactInfo_t* info ) const;
+	idMat3					GetWorldInverseInertiaTensorUnheld() const;
 	void					ApplyImpulse( const int id, const idVec3& point, const idVec3& impulse );
 	void					AddForce( const int id, const idVec3& point, const idVec3& force );
 	void					Activate();
@@ -160,6 +161,7 @@ public:	// common physics interface
 	void					SetOrigin( const idVec3& newOrigin, int id = -1 );
 	void					SetAxis( const idMat3& newAxis, int id = -1 );
 	void					SetOriginAndAxis( const idVec3& newOrigin, const idMat3& newAxis, int id = -1 );
+	void					SetOriginAndAxisNoLink( const idVec3& newOrigin, const idMat3& newAxis );
 
 	void					Translate( const idVec3& translation, int id = -1 );
 	void					Rotate( const idRotation& rotation, int id = -1 );

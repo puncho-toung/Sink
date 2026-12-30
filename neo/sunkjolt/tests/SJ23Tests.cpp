@@ -1530,6 +1530,135 @@ bool TestRound2Regressions( int threads )
 
 	return true;
 }
+
+// 9. Neon physics improvements: directional mover-crush backstop DFS (FS1-3),
+//    100 lb far-range gravity-priority carry lift (FS1-6/FS1-17/NM-13),
+//    and stationary SJ_PROXY kinematic sleep (FS1-1).
+bool TestNeonPhysicsImprovements( int threads )
+{
+	const char* error = nullptr;
+	sjRigidFrame_t f{};
+
+	// (A) Two free crates pushed in open space by an SJ_MOVER must emit ZERO crushes (FS1-3).
+	{
+		sjShapeRef_t box{};
+		REQUIRE( LoadTestMap( threads, false, false, box ) );
+		auto rA = MakeRigid( 40.0f, 12, 12, 12 );
+		auto rB = MakeRigid( 40.0f, 12, 12, 12 );
+		sjColliderEdit_t e[] = {
+			MakeEdit( box, 1, 1601, -1, SJ_RIGID, &rA,   0.0f, 0.0f, 0.0f ),
+			MakeEdit( box, 2, 1602, -1, SJ_RIGID, &rB, -24.5f, 0.0f, 0.0f ),
+			MakeEdit( box, 3, 1603, -1, SJ_MOVER, nullptr, 26.0f, 0.0f, 0.0f )
+		};
+		e[2].continuous = true;
+		REQUIRE( SJ_UpdateColliders( box.map, e, 3, 60, error ) );
+		for ( int i = 0; i < 15; ++i )
+		{
+			e[2].origin[0] -= 3.0f;
+			REQUIRE( SJ_StepColliders( box.map, &e[2], 1, 60, f, error ) );
+			REQUIRE( f.numCrushes == 0 );
+		}
+		REQUIRE( SJ_FreeMap() );
+	}
+
+	// (B) Two crates pushed in a chain against a static wall at x = -64 MUST trigger crush via backstop DFS.
+	{
+		sjShapeRef_t box{};
+		REQUIRE( LoadTestMap( threads, false, true, box ) );
+		auto rA = MakeRigid( 40.0f, 12, 12, 12 );
+		auto rB = MakeRigid( 40.0f, 12, 12, 12 );
+		sjColliderEdit_t e[] = {
+			MakeEdit( box, 1, 1611, -1, SJ_RIGID, &rB, -51.5f, 0.0f, 0.0f ),
+			MakeEdit( box, 2, 1612, -1, SJ_RIGID, &rA, -27.0f, 0.0f, 0.0f ),
+			MakeEdit( box, 3, 1613, -1, SJ_MOVER, nullptr, -2.0f, 0.0f, 0.0f )
+		};
+		e[2].continuous = true;
+		REQUIRE( SJ_UpdateColliders( box.map, e, 3, 60, error ) );
+		bool crushed = false;
+		for ( int i = 0; i < 15; ++i )
+		{
+			e[2].origin[0] -= 3.0f;
+			REQUIRE( SJ_StepColliders( box.map, &e[2], 1, 60, f, error ) );
+			if ( f.numCrushes > 0 )
+			{
+				REQUIRE( f.crushes[0].squeezeForce > f.crushes[0].thresholdForce );
+				crushed = true;
+				break;
+			}
+		}
+		REQUIRE( crushed );
+		REQUIRE( SJ_FreeMap() );
+	}
+
+	// (C) 100 lb crate carried to a far horizontal+vertical target with maxForce = -1.0f
+	//     must preserve vertical lift (FS1-6 gravity-priority 2*g*m clamp) and reach target.
+	{
+		sjShapeRef_t box{};
+		REQUIRE( LoadTestMap( threads, false, false, box ) );
+		auto r100 = MakeRigid( 100.0f, 12, 12, 12 );
+		auto e = MakeEdit( box, 1, 1621, -1, SJ_RIGID, &r100, 0.0f, 0.0f, 0.0f );
+		REQUIRE( SJ_UpdateColliders( box.map, &e, 1, 60, error ) );
+
+		sjCarryDrive_t drive{};
+		drive.rigidSerial = e.serial;
+		drive.targetPos[0] = 96.0f;
+		drive.targetPos[1] = 0.0f;
+		drive.targetPos[2] = 48.0f;
+		drive.carrierMass = 100.0f;
+		drive.strengthMod = 1.0f;
+		drive.maxForce = -1.0f;
+		drive.maxSpin = 12.0f;
+		drive.damping = 0.5f;
+		drive.active = true;
+		REQUIRE( SJ_SetCarryDrive( box.map, drive ) );
+
+		sjRigidPose_t lifted{};
+		for ( int i = 0; i < 90; ++i )
+		{
+			REQUIRE( SJ_StepColliders( box.map, nullptr, 0, 60, f, error ) );
+			const auto* p = FindPose( f, e.serial );
+			REQUIRE( p && !p->sleeping );
+			lifted = *p;
+		}
+		REQUIRE( lifted.origin[2] > 42.0f );
+		REQUIRE( std::abs( lifted.origin[0] - 96.0f ) < 4.0f );
+		REQUIRE( std::abs( lifted.origin[2] - 48.0f ) < 4.0f );
+		SJ_ClearCarryDrive( box.map, e.serial );
+		REQUIRE( SJ_FreeMap() );
+	}
+
+	// (D) Stationary SJ_PROXY platform lets a resting crate sleep without moverFrameSleepOk (FS1-1).
+	{
+		sjShapeRef_t box{};
+		REQUIRE( LoadTestMap( threads, false, false, box ) );
+		sjShapeRef_t platShape{};
+		REQUIRE( SJ_TraceCollider( box.map, MakeBox( 32, 32, 4 ), platShape, error ) );
+
+		auto rCrate = MakeRigid( 40.0f, 12, 12, 12 );
+		rCrate.moverFrameSleepOk = false;
+		sjColliderEdit_t e[] = {
+			MakeEdit( platShape, 1, 1631, -1, SJ_PROXY, nullptr, 0.0f, 0.0f, 10.0f ),
+			MakeEdit( box, 2, 1632, -1, SJ_RIGID, &rCrate, 0.0f, 0.0f, 20.0f )
+		};
+		REQUIRE( SJ_UpdateColliders( box.map, e, 2, 60, error ) );
+
+		bool sleptOnProxy = false;
+		for ( int i = 0; i < 240; ++i )
+		{
+			REQUIRE( SJ_StepColliders( box.map, nullptr, 0, 60, f, error ) );
+			bool asleep = false;
+			if ( SJ_QueryRigidAsleep( e[1].serial, asleep ) && asleep )
+			{
+				sleptOnProxy = true;
+				break;
+			}
+		}
+		REQUIRE( sleptOnProxy );
+		REQUIRE( SJ_FreeMap() );
+	}
+
+	return true;
+}
 }
 
 int main()
@@ -1543,12 +1672,13 @@ int main()
 			 !TestWPAD9SleepEvents( threads ) ||
 			 !TestSaveRestoreParity( threads ) ||
 			 !TestWorldMeshMixedTolerance( threads ) ||
-			 !TestRound2Regressions( threads ) )
+			 !TestRound2Regressions( threads ) ||
+			 !TestNeonPhysicsImprovements( threads ) )
 		{
 			SJ_FreeMap();
 			return 1;
 		}
 	}
-	std::puts( "SJ23Tests passed, 1T/4T: PushMotor, StandingWeightSleepGuard, CarryServo, MoverCrush, WPAD9SleepEvents, SaveRestoreParity, WorldMeshMixedTolerance, Round2Regressions" );
+	std::puts( "SJ23Tests passed, 1T/4T: PushMotor, StandingWeightSleepGuard, CarryServo, MoverCrush, WPAD9SleepEvents, SaveRestoreParity, WorldMeshMixedTolerance, Round2Regressions, NeonPhysicsImprovements" );
 	return 0;
 }

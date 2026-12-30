@@ -52,6 +52,9 @@ public:
 	// true when the plain entityDef of this classname says "dmapOnly" "1": a compile-time helper
 	// that the game never spawns and dmap bakes (see DeclEntityDef.cpp)
 	static bool				IsMapOnlyClass( const char* classname );
+
+	// true when classname is "func_destruct" or its plain entityDef has "spawnclass" "idFuncDestruct"
+	static bool				IsDestructClass( const char* classname );
 };
 
 #endif /* !__DECLENTITYDEF_H__ */

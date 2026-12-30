@@ -27,6 +27,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 #include "Game_local.h"
 #include "Destructible.h"
+#include "FluidSystem.h"
 #include "physics/Physics_SJWorld.h"
 #include "physics/Physics_SJLight.h"
 #include <cfloat>
@@ -34,6 +35,8 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+
+extern idCVar sj_weaponPushScale;
 
 namespace
 {
@@ -654,9 +657,7 @@ void SJ_CaptureDestructBrushes( idMapFile* mapFile )
 	{
 		const idMapEntity* mapEnt = mapFile->GetEntity( i );
 		const char* cls = mapEnt->epairs.GetString( "classname", "" );
-		const idDeclEntityDef* edef = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, cls, false ) );
-		const bool isDestruct = ( idStr::Icmp( cls, "func_destruct" ) == 0 ) ||
-								( edef != NULL && idStr::Icmp( edef->dict.GetString( "spawnclass" ), "idFuncDestruct" ) == 0 );
+		const bool isDestruct = idDeclEntityDef::IsDestructClass( cls );
 		if( isDestruct && mapEnt->GetNumPrimitives() > 0 )
 		{
 			anyPrimitives = true;
@@ -686,10 +687,7 @@ void SJ_CaptureDestructBrushes( idMapFile* mapFile )
 	{
 		const idMapEntity* mapEnt = mapFile->GetEntity( i );
 		const char* cls = mapEnt->epairs.GetString( "classname", "" );
-		const idDeclEntityDef* edef = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, cls, false ) );
-		const bool isDestruct = ( idStr::Icmp( cls, "func_destruct" ) == 0 ) ||
-								( edef != NULL && idStr::Icmp( edef->dict.GetString( "spawnclass" ), "idFuncDestruct" ) == 0 );
-		if( !isDestruct )
+		if( !idDeclEntityDef::IsDestructClass( cls ) )
 		{
 			continue;
 		}
@@ -1261,9 +1259,12 @@ void idDestructPiece::Killed( idEntity* inflictor, idEntity* attackerEnt, int da
 {
 	fl.takedamage = false;
 	ActivateTargets( this );
+	Hide();
 	physicsObj.SetContents( 0 );
 	physicsObj.SetClipMask( 0 );
 	physicsObj.PutToRest();
+	physicsObj.UnlinkClip();
+	SJ_ClearEntityCarryDrive( this );
 	FreeModelDef();
 	PostEventMS( &EV_Remove, 0 );
 }
@@ -1634,6 +1635,7 @@ void idFuncDestruct::ComputeVesselMassProperties()
 
 	const int n = GetPieceCount();
 	idVec3 weightedCom = vec3_origin;
+	int64_t remainingSealedQ = 0;
 	for( int p = 0; p < n; ++p )
 	{
 		if( !IsPieceAttached( p ) )
@@ -1644,6 +1646,29 @@ void idFuncDestruct::ComputeVesselMassProperties()
 		const float m = Max( 0.25f, pc.massLb );
 		vesselMass += m;
 		weightedCom += pc.comLocal * m;
+		if( sealedVolumeQ > 0 )
+		{
+			remainingSealedQ += perPieceBaseQ + ( ( p < perPieceRemQ ) ? 1 : 0 );
+		}
+	}
+
+	// FS2-10: Include clamped remaining sealed liquid mass & box inertia about the combined vessel COM.
+	float liqMassLb = 0.0f;
+	idVec3 liqComLocal = vec3_zero;
+	idVec3 liqBoxSize = vec3_zero;
+	if( remainingSealedQ > 0 && fluidElement >= 0 && fluidElement < SJ_NUM_LIQUID_ELEMS && !activeObj->localBounds.IsCleared() )
+	{
+		liqBoxSize = activeObj->localBounds[1] - activeObj->localBounds[0];
+		const double outerVolU3 = Max( 0.0, double( liqBoxSize.x ) * double( liqBoxSize.y ) * double( liqBoxSize.z ) );
+		const double effVolU3 = Min( double( remainingSealedQ ) / double( SJ_FLUID_Q_PER_U3 ), outerVolU3 );
+		if( effVolU3 > 0.0 )
+		{
+			const float rhoLbPerU3 = SJ_FluidGetElementSpec( static_cast<sjFluidElement_t>( fluidElement ) ).relDensity * 0.036127292f;
+			liqMassLb = float( effVolU3 * double( rhoLbPerU3 ) );
+			liqComLocal = activeObj->localBounds.GetCenter();
+			vesselMass += liqMassLb;
+			weightedCom += liqComLocal * liqMassLb;
+		}
 	}
 
 	if( vesselMass <= 0.0f )
@@ -1676,6 +1701,24 @@ void idFuncDestruct::ComputeVesselMassProperties()
 		}
 	}
 
+	if( liqMassLb > 0.0f )
+	{
+		const float inv12 = liqMassLb / 12.0f;
+		vesselInertiaLocal[0][0] += inv12 * ( liqBoxSize.y * liqBoxSize.y + liqBoxSize.z * liqBoxSize.z );
+		vesselInertiaLocal[1][1] += inv12 * ( liqBoxSize.x * liqBoxSize.x + liqBoxSize.z * liqBoxSize.z );
+		vesselInertiaLocal[2][2] += inv12 * ( liqBoxSize.x * liqBoxSize.x + liqBoxSize.y * liqBoxSize.y );
+		const idVec3 d = liqComLocal - vesselComLocal;
+		const float dSq = d.LengthSqr();
+		for( int r = 0; r < 3; ++r )
+		{
+			for( int c = 0; c < 3; ++c )
+			{
+				const float delta = ( r == c ? dSq : 0.0f ) - d[r] * d[c];
+				vesselInertiaLocal[r][c] += liqMassLb * delta;
+			}
+		}
+	}
+
 	// Guarantee positive definite symmetric tensor about vesselComLocal.
 	for( int i = 0; i < 3; ++i )
 	{
@@ -1695,15 +1738,19 @@ void idFuncDestruct::UpdateRigidVesselMassProperties( bool resetVelocity )
 	{
 		return;
 	}
-	ComputeVesselMassProperties();
-
+	const idVec3 oldComLocal = vesselComLocal;
+	const idMat3 curAxis = rigidPhysics.GetAxis();
 	const idVec3 curLinVel = resetVelocity ? vec3_zero : rigidPhysics.GetLinearVelocity();
 	const idVec3 curAngVel = resetVelocity ? vec3_zero : rigidPhysics.GetAngularVelocity();
+
+	ComputeVesselMassProperties();
 
 	SJ_PrepareDestructRigid( this, rigidPhysics, vesselMass, vesselComLocal, vesselInertiaLocal );
 	if( !resetVelocity )
 	{
-		rigidPhysics.SetLinearVelocity( curLinVel );
+		// NM-16: Transport COM linear velocity when COM shifts on fracture.
+		const idVec3 comShiftWorld = ( vesselComLocal - oldComLocal ) * curAxis;
+		rigidPhysics.SetLinearVelocity( curLinVel + curAngVel.Cross( comShiftWorld ) );
 		rigidPhysics.SetWorldAngularVelocity( curAngVel );
 	}
 }
@@ -1737,6 +1784,7 @@ void idFuncDestruct::UpdateRigidVesselClipBoundsAndMass( bool resetVelocity )
 		vesselClip->SetMaterial( physMat );
 	}
 
+	const idVec3 oldComLocal = vesselComLocal;
 	const idVec3 curOrigin = rigidPhysics.GetOrigin();
 	const idMat3 curAxis = rigidPhysics.GetAxis();
 	const idVec3 curLinVel = resetVelocity ? vec3_zero : rigidPhysics.GetLinearVelocity();
@@ -1750,10 +1798,12 @@ void idFuncDestruct::UpdateRigidVesselClipBoundsAndMass( bool resetVelocity )
 	rigidPhysics.SetContents( curContents );
 	rigidPhysics.SetClipMask( curMask );
 
-	UpdateRigidVesselMassProperties( resetVelocity );
+	UpdateRigidVesselMassProperties( true );
 	if( !resetVelocity )
 	{
-		rigidPhysics.SetLinearVelocity( curLinVel );
+		// NM-16: Transport COM linear velocity when COM shifts on fracture.
+		const idVec3 comShiftWorld = ( vesselComLocal - oldComLocal ) * curAxis;
+		rigidPhysics.SetLinearVelocity( curLinVel + curAngVel.Cross( comShiftWorld ) );
 		rigidPhysics.SetWorldAngularVelocity( curAngVel );
 	}
 }
@@ -2424,7 +2474,10 @@ void idFuncDestruct::WakeTouchingRigidProps( const idBounds& releaseWorldBounds 
 			continue;
 		}
 		idPhysics* phys = other->GetPhysics();
-		if( phys != NULL && phys->IsType( idPhysics_RigidBody::Type ) )
+		if( phys != NULL &&
+			( phys->IsType( idPhysics_RigidBody::Type ) ||
+			  phys->IsType( idPhysics_Actor::Type ) ||
+			  phys->IsType( idPhysics_AF::Type ) ) )
 		{
 			phys->Activate();
 			other->BecomeActive( TH_PHYSICS );
@@ -2456,7 +2509,7 @@ void idFuncDestruct::SpawnLightShard( int pieceId, const idVec3& linVel, const i
 	sjDestructLightShard_t* shard = new( TAG_PARTICLE ) sjDestructLightShard_t;
 	shard->pieceId = pieceId;
 	shard->droppedTimeMs = gameLocal.time;
-	shard->solidCleared = false;
+	shard->solidCleared = true;
 	shard->clipModel = cm;
 	shard->comLocal = pc.comLocal;
 	shard->clipId = 10000 + ( nextShardClipToken++ & 0x3FFFFFFF );
@@ -2469,7 +2522,9 @@ void idFuncDestruct::SpawnLightShard( int pieceId, const idVec3& linVel, const i
 	shard->physicsObj.SetAxis( shardWorldAxis );
 	shard->physicsObj.SetMass( Max( 0.25f, pc.massLb ) );
 	shard->physicsObj.SetGravity( gameLocal.GetGravity() );
-	shard->physicsObj.SetContents( CONTENTS_SOLID );
+	// NP-12a: Spawn M4-B light shards non-solid and unlinked from gameLocal.clip (no shard-vs-shard broadphase churn).
+	shard->physicsObj.SetContents( 0 );
+	shard->physicsObj.UnlinkClip();
 	shard->physicsObj.SetClipMask( MASK_SOLID | CONTENTS_BODY | CONTENTS_MOVEABLECLIP );
 
 	idVec3 vLin = linVel;
@@ -2552,16 +2607,33 @@ void idFuncDestruct::ReleasePieces( const uint64_t releaseMask[2], const idVec3&
 
 		combinedReleasedBounds.AddBounds( PieceWorldBounds( p ) );
 
-		// 3. Inherited rigid velocity + outward break velocity
+		// 3. Inherited rigid velocity + outward break velocity (NM-16 signed lever arm & gyration scaling)
 		const idVec3 rArm = pieceWorldCOM - parentWorldCOM;
 		const idVec3 vInherit = parentLinVel + parentAngVel.Cross( rArm );
 
 		idVec3 radial = pieceWorldCOM - hitPoint;
-		const float radialDist = Max( 8.0f, radial.Normalize() );
+		const float rawDist = radial.Normalize();
+		const float radialDist = Max( 8.0f, rawDist );
 		const float falloff = 1.0f / ( 1.0f + 0.02f * radialDist );
 		const float speedPush = Min( 240.0f, Max( 20.0f, impulseMag * falloff / Max( 1.0f, pc.massLb ) ) );
-		idVec3 pieceLinVel = vInherit + dirNorm * ( 0.65f * speedPush ) + radial * ( 0.35f * speedPush );
-		idVec3 pieceAngVel = parentAngVel + radial.Cross( dirNorm ) * ( 0.08f * speedPush );
+		idVec3 pushDir = ( rawDist > 1.0e-3f ) ? ( dirNorm * 0.65f + radial * 0.35f ) : dirNorm;
+		if( pushDir.Normalize() < 1.0e-4f )
+		{
+			pushDir = dirNorm;
+		}
+		idVec3 pieceLinVel = vInherit + pushDir * speedPush;
+
+		const idBounds pieceWorldBnd = PieceWorldBounds( p );
+		idVec3 hitOnPiece = hitPoint;
+		if( !pieceWorldBnd.IsCleared() )
+		{
+			hitOnPiece.x = idMath::ClampFloat( pieceWorldBnd[0].x, pieceWorldBnd[1].x, hitPoint.x );
+			hitOnPiece.y = idMath::ClampFloat( pieceWorldBnd[0].y, pieceWorldBnd[1].y, hitPoint.y );
+			hitOnPiece.z = idMath::ClampFloat( pieceWorldBnd[0].z, pieceWorldBnd[1].z, hitPoint.z );
+		}
+		const idVec3 leverArm = hitOnPiece - pieceWorldCOM;
+		const float pieceRadius = Max( 4.0f, 0.5f * ( pc.boundsLocal[1] - pc.boundsLocal[0] ).Length() );
+		idVec3 pieceAngVel = parentAngVel + leverArm.Cross( dirNorm ) * ( speedPush / ( 0.45f * pieceRadius * pieceRadius ) );
 		ClampVelocities( pieceLinVel, pieceAngVel );
 
 		// 4. Two-tier DQ6 debris spawn: < lightVolumeU3 (or explicit light flag, or budget refusal) -> M4-B light shard
@@ -2648,13 +2720,21 @@ void idFuncDestruct::ReleasePieces( const uint64_t releaseMask[2], const idVec3&
 	{
 		UpdateShardRenderBounds();
 		shardVisualsChanged = true;
-		BecomeActive( TH_PHYSICS | TH_THINK );
+		BecomeActive( TH_PHYSICS | TH_THINK | TH_UPDATEVISUALS );
 	}
 
+	// NP-7: Defer wall render-model rebuild to once per frame in Think()/Present() (and Save()) so multi-hit blasts coalesce.
 	wallModelDirty = true;
-	RebuildWallRenderModel();
-	UpdateVisuals();
-	Present();
+	if( !anyAttached )
+	{
+		RebuildWallRenderModel();
+		UpdateVisuals();
+		Present();
+	}
+	else
+	{
+		BecomeActive( TH_THINK | TH_UPDATEVISUALS );
+	}
 
 	if( !anyAttached )
 	{
@@ -2754,7 +2834,8 @@ void idFuncDestruct::Damage( idEntity* inflictor, idEntity* attacker, const idVe
 		{
 			toRelease[0] = attachedMask[0] & ~activeObj->fixedMask[0];
 			toRelease[1] = attachedMask[1] & ~activeObj->fixedMask[1];
-			if( ( toRelease[0] | toRelease[1] ) == 0ull )
+			// NB-23: Only release all pieces when the object actually has no fixed anchors (never shatter anchors on hit 2).
+			if( ( activeObj->fixedMask[0] | activeObj->fixedMask[1] ) == 0ull )
 			{
 				// Dynamic vessels or walls without fixed anchors release everything on structural failure.
 				toRelease[0] = attachedMask[0];
@@ -2817,7 +2898,9 @@ void idFuncDestruct::Damage( idEntity* inflictor, idEntity* attacker, const idVe
 
 	if( ( toRelease[0] | toRelease[1] ) != 0ull )
 	{
-		const float pushImpulse = damageDef ? Max( 50.0f, damageDef->GetFloat( "push", "400" ) * 0.25f ) : 100.0f;
+		const float pushScale = idMath::ClampFloat( 0.25f, 4.0f, damageScale ) * Max( 0.0f, sj_weaponPushScale.GetFloat() );
+		const float basePush = damageDef ? Max( 50.0f, damageDef->GetFloat( "push", "400" ) * 0.25f ) : 100.0f;
+		const float pushImpulse = basePush * pushScale;
 		ReleasePieces( toRelease, hitPoint, dir, pushImpulse, false );
 	}
 }
@@ -2921,6 +3004,7 @@ void idFuncDestruct::AddForce( idEntity* ent, int id, const idVec3& point, const
 
 void idFuncDestruct::Hide()
 {
+	const idBounds prevBounds = GetPhysics()->GetAbsBounds();
 	idEntity::Hide();
 	FreeShardModelDef();
 	if( dynamicVessel )
@@ -2933,6 +3017,7 @@ void idFuncDestruct::Hide()
 	}
 	SJ_EntityClipsChanged( this, false );
 	gameLocal.NotifyObstacleRemove( this );
+	WakeTouchingRigidProps( prevBounds );
 }
 
 void idFuncDestruct::Show()
@@ -3219,6 +3304,9 @@ bool idFuncDestruct::UpdateShardRenderEntity( renderEntity_s* renderEntityArg, c
 				dst = activeObj->verts[int( v )];
 				const idVec3 localToCom = ( dst.xyz - shard->comLocal ) * shrink;
 				dst.xyz = shardOrigin + localToCom * shardAxis;
+				// NB-24: Rotate normals & tangents into world space so tumbling shards shade accurately.
+				dst.SetNormal( dst.GetNormal() * shardAxis );
+				dst.SetTangent( dst.GetTangent() * shardAxis );
 				dst.SetColor( packedCol );
 			}
 			const uint32_t iEnd = Min( uint32_t( activeObj->indexes.Num() ), rg.firstIndex + rg.numIndexes );
@@ -3475,11 +3563,18 @@ void idFuncDestruct::Think()
 
 void idFuncDestruct::Save( idSaveGame* savefile ) const
 {
+	if( wallModelDirty )
+	{
+		const_cast<idFuncDestruct*>( this )->RebuildWallRenderModel();
+	}
+
 	savefile->WriteBool( usesOwnedCookedObj );
 	if( usesOwnedCookedObj )
 	{
 		WriteDestructObject( savefile, localCookedObj );
 	}
+	const uint64_t savedSourceHash64 = ( activeObj != NULL ) ? activeObj->sourceHash64 : 0ull;
+	WriteUint64( savefile, savedSourceHash64 );
 
 	savefile->WriteBool( dynamicVessel );
 	savefile->WriteBool( requireSupport );
@@ -3563,15 +3658,43 @@ void idFuncDestruct::Restore( idRestoreGame* savefile )
 		ReadDestructObject( savefile, localCookedObj );
 		activeObj = &localCookedObj;
 	}
-	else
+
+	uint64_t savedSourceHash64 = 0ull;
+	if( savefile->GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V6 )
+	{
+		ReadUint64( savefile, savedSourceHash64 );
+	}
+
+	if( !usesOwnedCookedObj )
 	{
 		const char* entName = spawnArgs.GetString( "name", "" );
-		activeObj = SJ_FindCapturedDestructObject( entName );
+		activeObj = SJ_FindCapturedDestructObject( entName, savedSourceHash64 );
 		if( activeObj == NULL )
 		{
-			activeObj = Destruct_FindLoadedBprocObject( entName );
+			activeObj = Destruct_FindLoadedBprocObject( entName, savedSourceHash64 );
+		}
+		if( activeObj == NULL && savedSourceHash64 != 0ull )
+		{
+			const destructObject_t* fallbackObj = SJ_FindCapturedDestructObject( entName, 0ull );
+			if( fallbackObj == NULL )
+			{
+				fallbackObj = Destruct_FindLoadedBprocObject( entName, 0ull );
+			}
+			if( fallbackObj != NULL && fallbackObj->sourceHash64 != 0ull && fallbackObj->sourceHash64 != savedSourceHash64 )
+			{
+				savefile->Error( "idFuncDestruct::Restore: '%s' sourceHash64 mismatch (saved 0x%llx != loaded 0x%llx)",
+					GetName(), ( unsigned long long )savedSourceHash64, ( unsigned long long )fallbackObj->sourceHash64 );
+			}
+			activeObj = fallbackObj;
 		}
 	}
+	else if( savedSourceHash64 != 0ull && activeObj != NULL && activeObj->sourceHash64 != 0ull && activeObj->sourceHash64 != savedSourceHash64 )
+	{
+		savefile->Error( "idFuncDestruct::Restore: '%s' owned sourceHash64 mismatch (saved 0x%llx != loaded 0x%llx)",
+			GetName(), ( unsigned long long )savedSourceHash64, ( unsigned long long )activeObj->sourceHash64 );
+	}
+
+	const int pieceCount = GetPieceCount();
 
 	savefile->ReadBool( dynamicVessel );
 	savefile->ReadBool( requireSupport );
@@ -3597,6 +3720,25 @@ void idFuncDestruct::Restore( idRestoreGame* savefile )
 	}
 	ReadUint64( savefile, attachedMask[0] );
 	ReadUint64( savefile, attachedMask[1] );
+	// NB-22: Mask restored attachedMask strictly to valid [0, pieceCount) bits (zeros out when activeObj == NULL).
+	if( pieceCount <= 0 )
+	{
+		attachedMask[0] = 0ull;
+		attachedMask[1] = 0ull;
+	}
+	else if( pieceCount < 64 )
+	{
+		attachedMask[0] &= ( ( 1ull << pieceCount ) - 1ull );
+		attachedMask[1] = 0ull;
+	}
+	else if( pieceCount == 64 )
+	{
+		attachedMask[1] = 0ull;
+	}
+	else if( pieceCount < 128 )
+	{
+		attachedMask[1] &= ( ( 1ull << ( pieceCount - 64 ) ) - 1ull );
+	}
 	savefile->ReadInt( structuralHealth );
 	savefile->ReadInt( nextShardClipToken );
 
@@ -3606,14 +3748,18 @@ void idFuncDestruct::Restore( idRestoreGame* savefile )
 	{
 		savefile->Error( "idFuncDestruct::Restore: invalid pieceHealth count %d", count );
 	}
-	if( activeObj != NULL && count != GetPieceCount() )
+	if( activeObj != NULL && count != pieceCount )
 	{
-		savefile->Error( "idFuncDestruct::Restore: pieceHealth count %d != pieceCount %d", count, GetPieceCount() );
+		savefile->Error( "idFuncDestruct::Restore: pieceHealth count %d != pieceCount %d", count, pieceCount );
 	}
 	pieceHealth.SetNum( count );
 	for( int i = 0; i < count; ++i )
 	{
 		savefile->ReadInt( pieceHealth[i] );
+	}
+	if( activeObj == NULL )
+	{
+		pieceHealth.Clear();
 	}
 
 	savefile->ReadInt( count );
@@ -3621,14 +3767,18 @@ void idFuncDestruct::Restore( idRestoreGame* savefile )
 	{
 		savefile->Error( "idFuncDestruct::Restore: invalid pieceApertures count %d", count );
 	}
-	if( count != 0 && activeObj != NULL && count != GetPieceCount() )
+	if( count != 0 && activeObj != NULL && count != pieceCount )
 	{
-		savefile->Error( "idFuncDestruct::Restore: pieceApertures count %d != pieceCount %d", count, GetPieceCount() );
+		savefile->Error( "idFuncDestruct::Restore: pieceApertures count %d != pieceCount %d", count, pieceCount );
 	}
 	pieceApertures.SetNum( count );
 	for( int i = 0; i < count; ++i )
 	{
 		ReadU32( savefile, pieceApertures[i] );
+	}
+	if( activeObj == NULL )
+	{
+		pieceApertures.Clear();
 	}
 
 	savefile->ReadFloat( vesselMass );
@@ -3691,7 +3841,36 @@ void idFuncDestruct::Restore( idRestoreGame* savefile )
 		{
 			shard->clipModel->SetId( shard->clipId );
 		}
+		// NB-22: Validate restored shard pieceId against [0, pieceCount) before keeping shard.
+		if( activeObj == NULL || shard->pieceId < 0 || shard->pieceId >= pieceCount )
+		{
+			SJ_ReleaseLightRigidBody( &shard->physicsObj );
+			continue;
+		}
+		if( shard->solidCleared || SJ_LightDebrisActive() )
+		{
+			shard->solidCleared = true;
+			shard->physicsObj.SetContents( 0 );
+			shard->physicsObj.UnlinkClip();
+		}
 		lightShards.Append( shard.release() );
+	}
+
+	if( activeObj == NULL )
+	{
+		gameLocal.Warning( "idFuncDestruct::Restore: '%s' missing cooked object; disabling entity cleanly", GetName() );
+		fl.takedamage = false;
+		if( dynamicVessel )
+		{
+			rigidPhysics.SetContents( 0 );
+			rigidPhysics.PutToRest();
+		}
+		else
+		{
+			staticPhysics.SetContents( 0 );
+		}
+		BecomeInactive( TH_THINK | TH_PHYSICS | TH_UPDATEVISUALS );
+		return;
 	}
 
 	CacheRangeMaterials();

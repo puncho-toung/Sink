@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../Game_local.h"
 #include "Physics_SJWorld.h"
 #include "Physics_SJPlayer.h"
+#include "Physics_SJRagdoll.h"
 
 
 /*
@@ -1347,13 +1348,46 @@ float idPush::ClipTranslationalPush( trace_t& results, idEntity* pusher, const i
 			}
 		}
 
-		// disable the entity for collision detection
-		physics->DisableClip();
+		if( sjActive && !pusherIsActor &&
+			physics->IsType( idPhysics_SJRagdoll::Type ) &&
+			!check->spawnArgs.GetBool( "sx_blocksMover", "0" ) )
+		{
+			// FS3-3: Read-only pin probe; if not genuinely pinned against non-pusher geometry,
+			// let Jolt's SJ_MOVER carry/push the ragdoll without resetting warm contacts or mActiveTime.
+			physics->DisableClip();
+			trace_t ragPushTr;
+			ClipEntityTranslation( ragPushTr, check, clipModel, NULL, -clipMove );
+			bool pinned = false;
+			if( ragPushTr.fraction < 1.0f )
+			{
+				const idVec3 remMove = clipMove * ( 1.0f - ragPushTr.fraction );
+				trace_t pinTr;
+				ClipEntityTranslation( pinTr, check, NULL, clipModel, remMove );
+				if( pinTr.fraction < 1.0f )
+				{
+					pinned = true;
+					pushResults = ragPushTr;
+					pushResults.c.normal = -pushResults.c.normal;
+					pushResults.c.dist = -pushResults.c.dist;
+				}
+			}
+			physics->EnableClip();
+			if( !pinned )
+			{
+				continue;
+			}
+			res = PUSH_BLOCKED;
+		}
+		else
+		{
+			// disable the entity for collision detection
+			physics->DisableClip();
 
-		res = TryTranslatePushEntity( pushResults, check, clipModel, flags, clipOrigin, clipMove );
+			res = TryTranslatePushEntity( pushResults, check, clipModel, flags, clipOrigin, clipMove );
 
-		// enable the entity for collision detection
-		physics->EnableClip();
+			// enable the entity for collision detection
+			physics->EnableClip();
+		}
 
 		// if the entity is pushed
 		if( res == PUSH_OK )
@@ -1435,7 +1469,8 @@ float idPush::ClipTranslationalPush( trace_t& results, idEntity* pusher, const i
 	for( i = 0; i < stagedSJPushes.Num(); ++i )
 	{
 		float addedMass = 0.0f;
-		if( SJ_InterceptPlayerPush( pusher, stagedSJPushes[i].check, clipMove, addedMass ) )
+		if( SJ_InterceptPlayerPush( pusher, stagedSJPushes[i].check, clipMove,
+			stagedSJPushes[i].hitTr.c.normal, stagedSJPushes[i].hitTr.c.point, addedMass ) )
 		{
 			totalMass += addedMass;
 			if( stagedSJPushes[i].hitTr.fraction < sjClipTrace.fraction )
@@ -1584,13 +1619,47 @@ float idPush::ClipRotationalPush( trace_t& results, idEntity* pusher, const int 
 			continue;
 		}
 
-		// disable the entity for collision detection
-		physics->DisableClip();
+		if( sjRotActive &&
+			physics->IsType( idPhysics_SJRagdoll::Type ) &&
+			!check->spawnArgs.GetBool( "sx_blocksMover", "0" ) )
+		{
+			// FS3-3: Read-only rotational pin probe so Jolt's SJ_MOVER carries the ragdoll smoothly unless pinned.
+			physics->DisableClip();
+			idRotation revRot( clipRotation.GetOrigin(), clipRotation.GetVec(), -clipRotation.GetAngle() );
+			trace_t ragPushTr;
+			ClipEntityRotation( ragPushTr, check, clipModel, NULL, revRot );
+			bool pinned = false;
+			if( ragPushTr.fraction < 1.0f )
+			{
+				const float remAngle = clipRotation.GetAngle() * ( 1.0f - ragPushTr.fraction );
+				idRotation remRot( clipRotation.GetOrigin(), clipRotation.GetVec(), remAngle );
+				trace_t pinTr;
+				ClipEntityRotation( pinTr, check, NULL, clipModel, remRot );
+				if( pinTr.fraction < 1.0f )
+				{
+					pinned = true;
+					pushResults = ragPushTr;
+					pushResults.c.normal = -pushResults.c.normal;
+					pushResults.c.dist = -pushResults.c.dist;
+				}
+			}
+			physics->EnableClip();
+			if( !pinned )
+			{
+				continue;
+			}
+			res = PUSH_BLOCKED;
+		}
+		else
+		{
+			// disable the entity for collision detection
+			physics->DisableClip();
 
-		res = TryRotatePushEntity( pushResults, check, clipModel, flags, clipAxis, clipRotation );
+			res = TryRotatePushEntity( pushResults, check, clipModel, flags, clipAxis, clipRotation );
 
-		// enable the entity for collision detection
-		physics->EnableClip();
+			// enable the entity for collision detection
+			physics->EnableClip();
+		}
 
 		// if the entity is pushed
 		if( res == PUSH_OK )

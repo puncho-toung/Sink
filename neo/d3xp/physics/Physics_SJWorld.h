@@ -41,6 +41,7 @@ void SJ_ClaimAFImpact( idClipModel* af, idEntity* ent );
 void SJ_SaveGame( idSaveGame* savefile );
 void SJ_ReadSaveBlob( idRestoreGame* savefile );
 void SJ_FinishRestore();
+bool SJ_SavedBlobHasProxyForEntity( const idEntity* ent );
 
 bool SJ_QueryEntityAsleep( const idEntity* ent, bool& asleep );
 int SJ_DrainSleepEvents( sjGameSleepEvent_t* out, int maxOut, uint64& outTotalDropped );
@@ -50,10 +51,13 @@ void SJ_TestAdvanceGameSleepEventsDropped( uint64 delta );
 
 void SJ_ResetPlayerBridgeState();
 bool SJ_InterceptPlayerPush( idEntity* pusher, idEntity* check, const idVec3& pushMove, float& outMass );
+bool SJ_InterceptPlayerPush( idEntity* pusher, idEntity* check, const idVec3& pushMove, const idVec3& hitNormal, const idVec3& hitPoint, float& outMass );
 void SJ_QueueActorStandingWeight( idEntity* actor, idEntity* support, const idVec3& contactPoint, const idVec3& weightForce, bool wakeSupport );
 bool SJ_SetEntityCarryDrive( idEntity* ent, const idVec3& targetPos, const idMat3& targetAxis, float carrierMass, float strengthMod );
+bool SJ_SetEntityCarryDrive( idEntity* ent, const idVec3& targetPos, const idMat3& targetAxis, float carrierMass, float strengthMod, const idVec3& carrierVel );
 void SJ_ClearEntityCarryDrive( idEntity* ent );
 bool SJ_CanLiftEntity( const idEntity* ent, float carrierMass, float strengthMod );
+bool SJ_IsEntityCarried( const idEntity* ent );
 void SJ_NotifyPropMovedForActors( idEntity* prop, const idVec3& oldOrigin, const idMat3& oldAxis, const idVec3& newOrigin, const idMat3& newAxis );
 void SJ_PostStepPlayerBridge();
 void SJ_PlayDissipatedImpactSound( idMoveable* moveable, float dissipatedEnergyLbU2S2, int& nextSoundTime );

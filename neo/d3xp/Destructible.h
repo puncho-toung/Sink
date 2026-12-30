@@ -159,6 +159,10 @@ public:
 	idPhysics_RigidBody*	GetDroppedShardPhysics( int index ) const;
 	const idList<uint32_t>&	GetPieceApertures() const { return pieceApertures; }
 	uint32_t				GetPieceAperture( int pieceId ) const;
+	bool					AllPiecesAttached() const { return GetPieceCount() > 0 && CountAttachedPieces() == GetPieceCount(); }
+	bool					HasFluidApertures() const { return pieceApertures.Num() > 0; }
+	bool					IsOpenTop() const { return spawnArgs.GetBool( "open_top", "0" ); }
+	int64_t					GetSealedVolumeQ() const { return sealedVolumeQ; }
 
 private:
 	destructObject_t		localCookedObj;

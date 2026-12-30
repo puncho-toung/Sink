@@ -692,7 +692,7 @@ static bool	ProcessMapEntity( idMapEntity* mapEnt )
 	// SJ4-A (C1-MINOR-4): func_destruct cooks its own DSTR fracture geometry from dmapFile in Destruct_CookMap and builds its own runtime models,
 	// so skip parsing its brushes into uEntity and strip its mapEntity primitives before CM_CompileMap.
 	const char* classname = mapEnt->epairs.GetString( "classname" );
-	if( idDeclEntityDef::IsMapOnlyClass( classname ) || idStr::Icmp( classname, "func_destruct" ) == 0 )
+	if( idDeclEntityDef::IsMapOnlyClass( classname ) || idDeclEntityDef::IsDestructClass( classname ) )
 	{
 		uEntity->dmapOnly = true;
 		c_dmapOnlyEntities++;

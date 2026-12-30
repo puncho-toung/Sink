@@ -17,5 +17,13 @@ float SJ_GetPlayerStrengthMod();
 void SJ_ClearPlayerPushIntercepted();
 bool SJ_ConsumePlayerPushIntercepted();
 void SJ_RefreshSkippedAIStandingWeights();
+bool SJ_WasPlayerRideBlockedLastTick( int clientNum );
+
+struct sjContactedActor_t
+{
+	int		entityNum;
+	idVec3	pushOutNormal;
+};
+void SJ_PostStepPlayerBridgeWithContacts( const sjContactedActor_t* contactedActors, int numContacted );
 
 #endif

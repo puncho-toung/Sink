@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "../Game_local.h"
+#include "../FluidContainer.h"
 #include "Physics_SJWorld.h"
 #include "Physics_WeaponImpulse.h"
 
@@ -945,7 +946,8 @@ void idPhysics_RigidBody::Activate()
 	current.atRest = -1;
 	if( self != NULL && self != gameLocal.world )
 	{
-		self->BecomeActive( TH_PHYSICS );
+		self->BecomeActive( ( self->IsType( idFluidContainer::Type ) && !static_cast<const idFluidContainer*>( self )->IsShattered() )
+			? ( TH_PHYSICS | TH_THINK ) : TH_PHYSICS );
 	}
 	// WP-AD5 / WP-AD9: notify dynamic obstacle overlay only on rest->awake transitions (filtered to idMoveable)
 	if( !sjBody && wasAtRest && self != NULL && self->IsType( idMoveable::Type ) )
@@ -963,7 +965,14 @@ idPhysics_RigidBody::PutToRest
 */
 void idPhysics_RigidBody::PutToRest()
 {
+	const bool wasDrop = dropToFloor;
+	dropToFloor = false;
+	testSolid = false;
 	Rest();
+	if( wasDrop )
+	{
+		SJChanged( SJ_POSE );
+	}
 }
 
 /*
@@ -1366,6 +1375,25 @@ void idPhysics_RigidBody::GetImpactInfo( const int id, const idVec3& point, impa
 
 /*
 ================
+idPhysics_RigidBody::GetWorldInverseInertiaTensorUnheld
+================
+*/
+idMat3 idPhysics_RigidBody::GetWorldInverseInertiaTensorUnheld() const
+{
+	if( sjBody && hasMaster )
+	{
+		return mat3_zero;
+	}
+	idMat3 inverseWorldInertiaTensor = current.i.orientation.Transpose() * inverseInertiaTensor * current.i.orientation;
+	if( sjBody )
+	{
+		inverseWorldInertiaTensor *= 6.0f;
+	}
+	return inverseWorldInertiaTensor;
+}
+
+/*
+================
 idPhysics_RigidBody::ApplyImpulse
 ================
 */
@@ -1566,6 +1594,42 @@ void idPhysics_RigidBody::SetOriginAndAxis( const idVec3& newOrigin, const idMat
 	}
 
 	Activate();
+}
+
+/*
+================
+idPhysics_RigidBody::SetOriginAndAxisNoLink
+================
+*/
+void idPhysics_RigidBody::SetOriginAndAxisNoLink( const idVec3& newOrigin, const idMat3& newAxis )
+{
+	idVec3 masterOrigin;
+	idMat3 masterAxis;
+
+	const idVec3 spin = sjBody ? GetAngularVelocity() : vec3_zero;
+	current.localOrigin = newOrigin;
+	current.localAxis = newAxis;
+	if( hasMaster )
+	{
+		self->GetMasterPosition( masterOrigin, masterAxis );
+		current.i.position = masterOrigin + newOrigin * masterAxis;
+		current.i.orientation = isOrientated ? ( newAxis * masterAxis ) : newAxis;
+	}
+	else
+	{
+		current.i.position = newOrigin;
+		current.i.orientation = newAxis;
+	}
+
+	if( sjBody )
+	{
+		sjChanges |= SJ_POSE;
+		current.i.angularMomentum = SJAngularMomentum( spin );
+	}
+	if( clipModel != NULL )
+	{
+		clipModel->SetPosition( current.i.position, current.i.orientation );
+	}
 }
 
 /*

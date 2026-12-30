@@ -43,6 +43,14 @@ struct sjSavedLightRecord_t
 idList<sjLightRecord_t> sjLightPool;
 idHashIndex sjLightHash;
 idList<sjSavedLightRecord_t> sjPendingLightRestore;
+int sjLightEvictCursor = 0;
+
+bool SJ_IsOutsideWorldBounds( const idClipModel* clipModel, const idVec3& origin, const idMat3& axis )
+{
+	idBounds absB;
+	absB.FromTransformedBounds( clipModel->GetBounds(), origin, axis );
+	return !gameLocal.clip.GetWorldBounds().IntersectsBounds( absB );
+}
 
 int SJ_LightKey( const idPhysics_RigidBody* body )
 {
@@ -72,23 +80,11 @@ int SJ_AcquireLightRecord( const idPhysics_RigidBody* body, int ownerEntityNum )
 		return idx;
 	}
 
-	// Enforce the 4096 active light-mover budget cap.
+	// Enforce the 4096 active light-mover budget cap with O(1) ring cursor eviction.
 	if( sjLightPool.Num() >= SJ_LIGHT_DEBRIS_BUDGET )
 	{
-		int evictIdx = -1;
-		int oldestFrame = INT_MAX;
-		for( int i = 0; i < sjLightPool.Num(); ++i )
-		{
-			if( sjLightPool[i].lastTouchedFrame < oldestFrame )
-			{
-				oldestFrame = sjLightPool[i].lastTouchedFrame;
-				evictIdx = i;
-			}
-		}
-		if( evictIdx < 0 )
-		{
-			return -1;
-		}
+		const int evictIdx = sjLightEvictCursor % sjLightPool.Num();
+		sjLightEvictCursor = ( evictIdx + 1 ) % SJ_LIGHT_DEBRIS_BUDGET;
 		sjLightHash.Remove( SJ_LightKey( sjLightPool[evictIdx].key ), evictIdx );
 		sjLightRecord_t& rec = sjLightPool[evictIdx];
 		rec.key = body;
@@ -151,6 +147,7 @@ void SJ_ClearLightDebris()
 	sjLightPool.Clear();
 	sjLightHash.Free();
 	sjPendingLightRestore.Clear();
+	sjLightEvictCursor = 0;
 }
 
 void SJ_SaveLightDebris( idSaveGame* savefile )
@@ -258,6 +255,7 @@ void SJ_FinishLightDebrisRestore()
 {
 	sjLightPool.Clear();
 	sjLightHash.Free();
+	sjLightEvictCursor = 0;
 
 	for( int i = 0; i < sjPendingLightRestore.Num(); ++i )
 	{
@@ -416,6 +414,17 @@ bool SJ_StepLightRigidBody( idEntity* owner, idPhysics_RigidBody* body, int time
 		sjLightPool[idx].supportAxis.Identity();
 	}
 
+	// NP-12: Unlink moving light debris shards and clear solid contents so 4,096 shards
+	// neither mutate gameLocal.clip every tick nor narrowphase-collide against each other (O(S^2)).
+	if( clipModel->IsLinked() )
+	{
+		clipModel->Unlink();
+	}
+	if( clipModel->GetContents() != 0 )
+	{
+		clipModel->SetContents( 0 );
+	}
+
 	const float dt = MS2SEC( timeStepMSec );
 	if( dt <= 0.0f )
 	{
@@ -448,10 +457,10 @@ bool SJ_StepLightRigidBody( idEntity* owner, idPhysics_RigidBody* body, int time
 
 	if( tr.fraction >= 1.0f )
 	{
-		body->SetOriginAndAxis( endPos, nextAxis );
+		body->SetOriginAndAxisNoLink( endPos, nextAxis );
 		body->SetLinearVelocity( nextVel );
 		body->SetWorldAngularVelocity( angVel );
-		if( !gameLocal.clip.GetWorldBounds().IntersectsBounds( body->GetAbsBounds() ) )
+		if( SJ_IsOutsideWorldBounds( clipModel, endPos, nextAxis ) )
 		{
 			body->PutToRest();
 		}
@@ -487,10 +496,10 @@ bool SJ_StepLightRigidBody( idEntity* owner, idPhysics_RigidBody* body, int time
 		}
 		angVel *= 0.5f;
 		rec.bounces = 1;
-		body->SetOriginAndAxis( tr.endpos, nextAxis );
+		body->SetOriginAndAxisNoLink( tr.endpos, nextAxis );
 		body->SetLinearVelocity( reflected );
 		body->SetWorldAngularVelocity( angVel );
-		if( !gameLocal.clip.GetWorldBounds().IntersectsBounds( body->GetAbsBounds() ) )
+		if( SJ_IsOutsideWorldBounds( clipModel, tr.endpos, nextAxis ) )
 		{
 			body->PutToRest();
 		}
@@ -501,10 +510,9 @@ bool SJ_StepLightRigidBody( idEntity* owner, idPhysics_RigidBody* body, int time
 	const float floorDot = ( grav.LengthSqr() > 1.0e-4f ) ? -( normal * body->GetGravityNormal() ) : -1.0f;
 	if( floorDot >= SJ_LIGHT_FLOOR_MIN_Z )
 	{
-		body->SetOriginAndAxis( tr.endpos, axis );
-		body->SetLinearVelocity( ( grav.LengthSqr() > 1.0e-4f ) ? grav : -normal );
+		body->SetOriginAndAxisNoLink( tr.endpos, axis );
+		body->SetLinearVelocity( vec3_zero );
 		body->SetWorldAngularVelocity( vec3_zero );
-		body->EvaluateContacts();
 		body->PutToRest();
 
 		rec.supportEntity = tr.c.entityNum;
@@ -542,10 +550,10 @@ bool SJ_StepLightRigidBody( idEntity* owner, idPhysics_RigidBody* body, int time
 		slideVel += remGrav;
 	}
 	angVel *= 0.5f;
-	body->SetOriginAndAxis( tr.endpos, axis );
+	body->SetOriginAndAxisNoLink( tr.endpos, axis );
 	body->SetLinearVelocity( slideVel );
 	body->SetWorldAngularVelocity( angVel );
-	if( !gameLocal.clip.GetWorldBounds().IntersectsBounds( body->GetAbsBounds() ) )
+	if( SJ_IsOutsideWorldBounds( clipModel, tr.endpos, axis ) )
 	{
 		body->PutToRest();
 	}

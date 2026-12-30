@@ -32,16 +32,58 @@ struct sjStandingSupportRecord_t
 	bool isAI;
 };
 
+struct sjFailedEscapeRecord_t
+{
+	int entityNum;
+	idVec3 origin;
+	uint64 overlapHash;
+};
+
 idList<sjPushTouchRecord_t> sjPushTouches;
 idList<sjStandingSupportRecord_t> sjStandingSupports;
+idList<sjFailedEscapeRecord_t> sjFailedEscapes;
+bool sjPlayerRideBlocked[MAX_CLIENTS];
 bool sjPlayerPushIntercepted = false;
+
+uint64 SJ_HashOverlapClips( const idList<idClipModel*>& clips )
+{
+	uint64 h = 14695981039346656037ULL;
+	auto mix = [&h]( uint64 v )
+	{
+		h ^= v;
+		h *= 1099511628211ULL;
+	};
+	for( int i = 0; i < clips.Num(); ++i )
+	{
+		const idClipModel* cm = clips[i];
+		if( cm == NULL ) continue;
+		const idEntity* e = cm->GetEntity();
+		mix( uint64( e ? e->entityNumber : -1 ) );
+		const idVec3& o = cm->GetOrigin();
+		mix( uint64( uint32( idMath::Ftoi( o.x * 16.0f ) ) ) );
+		mix( uint64( uint32( idMath::Ftoi( o.y * 16.0f ) ) ) );
+		mix( uint64( uint32( idMath::Ftoi( o.z * 16.0f ) ) ) );
+		const idMat3& a = cm->GetAxis();
+		mix( uint64( uint32( idMath::Ftoi( a[0].x * 1024.0f ) ) ) );
+		mix( uint64( uint32( idMath::Ftoi( a[1].y * 1024.0f ) ) ) );
+		mix( uint64( uint32( idMath::Ftoi( a[2].z * 1024.0f ) ) ) );
+	}
+	return h;
+}
 }
 
 void SJ_ResetPlayerBridgeState()
 {
 	sjPushTouches.Clear();
 	sjStandingSupports.Clear();
+	sjFailedEscapes.Clear();
+	memset( sjPlayerRideBlocked, 0, sizeof( sjPlayerRideBlocked ) );
 	sjPlayerPushIntercepted = false;
+}
+
+bool SJ_WasPlayerRideBlockedLastTick( int clientNum )
+{
+	return ( clientNum >= 0 && clientNum < MAX_CLIENTS ) ? sjPlayerRideBlocked[clientNum] : false;
 }
 
 void SJ_ClearPlayerPushIntercepted()
@@ -62,6 +104,12 @@ float SJ_GetPlayerStrengthMod()
 }
 
 bool SJ_InterceptPlayerPush( idEntity* pusher, idEntity* check, const idVec3& pushMove, float& outMass )
+{
+	const idVec3 fallbackPt = ( check != NULL && check->GetPhysics() != NULL ) ? check->GetPhysics()->GetAbsBounds().GetCenter() : vec3_zero;
+	return SJ_InterceptPlayerPush( pusher, check, pushMove, vec3_zero, fallbackPt, outMass );
+}
+
+bool SJ_InterceptPlayerPush( idEntity* pusher, idEntity* check, const idVec3& pushMove, const idVec3& hitNormal, const idVec3& hitPoint, float& outMass )
 {
 	outMass = 0.0f;
 	if( !SJ_RigidBackendActive() || pusher == NULL || check == NULL )
@@ -94,11 +142,28 @@ bool SJ_InterceptPlayerPush( idEntity* pusher, idEntity* check, const idVec3& pu
 	uint64 actorSerial = 0;
 	SJ_LookupEntitySerial( pusher, actorSerial );
 
-	idVec3 pushDir = pushMove;
-	const float moveLen = pushDir.Normalize();
-	if( moveLen <= 1.0e-5f )
+	// FS1-13: project -hitNormal horizontally (falling back to horizontal pushMove on startsolid zero normal; skip pure floor/ceiling).
+	const idVec3 gNorm = pusherPhys->GetGravityNormal();
+	idVec3 pushDir = -hitNormal;
+	if( gNorm.LengthSqr() > 0.25f )
 	{
-		return false;
+		pushDir -= ( pushDir * gNorm ) * gNorm;
+	}
+	if( pushDir.Normalize() <= 0.1f )
+	{
+		if( gNorm.LengthSqr() > 0.25f && idMath::Fabs( hitNormal * gNorm ) >= 0.95f )
+		{
+			return false;
+		}
+		pushDir = pushMove;
+		if( gNorm.LengthSqr() > 0.25f )
+		{
+			pushDir -= ( pushDir * gNorm ) * gNorm;
+		}
+		if( pushDir.Normalize() <= 1.0e-5f )
+		{
+			return false;
+		}
 	}
 
 	const float mProp = Max( 1.0f, checkPhys->GetMass() );
@@ -115,10 +180,18 @@ bool SJ_InterceptPlayerPush( idEntity* pusher, idEntity* check, const idVec3& pu
 
 	const float hz = Max( 1.0f, float( com_engineHz_latched ) );
 	const float dt = 1.0f / hz;
-	const float desiredSpeed = moveLen / dt;
+	const float walkerSpeed = Max( 0.0f, pusherPhys->GetLinearVelocity() * pushDir );
+	const float moveSpeed = Max( 0.0f, ( pushMove * pushDir ) / dt );
+	const float desiredSpeed = Max( walkerSpeed, moveSpeed );
+	if( desiredSpeed <= 1.0e-3f )
+	{
+		return false;
+	}
+
 	const float mWalker = Max( 100.0f, pusherPhys->GetMass() );
 	const float strengthMod = SJ_GetPlayerStrengthMod();
-	const float maxForce = 0.8f * 1066.0f * mWalker * strengthMod;
+	const float gPush = Max( 200.0f, pusherPhys->GetGravity().Length() ); // FS1-10: zero-G-safe gravity scale
+	const float maxForce = 0.8f * gPush * mWalker * strengthMod;
 
 	const bool checkSlowClock = ( check->GetTimeGroup() == TIME_GROUP1 );
 	const unsigned curTick = SJ_GetRigidClockTickForGroup( checkSlowClock );
@@ -155,18 +228,22 @@ bool SJ_InterceptPlayerPush( idEntity* pusher, idEntity* check, const idVec3& pu
 	idVec3 bargeImpulse = vec3_zero;
 	const idBounds propBounds = checkPhys->GetAbsBounds();
 	const idVec3 propCenter = propBounds.GetCenter();
-	idVec3 bargePoint = propCenter;
+	const bool hitPointValid = ( hitPoint != vec3_zero ) && !propBounds.IsCleared() &&
+		( hitPoint - propCenter ).LengthSqr() <= Max( 4096.0f, ( propBounds[1] - propBounds[0] ).LengthSqr() * 2.0f );
+	const idVec3 validHitPt = hitPointValid ? hitPoint : propCenter;
+	// NM-12: 60% off-center lever point for natural doorway/corner pivoting without wild spin.
+	idVec3 bargePoint = propCenter + ( validHitPt - propCenter ) * 0.60f;
+	const float walkerMidZ = pusherPhys->GetAbsBounds().GetCenter().z;
+	bargePoint.z = idMath::ClampFloat( propBounds[0].z, propBounds[1].z, 0.5f * ( propCenter.z + walkerMidZ ) );
+
 	if( firstTouch )
 	{
+		const float propSpeed = checkPhys->GetLinearVelocity() * pushDir;
+		const float relSpeed = idMath::ClampFloat( 0.0f, 400.0f, desiredSpeed - propSpeed );
 		const float reducedMass = ( mWalker * mProp ) / ( mWalker + mProp );
-		const float clampedSpeed = Min( desiredSpeed, 400.0f );
-		const float maxBarge = maxForce * dt * 2.0f;
-		const float bargeMag = Min( reducedMass * clampedSpeed, maxBarge );
+		const float maxBarge = maxForce * 0.06f; // NM-12: tick-rate-invariant impulse ceiling
+		const float bargeMag = Min( 1.10f * reducedMass * relSpeed, maxBarge );
 		bargeImpulse = pushDir * bargeMag;
-
-		// Apply barge at walker torso height clamped inside the prop's vertical bounds near COM.
-		const float walkerMidZ = pusherPhys->GetAbsBounds().GetCenter().z;
-		bargePoint.z = idMath::ClampFloat( propBounds[0].z, propBounds[1].z, 0.5f * ( propCenter.z + walkerMidZ ) );
 	}
 
 	sjActorPush_t push = {};
@@ -177,9 +254,11 @@ bool SJ_InterceptPlayerPush( idEntity* pusher, idEntity* check, const idVec3& pu
 		push.dir[i] = pushDir[i];
 		push.bargeImpulse[i] = bargeImpulse[i];
 		push.bargePoint[i] = bargePoint[i];
+		push.pushPoint[i] = bargePoint[i];
 	}
 	push.desiredSpeed = desiredSpeed;
 	push.maxForce = maxForce;
+	push.hasPushPoint = true;
 
 	if( !SJ_QueueActorPush( generation, push ) )
 	{
@@ -261,6 +340,7 @@ void SJ_QueueActorStandingWeight( idEntity* actor, idEntity* support, const idVe
 	}
 
 	bool shouldWake = wakeSupport;
+	bool supportAsleep = false;
 	if( foundIdx >= 0 )
 	{
 		sjStandingSupportRecord_t& rec = sjStandingSupports[foundIdx];
@@ -278,10 +358,22 @@ void SJ_QueueActorStandingWeight( idEntity* actor, idEntity* support, const idVe
 		{
 			shouldWake = true;
 		}
+		if( !shouldWake )
+		{
+			bool qAsleep = false;
+			if( SJ_QueryEntityAsleep( support, qAsleep ) )
+			{
+				supportAsleep = qAsleep;
+			}
+		}
 		rec.supportSpawnId = curSupport;
 		rec.actorEntityNum = actor->entityNumber;
 		rec.supportEntityNum = support->entityNumber;
-		rec.lastGroundOrigin = curOrigin;
+		// NM-10: only advance lastGroundOrigin anchor when waking or support is awake so 120 Hz / crouch-walk accumulates >= 1 u.
+		if( shouldWake || !supportAsleep )
+		{
+			rec.lastGroundOrigin = curOrigin;
+		}
 		rec.lastContactPoint = contactPoint;
 		rec.lastWeightForce = weightForce;
 		rec.lastTick = curTick;
@@ -306,13 +398,9 @@ void SJ_QueueActorStandingWeight( idEntity* actor, idEntity* support, const idVe
 	}
 
 	// Preserve idle-sleep short-circuit when standing still on an already-sleeping support.
-	if( !shouldWake )
+	if( !shouldWake && supportAsleep )
 	{
-		bool asleep = false;
-		if( SJ_QueryEntityAsleep( support, asleep ) && asleep )
-		{
-			return;
-		}
+		return;
 	}
 
 	sjActorWeight_t weight = {};
@@ -496,6 +584,7 @@ void SJ_NotifyPropMovedForActors( idEntity* prop, const idVec3& oldOrigin, const
 		{
 			propPhys->EnableClip();
 		}
+		sjPlayerRideBlocked[i] = ( tr.fraction < 1.0f );
 		const idVec3 targetPos = tr.endpos;
 
 		if( ( targetPos - playerOrigin ).LengthSqr() > 1.0e-8f )
@@ -546,15 +635,19 @@ void SJ_NotifyPropMovedForActors( idEntity* prop, const idVec3& oldOrigin, const
 
 void SJ_PostStepPlayerBridge()
 {
+	SJ_PostStepPlayerBridgeWithContacts( NULL, 0 );
+}
+
+void SJ_PostStepPlayerBridgeWithContacts( const sjContactedActor_t* contactedActors, int numContacted )
+{
 	if( !SJ_RigidBackendActive() )
 	{
 		return;
 	}
 
-	static const float kEscapeDistances[] = { 1.0f, 2.0f, 4.0f, 8.0f, 12.0f, 16.0f };
+	static const float kEscapeDistances[] = { 0.0625f, 0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f, 12.0f, 16.0f };
 	static const idVec3 kEscapeDirs[] =
 	{
-		idVec3( 0.0f, 0.0f, 1.0f ),
 		idVec3( 1.0f, 0.0f, 0.0f ),
 		idVec3( -1.0f, 0.0f, 0.0f ),
 		idVec3( 0.0f, 1.0f, 0.0f ),
@@ -563,46 +656,60 @@ void SJ_PostStepPlayerBridge()
 		idVec3( -0.70710678f, 0.70710678f, 0.0f ),
 		idVec3( 0.70710678f, -0.70710678f, 0.0f ),
 		idVec3( -0.70710678f, -0.70710678f, 0.0f ),
+		idVec3( 0.0f, 0.0f, 1.0f ),
 		idVec3( 0.70710678f, 0.0f, 0.70710678f ),
 		idVec3( -0.70710678f, 0.0f, 0.70710678f ),
 		idVec3( 0.0f, 0.70710678f, 0.70710678f ),
 		idVec3( 0.0f, -0.70710678f, 0.70710678f )
 	};
 
-	const int maxClients = Min( gameLocal.numClients, MAX_CLIENTS );
-	for( int i = 0; i < maxClients; ++i )
+	auto clearFailedCache = []( int entNum )
 	{
-		idEntity* ent = gameLocal.entities[i];
-		if( ent == NULL || !ent->IsType( idPlayer::Type ) || ent->health <= 0 || ent->GetBindMaster() != NULL )
+		for( int f = sjFailedEscapes.Num() - 1; f >= 0; --f )
 		{
-			continue;
+			if( sjFailedEscapes[f].entityNum == entNum )
+			{
+				sjFailedEscapes.RemoveIndexFast( f );
+			}
 		}
-		idPlayer* player = static_cast<idPlayer*>( ent );
-		if( player->noclip || player->spectating )
+	};
+
+	auto depenetrateActor = [&]( idEntity* ent, const idVec3& rawPushOutNormal )
+	{
+		if( ent == NULL || !ent->IsType( idActor::Type ) || ent->health <= 0 || ent->GetBindMaster() != NULL )
 		{
-			continue;
+			return;
 		}
-		idPhysics* phys = player->GetPhysics();
-		if( phys == NULL || !phys->IsType( idPhysics_Player::Type ) )
+		if( ent->IsType( idPlayer::Type ) )
 		{
-			continue;
+			const idPlayer* player = static_cast<const idPlayer*>( ent );
+			if( player->noclip || player->spectating )
+			{
+				return;
+			}
 		}
-		idPhysics_Player* playerPhys = static_cast<idPhysics_Player*>( phys );
-		idClipModel* clipModel = playerPhys->GetClipModel();
+		idPhysics* phys = ent->GetPhysics();
+		if( phys == NULL || !phys->IsType( idPhysics_Actor::Type ) )
+		{
+			return;
+		}
+		idPhysics_Actor* actorPhys = static_cast<idPhysics_Actor*>( phys );
+		idClipModel* clipModel = actorPhys->GetClipModel();
 		if( clipModel == NULL || !clipModel->IsLinked() || !clipModel->IsEnabled() )
 		{
-			continue;
+			return;
 		}
 
-		const int mask = playerPhys->GetClipMask();
-		const idVec3 origin = playerPhys->GetOrigin();
+		const int mask = actorPhys->GetClipMask();
+		const idVec3 origin = actorPhys->GetOrigin();
 		const idMat3 axis = clipModel->GetAxis();
-		if( ( gameLocal.clip.Contents( origin, clipModel, axis, mask, player ) & mask ) == 0 )
+		if( ( gameLocal.clip.Contents( origin, clipModel, axis, mask, ent ) & mask ) == 0 )
 		{
-			continue;
+			clearFailedCache( ent->entityNumber );
+			return;
 		}
 
-		// Gather only the UsesSunkJolt() rigid clip(s) overlapping the player's hull at origin.
+		// Gather only the UsesSunkJolt() rigid clip(s) overlapping the actor's hull at origin.
 		idScratchScope scratch( "SJ_PostStepPlayerBridge" );
 		idClipModel** touchingClips = scratch.Alloc<idClipModel*>( MAX_GENTITIES );
 		const int numTouching = gameLocal.clip.ClipModelsTouchingBounds( clipModel->GetAbsBounds(), mask, touchingClips, MAX_GENTITIES );
@@ -617,7 +724,7 @@ void SJ_PostStepPlayerBridge()
 				continue;
 			}
 			idEntity* cmEnt = cm->GetEntity();
-			if( cmEnt == NULL || cmEnt == player )
+			if( cmEnt == NULL || cmEnt == ent )
 			{
 				continue;
 			}
@@ -635,47 +742,147 @@ void SJ_PostStepPlayerBridge()
 
 		if( overlappingSJClips.Num() == 0 )
 		{
-			continue;
+			clearFailedCache( ent->entityNumber );
+			return;
 		}
 
-		bool escaped = false;
-		for( size_t d = 0; d < sizeof( kEscapeDistances ) / sizeof( kEscapeDistances[0] ) && !escaped; ++d )
+		// FS1-23: skip repeating the escape candidate search if actor & overlapping SJ rigids haven't moved since last failure.
+		const uint64 overlapHash = SJ_HashOverlapClips( overlappingSJClips );
+		for( int f = 0; f < sjFailedEscapes.Num(); ++f )
+		{
+			if( sjFailedEscapes[f].entityNum == ent->entityNumber )
+			{
+				if( sjFailedEscapes[f].overlapHash == overlapHash &&
+					sjFailedEscapes[f].origin.Compare( origin, 1.0e-4f ) )
+				{
+					return;
+				}
+				break;
+			}
+		}
+
+		auto tryCandidate = [&]( const idVec3& cand ) -> bool
+		{
+			if( gameLocal.clip.Contents( cand, clipModel, axis, mask, ent ) != 0 )
+			{
+				return false;
+			}
+			for( int o = 0; o < overlappingSJClips.Num(); ++o )
+			{
+				overlappingSJClips[o]->Disable();
+			}
+			trace_t sweepTr;
+			gameLocal.clip.Translation( sweepTr, origin, cand, clipModel, axis, mask, ent );
+			for( int o = 0; o < overlappingSJClips.Num(); ++o )
+			{
+				overlappingSJClips[o]->Enable();
+			}
+			if( sweepTr.fraction < 1.0f )
+			{
+				return false;
+			}
+			if( gameLocal.clip.Contents( cand, clipModel, axis, mask, ent ) != 0 )
+			{
+				return false;
+			}
+			actorPhys->SetOrigin( cand );
+			ent->UpdateVisuals();
+			clearFailedCache( ent->entityNumber );
+			return true;
+		};
+
+		// FS1-16: probe sub-unit micro-steps along the contact normal first (and its horizontal projection).
+		idVec3 pushDir = rawPushOutNormal;
+		if( pushDir.Normalize() > 1.0e-4f )
+		{
+			idVec3 horizDir = pushDir;
+			const idVec3 gNorm = actorPhys->GetGravityNormal();
+			if( gNorm.LengthSqr() > 0.25f )
+			{
+				horizDir -= ( horizDir * gNorm ) * gNorm;
+			}
+			const bool hasHoriz = ( horizDir.Normalize() > 0.1f && !horizDir.Compare( pushDir, 0.05f ) );
+			for( size_t d = 0; d < sizeof( kEscapeDistances ) / sizeof( kEscapeDistances[0] ); ++d )
+			{
+				const float dist = kEscapeDistances[d];
+				if( tryCandidate( origin + pushDir * dist ) )
+				{
+					return;
+				}
+				if( hasHoriz && tryCandidate( origin + horizDir * dist ) )
+				{
+					return;
+				}
+			}
+		}
+
+		// Fallback to full direction grid (allow -Z only when airborne).
+		const bool allowDown = !actorPhys->HasGroundContacts();
+		for( size_t d = 0; d < sizeof( kEscapeDistances ) / sizeof( kEscapeDistances[0] ); ++d )
 		{
 			const float dist = kEscapeDistances[d];
 			for( size_t k = 0; k < sizeof( kEscapeDirs ) / sizeof( kEscapeDirs[0] ); ++k )
 			{
-				const idVec3 cand = origin + kEscapeDirs[k] * dist;
-				// Candidate must be completely clear of all clips (including overlapping SJ rigids and playerclip).
-				if( gameLocal.clip.Contents( cand, clipModel, axis, mask, player ) != 0 )
+				if( tryCandidate( origin + kEscapeDirs[k] * dist ) )
 				{
-					continue;
+					return;
 				}
-				// Temporarily disable ONLY the overlapping SJ rigid clips and sweep the full player hull
-				// from origin to cand so depenetration can never cross a door, railing, static prop, or playerclip.
-				for( int o = 0; o < overlappingSJClips.Num(); ++o )
-				{
-					overlappingSJClips[o]->Disable();
-				}
-				trace_t sweepTr;
-				gameLocal.clip.Translation( sweepTr, origin, cand, clipModel, axis, mask, player );
-				for( int o = 0; o < overlappingSJClips.Num(); ++o )
-				{
-					overlappingSJClips[o]->Enable();
-				}
-				if( sweepTr.fraction < 1.0f )
-				{
-					continue;
-				}
-				if( gameLocal.clip.Contents( cand, clipModel, axis, mask, player ) != 0 )
-				{
-					continue;
-				}
+			}
+			if( allowDown && tryCandidate( origin + idVec3( 0.0f, 0.0f, -dist ) ) )
+			{
+				return;
+			}
+		}
 
-				playerPhys->SetOrigin( cand );
-				player->UpdateVisuals();
-				escaped = true;
+		// Record failed escape state to avoid repeating 100+ clip probes every tick while wedged.
+		for( int f = 0; f < sjFailedEscapes.Num(); ++f )
+		{
+			if( sjFailedEscapes[f].entityNum == ent->entityNumber )
+			{
+				sjFailedEscapes[f].origin = origin;
+				sjFailedEscapes[f].overlapHash = overlapHash;
+				return;
+			}
+		}
+		sjFailedEscapeRecord_t rec;
+		rec.entityNum = ent->entityNumber;
+		rec.origin = origin;
+		rec.overlapHash = overlapHash;
+		sjFailedEscapes.Append( rec );
+	};
+
+	const int maxClients = Min( gameLocal.numClients, MAX_CLIENTS );
+	for( int i = 0; i < maxClients; ++i )
+	{
+		idEntity* ent = gameLocal.entities[i];
+		if( ent == NULL || !ent->IsType( idPlayer::Type ) )
+		{
+			continue;
+		}
+		idVec3 pushOut = vec3_zero;
+		for( int c = 0; c < numContacted; ++c )
+		{
+			if( contactedActors[c].entityNum == i )
+			{
+				pushOut = contactedActors[c].pushOutNormal;
 				break;
 			}
+		}
+		depenetrateActor( ent, pushOut );
+	}
+
+	// FS1-16: also depenetrate contacted non-player live AI actors (zero cost for non-contacted AI).
+	for( int c = 0; c < numContacted; ++c )
+	{
+		const int entNum = contactedActors[c].entityNum;
+		if( entNum < maxClients || entNum >= ENTITYNUM_WORLD )
+		{
+			continue;
+		}
+		idEntity* ent = gameLocal.entities[entNum];
+		if( ent != NULL && ent->IsType( idActor::Type ) && !ent->IsType( idPlayer::Type ) )
+		{
+			depenetrateActor( ent, contactedActors[c].pushOutNormal );
 		}
 	}
 }

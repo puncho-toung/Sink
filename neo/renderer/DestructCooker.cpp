@@ -526,7 +526,8 @@ bool ClipPolyhedronByHalfSpace( convexPoly_t& poly, const idPlane& bisectorPlane
 	}
 
 	// Build exact cap winding on bisectorPlane by clipping against all existing poly faces.
-	const float halfExtent = Max( 1024.0f, ( poly.bounds[ 1 ] - poly.bounds[ 0 ] ).Length() * 4.0f );
+	// NB-7: Include distance from origin so brushes > 1024u from (0,0,0) always lie inside the base winding.
+	const float halfExtent = Max( 1024.0f, poly.bounds.GetCenter().Length() + ( poly.bounds[ 1 ] - poly.bounds[ 0 ] ).Length() * 4.0f );
 	idWinding capW;
 	capW.BaseForPlane( bisectorPlane, halfExtent );
 	for( size_t f = 0; f < poly.faces.size(); ++f )
@@ -930,7 +931,9 @@ bool RebuildPolyDroppingFace( const convexPoly_t& src, size_t dropFaceIdx, conve
 	{
 		return false;
 	}
-	const float clipHalfExtent = Max( 2048.0f, ( src.bounds[ 1 ] - src.bounds[ 0 ] ).Length() * 8.0f );
+	// NB-7: Keep base winding enclosing src regardless of distance from world origin, and test unbounded vertices relative to localHalfExtent.
+	const float localHalfExtent = Max( 2048.0f, ( src.bounds[ 1 ] - src.bounds[ 0 ] ).Length() * 8.0f );
+	const float clipHalfExtent = src.bounds.GetCenter().Length() + localHalfExtent;
 	outPoly.origBrushIdx = src.origBrushIdx;
 	outPoly.authoredSeedIdx = src.authoredSeedIdx;
 	outPoly.faces.clear();
@@ -964,7 +967,7 @@ bool RebuildPolyDroppingFace( const convexPoly_t& src, size_t dropFaceIdx, conve
 		// Reject unbounded polygons (vertices still sitting on the base winding boundary).
 		for( int p = 0; p < w.GetNumPoints(); ++p )
 		{
-			if( ( w[ p ].ToVec3() - src.bounds.GetCenter() ).Length() > clipHalfExtent * 0.5f )
+			if( ( w[ p ].ToVec3() - src.bounds.GetCenter() ).Length() > localHalfExtent * 0.5f )
 			{
 				return false;
 			}
@@ -2659,7 +2662,7 @@ void Destruct_CookMap( const idMapFile* mapFile, idList<destructObject_t>& outOb
 	for( int e = 1; e < mapFile->GetNumEntities(); ++e )
 	{
 		const idMapEntity* ent = mapFile->GetEntity( e );
-		if( ent == NULL || idStr::Icmp( ent->epairs.GetString( "classname", "" ), "func_destruct" ) != 0 )
+		if( ent == NULL || !idDeclEntityDef::IsDestructClass( ent->epairs.GetString( "classname", "" ) ) )
 		{
 			continue;
 		}
@@ -2669,7 +2672,6 @@ void Destruct_CookMap( const idMapFile* mapFile, idList<destructObject_t>& outOb
 		{
 			continue;
 		}
-		const idVec3 entOrig = ent->epairs.GetVector( "origin", "0 0 0" );
 		for( int p = 0; p < ent->GetNumPrimitives(); ++p )
 		{
 			const idMapPrimitive* prim = ent->GetPrimitive( p );
@@ -2678,9 +2680,9 @@ void Destruct_CookMap( const idMapFile* mapFile, idList<destructObject_t>& outOb
 				continue;
 			}
 			convexPoly_t poly;
+			// NB-8: ExtractBrushPolyhedron(..., vec3_zero, ...) already translates sideOrigin into world space.
 			if( ExtractBrushPolyhedron( static_cast<const idMapBrush*>( prim ), 0u, vec3_zero, poly ) )
 			{
-				poly.bounds.TranslateSelf( entOrig );
 				destructUnionBounds.AddBounds( poly.bounds );
 				needWorldAnchors = true;
 			}
@@ -2725,7 +2727,7 @@ void Destruct_CookMap( const idMapFile* mapFile, idList<destructObject_t>& outOb
 	for( int e = 1; e < mapFile->GetNumEntities(); ++e )
 	{
 		const idMapEntity* ent = mapFile->GetEntity( e );
-		if( ent == NULL || idStr::Icmp( ent->epairs.GetString( "classname", "" ), "func_destruct" ) != 0 )
+		if( ent == NULL || !idDeclEntityDef::IsDestructClass( ent->epairs.GetString( "classname", "" ) ) )
 		{
 			continue;
 		}

@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Misc.h"
+#include "FluidContainer.h"
 #include "physics/Physics_SJPlayer.h"
 
 #define MAX_DRAG_TRACE_DISTANCE			384.0f
@@ -363,7 +364,8 @@ void idGrabber::StartDrag( idEntity* grabEnt, int id )
 		// Keep real gravity enabled and drive the body with the weighted Jolt carry servo.
 		const idVec3 targetPos = thePlayer->firstPersonViewOrigin + localPlayerPoint * thePlayer->firstPersonViewAxis;
 		const float carrierMass = Max( 100.0f, thePlayer->GetPhysics()->GetMass() );
-		SJ_SetEntityCarryDrive( grabEnt, targetPos, thePlayer->firstPersonViewAxis, carrierMass, SJ_GetPlayerStrengthMod() );
+		const idVec3 carrierVel = ( thePlayer->GetPhysics() != NULL ) ? thePlayer->GetPhysics()->GetLinearVelocity() : vec3_origin;
+		SJ_SetEntityCarryDrive( grabEnt, targetPos, thePlayer->firstPersonViewAxis, carrierMass, SJ_GetPlayerStrengthMod(), carrierVel );
 		drag.Init( g_grabberDamping.GetFloat() );
 		drag.SetPhysics( phys, clipModelId, targetPos );
 	}
@@ -418,152 +420,185 @@ void idGrabber::StopDrag( bool dropOnly )
 			SJ_ClearEntityCarryDrive( ent );
 		}
 
-		// Restore Gravity
-		ent->GetPhysics()->SetGravity( saveGravity );
-
-		// Move the object back to the slow group (helltime)
-		ent->SetTimeGroup( TIME_GROUP1 );	//puncho - P2b.2.1a
-
-		if( holdingAF )
+		// NB-11: Do not call SetGravity/SetLinearVelocity/ApplyImpulse on hidden or shattered inert entities
+		// (SetLinearVelocity calls Activate(), which would reactivate shattered idFluidContainer physics).
+		const bool inertOrHidden = ent->IsHidden() ||
+			( ent->IsType( idFluidContainer::Type ) && static_cast<idFluidContainer*>( ent )->IsShattered() );
+		if( inertOrHidden )
 		{
-			idAFEntity_Gibbable* af = static_cast<idAFEntity_Gibbable*>( ent );
+			ent->SetTimeGroup( TIME_GROUP1 );
+			drag.SetPhysics( NULL, 0, vec3_origin );
+		}
+		else
+		{
+			// Restore Gravity
+			ent->GetPhysics()->SetGravity( saveGravity );
 
-			if( grabbableAI( ent->spawnArgs.GetString( "classname" ) ) )
+			// Move the object back to the slow group (helltime)
+			ent->SetTimeGroup( TIME_GROUP1 );	//puncho - P2b.2.1a
+
+			if( holdingAF )
 			{
-				idAI* aiEnt = static_cast<idAI*>( ent );
+				idAFEntity_Gibbable* af = static_cast<idAFEntity_Gibbable*>( ent );
 
-				if( idEntity::MayDamageHere( aiEnt ) )	//puncho - MP-C7 (P0-M2): a dropped monster dies on the server only
+				if( grabbableAI( ent->spawnArgs.GetString( "classname" ) ) )
 				{
-					aiEnt->Damage( thePlayer, thePlayer, vec3_origin, "damage_suicide", 1.0f, INVALID_JOINT );
-				}
-			}
+					idAI* aiEnt = static_cast<idAI*>( ent );
 
-			if( !dragEnt.IsValid() )
-			{
-				if( thePlayer != NULL )
-				{
-					thePlayer->StartSoundShader( declManager->FindSound( dropOnly ? "grabber_maindrop" : "grabber_release" ), SND_CHANNEL_WEAPON, 0, false, NULL );
+					if( idEntity::MayDamageHere( aiEnt ) )	//puncho - MP-C7 (P0-M2): a dropped monster dies on the server only
+					{
+						aiEnt->Damage( thePlayer, thePlayer, vec3_origin, "damage_suicide", 1.0f, INVALID_JOINT );
+					}
 				}
-				drag.SetPhysics( NULL, 0, vec3_origin );
-				if( warpId != -1 )
+
+				if( !dragEnt.IsValid() )
 				{
 					if( thePlayer != NULL )
 					{
-						thePlayer->playerView.FreeWarp( warpId );
+						thePlayer->StartSoundShader( declManager->FindSound( dropOnly ? "grabber_maindrop" : "grabber_release" ), SND_CHANNEL_WEAPON, 0, false, NULL );
 					}
-					warpId = -1;
+					drag.SetPhysics( NULL, 0, vec3_origin );
+					if( warpId != -1 )
+					{
+						if( thePlayer != NULL )
+						{
+							thePlayer->playerView.FreeWarp( warpId );
+						}
+						warpId = -1;
+					}
+					holdingAF = false;
+					lastFiredTime = gameLocal.time;
+					dragEnt = NULL;
+					endTime = 0;
+					return;
 				}
-				holdingAF = false;
-				lastFiredTime = gameLocal.time;
-				dragEnt = NULL;
-				endTime = 0;
-				return;
-			}
 
-			af->SetThrown( !dropOnly );
+				af->SetThrown( !dropOnly );
 
-			// Reset timers so that it isn't forcibly put to rest in mid-air
-			idPhysics* heldPhys = af->GetPhysics();
-			if( heldPhys != NULL )
-			{
-				heldPhys->PutToRest();
-				heldPhys->Activate();
-				if( heldPhys->IsType( idPhysics_AF::Type ) )
+				// Reset timers so that it isn't forcibly put to rest in mid-air
+				idPhysics* heldPhys = af->GetPhysics();
+				if( heldPhys != NULL )
 				{
-					static_cast<idPhysics_AF*>( heldPhys )->SetTimeScaleRamp( MS2SEC( gameLocal.slow.time ) - 1.5f, MS2SEC( gameLocal.slow.time ) + 1.0f );
+					heldPhys->PutToRest();
+					heldPhys->Activate();
+					if( heldPhys->IsType( idPhysics_AF::Type ) )
+					{
+						static_cast<idPhysics_AF*>( heldPhys )->SetTimeScaleRamp( MS2SEC( gameLocal.slow.time ) - 1.5f, MS2SEC( gameLocal.slow.time ) + 1.0f );
+					}
 				}
 			}
-		}
 
-		bool dropInPlace = false;
-		if( wasSunkJolt )
-		{
-			const idVec3 targetPos = ( thePlayer != NULL )
-				? ( thePlayer->firstPersonViewOrigin + localPlayerPoint * thePlayer->firstPersonViewAxis )
-				: ent->GetPhysics()->GetOrigin();
-			dropInPlace = dropOnly || ( ( ent->GetPhysics()->GetOrigin() - targetPos ).Length() > DRAG_FAIL_LEN * 2.0f );
-		}
-		else
-		{
-			dropInPlace = !ent->IsType( idProjectile::Type ) && ( dropOnly || drag.GetDistanceToGoal() > DRAG_FAIL_LEN );
-		}
-
-		// If the object isn't near its goal, just drop it in place.
-		if( dropInPlace )
-		{
-			ent->GetPhysics()->SetLinearVelocity( vec3_origin );
-			if( thePlayer != NULL )
-			{
-				thePlayer->StartSoundShader( declManager->FindSound( "grabber_maindrop" ), SND_CHANNEL_WEAPON, 0, false, NULL );
-			}
-
-			if( ent->IsType( idExplodingBarrel::Type ) )
-			{
-				idExplodingBarrel* ebarrel = static_cast<idExplodingBarrel*>( ent );
-
-				ebarrel->SetStability( true );
-				ebarrel->StopBurning();
-			}
-		}
-		else
-		{
-			// Shoot the object forward
+			bool dropInPlace = false;
 			if( wasSunkJolt )
 			{
-				const idVec3 throwDir = thePlayer->firstPersonViewAxis[0];
-				const float mass = Max( 1.0f, ent->GetPhysics()->GetMass() );
-				const float maxSpeed = Min( 1000.0f, 11023.1f / mass );
-				ent->GetPhysics()->SetLinearVelocity( throwDir * maxSpeed );
+				const idVec3 targetPos = ( thePlayer != NULL )
+					? ( thePlayer->firstPersonViewOrigin + localPlayerPoint * thePlayer->firstPersonViewAxis )
+					: ent->GetPhysics()->GetOrigin();
+				dropInPlace = dropOnly || ( ( ent->GetPhysics()->GetOrigin() - targetPos ).Length() > DRAG_FAIL_LEN * 2.0f );
 			}
 			else
 			{
-				ent->ApplyImpulse( thePlayer, 0, ent->GetPhysics()->GetOrigin(), thePlayer->firstPersonViewAxis[0] * THROW_SCALE * ent->GetPhysics()->GetMass() );
+				dropInPlace = !ent->IsType( idProjectile::Type ) && ( dropOnly || drag.GetDistanceToGoal() > DRAG_FAIL_LEN );
 			}
-			thePlayer->StartSoundShader( declManager->FindSound( "grabber_release" ), SND_CHANNEL_WEAPON, 0, false, NULL );
 
-			// Orient projectiles away from the player
-			if( ent->IsType( idProjectile::Type ) )
+			// If the object isn't near its goal, just drop it in place.
+			if( dropInPlace )
 			{
-				idPlayer* player = owner.GetEntity();
-				idAngles ang = player->firstPersonViewAxis[0].ToAngles();
-
-				ang.pitch += 90.f;
-				ent->GetPhysics()->SetAxis( ang.ToMat3() );
-				ent->GetPhysics()->SetAngularVelocity( vec3_origin );
-
-				// Restore projectile contents
-				ent->GetPhysics()->SetContents( savedContents );
-				ent->GetPhysics()->SetClipMask( savedClipmask );
-
-				idProjectile* projectile = static_cast< idProjectile* >( ent );
-				if( projectile != NULL )
+				if( wasSunkJolt )
 				{
-					projectile->SetLaunchedFromGrabber( true );
+					// NM-13: preserve gentle clamped velocity on drop instead of slamming to zero and splashing containers.
+					idVec3 curVel = ent->GetPhysics()->GetLinearVelocity();
+					const float spd = curVel.Length();
+					if( spd > 120.0f )
+					{
+						curVel *= ( 120.0f / spd );
+					}
+					ent->GetPhysics()->SetLinearVelocity( curVel );
 				}
-
-			}
-			else if( ent->IsType( idMoveable::Type ) )
-			{
-				// Turn on damage for this object
-				idMoveable* obj = static_cast<idMoveable*>( ent );
-				obj->EnableDamage( true, 2.5f );
-				obj->SetAttacker( thePlayer );
+				else
+				{
+					ent->GetPhysics()->SetLinearVelocity( vec3_origin );
+				}
+				if( thePlayer != NULL )
+				{
+					thePlayer->StartSoundShader( declManager->FindSound( "grabber_maindrop" ), SND_CHANNEL_WEAPON, 0, false, NULL );
+				}
 
 				if( ent->IsType( idExplodingBarrel::Type ) )
 				{
 					idExplodingBarrel* ebarrel = static_cast<idExplodingBarrel*>( ent );
-					ebarrel->SetStability( false );
+
+					ebarrel->SetStability( true );
+					ebarrel->StopBurning();
+				}
+			}
+			else
+			{
+				// Shoot the object forward
+				if( wasSunkJolt )
+				{
+					const idVec3 throwDir = ( thePlayer != NULL ) ? thePlayer->firstPersonViewAxis[0] : idVec3( 1.0f, 0.0f, 0.0f );
+					const float mass = Max( 1.0f, ent->GetPhysics()->GetMass() );
+					// NM-13: scale throw impulse by player strength modifier and inherit forward carrier velocity.
+					const float throwImpulse = 11023.1f * Max( 0.25f, SJ_GetPlayerStrengthMod() );
+					const float throwSpeed = Min( 1000.0f, throwImpulse / mass );
+					const idVec3 carrierVel = ( thePlayer != NULL && thePlayer->GetPhysics() != NULL ) ? thePlayer->GetPhysics()->GetLinearVelocity() : vec3_origin;
+					const float fwdCarry = Max( 0.0f, carrierVel * throwDir );
+					ent->GetPhysics()->SetLinearVelocity( throwDir * Min( 1200.0f, throwSpeed + fwdCarry ) );
+				}
+				else if( thePlayer != NULL )
+				{
+					ent->ApplyImpulse( thePlayer, 0, ent->GetPhysics()->GetOrigin(), thePlayer->firstPersonViewAxis[0] * THROW_SCALE * ent->GetPhysics()->GetMass() );
+				}
+				if( thePlayer != NULL )
+				{
+					thePlayer->StartSoundShader( declManager->FindSound( "grabber_release" ), SND_CHANNEL_WEAPON, 0, false, NULL );
 				}
 
-			}
-			else if( ent->IsType( idMoveableItem::Type ) )
-			{
-				ent->GetPhysics()->SetClipMask( MASK_MONSTERSOLID );
-			}
-		}
+				// Orient projectiles away from the player
+				if( ent->IsType( idProjectile::Type ) )
+				{
+					idPlayer* player = owner.GetEntity();
+					idAngles ang = player->firstPersonViewAxis[0].ToAngles();
 
-		// Remove the Force_Drag's control of the entity
-		drag.SetPhysics( NULL, 0, vec3_origin );
+					ang.pitch += 90.f;
+					ent->GetPhysics()->SetAxis( ang.ToMat3() );
+					ent->GetPhysics()->SetAngularVelocity( vec3_origin );
+
+					// Restore projectile contents
+					ent->GetPhysics()->SetContents( savedContents );
+					ent->GetPhysics()->SetClipMask( savedClipmask );
+
+					idProjectile* projectile = static_cast< idProjectile* >( ent );
+					if( projectile != NULL )
+					{
+						projectile->SetLaunchedFromGrabber( true );
+					}
+
+				}
+				else if( ent->IsType( idMoveable::Type ) )
+				{
+					// Turn on damage for this object
+					idMoveable* obj = static_cast<idMoveable*>( ent );
+					obj->EnableDamage( true, 2.5f );
+					obj->SetAttacker( thePlayer );
+
+					if( ent->IsType( idExplodingBarrel::Type ) )
+					{
+						idExplodingBarrel* ebarrel = static_cast<idExplodingBarrel*>( ent );
+						ebarrel->SetStability( false );
+					}
+
+				}
+				else if( ent->IsType( idMoveableItem::Type ) )
+				{
+					ent->GetPhysics()->SetClipMask( MASK_MONSTERSOLID );
+				}
+			}
+
+			// Remove the Force_Drag's control of the entity
+			drag.SetPhysics( NULL, 0, vec3_origin );
+		}
 	}
 
 	if( warpId != -1 )
@@ -775,8 +810,8 @@ int idGrabber::Update( idPlayer* player, bool hide )
 			}
 		}
 
-		// Shake the object at the end of the hold
-		if( g_grabberEnableShake.GetBool() && !common->IsMultiplayer() )
+		// Shake the object at the end of the hold (non-Jolt uses velocity impulse; Jolt uses gentle positional target jitter below)
+		if( g_grabberEnableShake.GetBool() && !common->IsMultiplayer() && !IsHoldingSunkJolt() )
 		{
 			ApplyShake();
 		}
@@ -787,7 +822,29 @@ int idGrabber::Update( idPlayer* player, bool hide )
 		if( IsHoldingSunkJolt() )
 		{
 			const float carrierMass = Max( 100.0f, player->GetPhysics()->GetMass() );
-			SJ_SetEntityCarryDrive( dragEnt.GetEntity(), goalPos, player->firstPersonViewAxis, carrierMass, SJ_GetPlayerStrengthMod() );
+			const float strengthMod = SJ_GetPlayerStrengthMod();
+			// FS1-5: re-check live mass with 5% hysteresis so mid-carry fluid filling cannot bypass the lift limit.
+			if( !SJ_CanLiftEntity( dragEnt.GetEntity(), carrierMass, strengthMod * 1.05f ) )
+			{
+				StopDrag( true );
+				return 3;
+			}
+
+			// NM-13: gentle positional shake jitter instead of velocity-overwriting impulse.
+			if( g_grabberEnableShake.GetBool() && !common->IsMultiplayer() )
+			{
+				const float holdMs = Max( 1.0f, g_grabberHoldSeconds.GetFloat() * 1000.0f );
+				const float u = 1.0f - float( endTime - gameLocal.time ) / holdMs;
+				if( u >= 0.8f )
+				{
+					shakeForceFlip = !shakeForceFlip;
+					const float jitterAmp = idMath::ClampFloat( 0.0f, 2.5f, ( u - 0.8f ) * 12.5f );
+					goalPos += player->firstPersonViewAxis[2] * ( shakeForceFlip ? jitterAmp : -jitterAmp );
+				}
+			}
+
+			const idVec3 carrierVel = ( player->GetPhysics() != NULL ) ? player->GetPhysics()->GetLinearVelocity() : vec3_origin;
+			SJ_SetEntityCarryDrive( dragEnt.GetEntity(), goalPos, player->firstPersonViewAxis, carrierMass, strengthMod, carrierVel );
 			UpdateBeams();
 
 			if( ( entPhys->GetOrigin() - goalPos ).Length() > DRAG_FAIL_LEN * 2.0f )

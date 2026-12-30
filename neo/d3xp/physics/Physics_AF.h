@@ -1196,6 +1196,13 @@ public:	// common physics interface
 
 	void					SetMaster( idEntity* master, const bool orientated = true );
 
+	bool					Interpolate( const float fraction );
+	void					ResetSnapshotInterpolation();
+
+	static constexpr int	AF_SNAP_MAX_BODIES = 32;
+	static void				WriteCompactSnapshot( idBitMsg& msg, bool atRest, const idVec3* origins, const idMat3* axes, int numBodies );
+	static int				ReadCompactSnapshot( const idBitMsg& msg, bool& outAtRest, idVec3* outOrigins, idQuat* outQuats, int maxBodies );
+
 	void					WriteToSnapshot( idBitMsg& msg ) const;
 	void					ReadFromSnapshot( const idBitMsg& msg );
 
@@ -1256,6 +1263,14 @@ private:
 	// physics state
 	AFPState_t				current;
 	AFPState_t				saved;
+
+	// client snapshot interpolation state (not serialized)
+	idList<idVec3, TAG_IDLIB_LIST_PHYSICS> snapPrevOrigins;
+	idList<idQuat, TAG_IDLIB_LIST_PHYSICS> snapPrevQuats;
+	idList<idVec3, TAG_IDLIB_LIST_PHYSICS> snapNextOrigins;
+	idList<idQuat, TAG_IDLIB_LIST_PHYSICS> snapNextQuats;
+	bool					snapValid;
+	bool					snapAtRest;
 
 	idAFBody* 				masterBody;						// master body
 	idLCP* 					lcp;							// linear complementarity problem solver

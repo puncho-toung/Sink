@@ -34,6 +34,11 @@ public:
 	bool SetVelocity( JPH::PhysicsSystem& physics, unsigned handle, int partIdx, const float linear[3], const float angular[3], bool setLinear, bool setAngular );
 	bool SetGravityFactor( JPH::PhysicsSystem& physics, unsigned handle, float gravityFactor );
 	bool SetHeld( JPH::PhysicsSystem& physics, unsigned handle, bool held );
+	bool GetDefPartMasses( unsigned defIndex, float* outMassesLb, unsigned maxParts, unsigned& outCount ) const;
+	bool SetPartMass( JPH::PhysicsSystem& physics, unsigned handle, int partIdx, float massLb );
+	void ApplyFluidBuoyancy( JPH::PhysicsSystem& physics, sjFluidQueryFn_t fluidQueryFn, void* fluidQueryUser, JPH::Vec3Arg defaultGravitySI, float dt );
+	void WakeSleepingInFluid( JPH::PhysicsSystem& physics, sjFluidQueryFn_t fluidQueryFn, void* fluidQueryUser );
+	void SeedFluidSleepState( const JPH::PhysicsSystem& physics, sjFluidQueryFn_t fluidQueryFn, void* fluidQueryUser );
 	void PreStep( JPH::PhysicsSystem& physics, float dt );
 	void Publish( const JPH::PhysicsSystem& physics, const idSJColliders& owner, const idSJWorldMesh* ground, bool collectImpacts );
 	void QueryFrame( const JPH::PhysicsSystem& physics, const idSJColliders& owner, const idSJWorldMesh* ground, sjRagdollFrame_t& outFrame );
@@ -54,16 +59,30 @@ private:
 		sjRagdollJointType_t type = SJ_JOINT_FIXED;
 		float viscousDamping = 0.0f;
 		float toneStiffness = 0.0f;
+		float toneTorqueCapNm = 0.0f;
+		float passiveTorqueCapNm = 0.0f;
 	};
 	struct def_t
 	{
 		std::uint64_t defHash = 0;
 		unsigned numParts = 0;
 		bool singleIsland = false;
+		bool selfCollision = true;
 		JPH::Ref<JPH::RagdollSettings> settings;
 		unsigned partToJolt[SJ_RAGDOLL_MAX_PARTS]{};
 		unsigned joltToPart[SJ_RAGDOLL_MAX_PARTS]{};
 		std::vector<jointMotorMeta_t> constraintMeta;
+	};
+	struct alignas( 64 ) ragdollFilter_t
+	{
+		std::uint64_t entityTag = 0;
+		unsigned clipMask = 0;
+		unsigned contents = 0;
+		unsigned generation = 0;
+		bool alive = false;
+		bool selfCollide = true;
+		bool impactEnabled = true;
+		bool activeAtStepStart = false;
 	};
 	struct instance_t
 	{
@@ -86,6 +105,9 @@ private:
 		bool wasActiveBeforeHold = false;
 		bool pendingMoved = false;
 		float lastActiveTime = 0.0f;
+		float lastFluidSurfaceZ = -1.0e30f;
+		float lastFluidVel[3]{ 0.0f, 0.0f, 0.0f };
+		bool hadFluidLastStep = false;
 		JPH::Ref<JPH::Ragdoll> ragdoll;
 		sjRagdollImpact_t pendingImpact{};
 		float pendingImpactScore = 0.0f;
@@ -100,6 +122,7 @@ private:
 	instance_t* FindByHandle( unsigned handle );
 	const instance_t* FindByBody( const JPH::Body& body ) const;
 	instance_t* FindByBodyMutable( const JPH::Body& body );
+	void SyncFilterActive( unsigned slotIdx, bool active );
 	bool IsInstanceActive( const JPH::BodyLockInterfaceNoLock& locks, const instance_t& inst ) const;
 	void ResetPartSleepState( JPH::PhysicsSystem& physics, const instance_t& inst ) const;
 	void WakeNeighborsForRagdoll( JPH::PhysicsSystem& physics, idSJColliders& owner, const instance_t& inst );
@@ -107,6 +130,7 @@ private:
 	std::vector<def_t> defs;
 	std::unordered_map<std::uint64_t, unsigned> defHashMap;
 	std::vector<instance_t> instances;
+	std::vector<ragdollFilter_t> filterTable;
 	std::vector<unsigned> freeSlots;
 	std::unordered_map<unsigned, unsigned> handleToSlot;
 	std::unordered_set<const JPH::Constraint*> ownedConstraints;
@@ -114,9 +138,13 @@ private:
 	unsigned publishedActiveCount = 0;
 	unsigned publishedTotalCount = 0;
 	unsigned liveCount = 0;
+	unsigned heldCount = 0;
 	unsigned nextHandle = 0;
 	JPH::CollisionGroup::GroupID nextGroupID = 0;
 	bool publishedDirty = false;
+	bool anyKnownActive = false;
+	bool anyToneActive = false;
+	bool allPublishedStablyAsleep = false;
 };
 
 class idSJColliders final : private JPH::ContactListener, private JPH::PhysicsStepListener
@@ -127,7 +155,7 @@ public:
 	bool Trace( const sjTraceInput_t& input, unsigned& index, const char*& error );
 	bool Model( const sjMapInput_t& input, JPH::JobSystem* jobs, unsigned& index, const char*& error );
 	bool Compound( unsigned map, const sjCompoundPart_t* parts, unsigned numParts, unsigned& index, const char*& error );
-	sjUpdateResult_t Apply( idSJWorld& world, idSJRuntime& runtime, unsigned map, const sjColliderEdit_t* edits, unsigned count, float hz, const char*& error, sjRigidFrame_t* frame = nullptr );
+	sjUpdateResult_t Apply( idSJWorld& world, idSJRuntime& runtime, unsigned map, const sjColliderEdit_t* edits, unsigned count, float hz, const char*& error, sjRigidFrame_t* frame = nullptr, bool skipPreflight = false );
 	bool Ray( const idSJWorld& world, const float start[3], const float end[3], const sjColliderQuery_t& query, sjColliderHit_t& hit ) const;
 	const sjColliderStats_t& Stats() const { return stats; }
 
@@ -159,6 +187,7 @@ public:
 	const JPH::Shape* FindTraceShape( unsigned map, sjShapeRef_t ref ) const;
 	void ClearRagdolls( JPH::PhysicsSystem& physics ) { ragdolls.Clear( physics ); }
 	void SetFluidQueryCallback( JPH::PhysicsSystem& physics, sjFluidQueryFn_t fn, void* user );
+	void SetFluidQueryStamp( std::uint64_t stamp ) { fluidQueryStamp = stamp; }
 	void SeedFluidSleepState( const JPH::PhysicsSystem& physics );
 	sjUpdateResult_t StepWithRagdolls( idSJWorld& world, idSJRuntime& runtime, unsigned map, const sjColliderEdit_t* edits, unsigned count, float hz, const char*& error, sjRigidFrame_t* frame = nullptr );
 
@@ -208,6 +237,7 @@ private:
 		float lastFluidSurfaceZ = -1.0e30f;
 		float lastFluidVel[3]{ 0.0f, 0.0f, 0.0f };
 		float floatEquilTimer = 0.0f;
+		float carryContactShare = 0.0f;
 		bool hadFluidLastStep = false;
 		bool wakeOnRelease = false;
 		bool reportedAsleep = false;
@@ -216,6 +246,7 @@ private:
 		bool sleepPoseReset = false;
 		bool carried = false;
 		bool compoundEmpty = false;
+		bool movedThisStep = false;
 	};
 	struct pending_t
 	{
@@ -241,9 +272,30 @@ private:
 		JPH::Vec3 normal;
 		float impulse;
 		bool isMover;
+		bool otherDynamic;
+		unsigned otherSlot;
 		std::uint64_t moverSerial;
 		unsigned moverSpawn;
 		JPH::BodyID otherID;
+	};
+	struct crushFace_t
+	{
+		JPH::Vec3 normal;
+		float impulse;
+		bool isMover;
+		bool otherDynamic;
+		unsigned otherSlot;
+		std::uint64_t moverSerial;
+		unsigned moverSpawn;
+		JPH::BodyID otherID;
+	};
+	struct contactSortKey_t
+	{
+		std::uint64_t serial;
+		std::uint64_t otherSerial;
+		float approach;
+		unsigned order;
+		unsigned idx;
 	};
 	struct keyHash_t
 	{
@@ -265,7 +317,12 @@ private:
 	void RemoveCarryEntry( JPH::PhysicsSystem& physics, std::uint64_t rigidSerial );
 	bool ApplyActorActions( JPH::PhysicsSystem& physics, std::vector<JPH::Ref<JPH::Constraint>>& transientConstraints );
 	void Publish( const JPH::PhysicsSystem& physics, sjRigidFrame_t& frame, unsigned substeps );
+	static JPH::ObjectLayer ObjectLayerFor( sjMotion_t motion, bool prescribed )
+	{
+		return motion == SJ_RIGID ? SJ_MOVING : ( motion == SJ_FIXED ? SJ_STATIC : ( prescribed ? SJ_PRESCRIBED : SJ_STATIC ) );
+	}
 	void WakeNeighbors( JPH::PhysicsSystem& physics, const slot_t& s );
+	void WakeNeighborsInBox( JPH::PhysicsSystem& physics, const slot_t& s, const JPH::AABox& bounds );
 	void WakeNeighborsInList( JPH::PhysicsSystem& physics, const slot_t& s, unsigned triggerContents );
 	void WakeRemovedCompoundParts( JPH::PhysicsSystem& physics, const slot_t& s, const compoundAsset_t& comp,
 		std::uint64_t oldEffLo, std::uint64_t oldEffHi, std::uint64_t newEffLo, std::uint64_t newEffHi );
@@ -282,7 +339,7 @@ private:
 	}
 	JPH::RefConst<JPH::MutableCompoundShape> BuildFilteredCompound( const compoundAsset_t& comp, std::uint64_t maskLo, std::uint64_t maskHi, unsigned& outActiveCount ) const;
 	bool DecodeCompoundSubShape( const slot_t& s, const JPH::Shape* bodyShape, JPH::SubShapeID subId, compoundDecoded_t& out ) const;
-	bool PrepareRigid( const sjColliderEdit_t& e, const slot_t* old, pending_t& p ) const;
+	bool PrepareRigid( const sjColliderEdit_t& e, const slot_t* old, pending_t& p, bool skipValidation = false ) const;
 	bool UpdateRigidMassProperties( JPH::PhysicsSystem& physics, slot_t& s, const sjRigidInput_t& r,
 		const JPH::Shape* baseShape, bool shapeChanged, bool activateIfCompound );
 	bool PreflightEdits( const JPH::PhysicsSystem& physics, unsigned map, const sjColliderEdit_t* edits, unsigned count, const char*& error, unsigned& failSlot ) const;
@@ -294,11 +351,17 @@ private:
 	std::vector<unsigned> rigids, customGravity;
 	std::vector<sjRigidPose_t> poses;
 	std::vector<sjRigidContact_t> contacts;
+	std::vector<sjRigidContact_t> contactsRaw;
+	std::vector<contactSortKey_t> contactKeys;
 	std::vector<sjSleepEvent_t> sleepEvents;
 	std::vector<sjCrushEvent_t> crushes;
 	std::vector<crushWitness_t> witnesses;
+	std::vector<crushFace_t> crushFaces;
 	std::vector<unsigned> sleepCandidates;
 	std::vector<unsigned> pendingFloatSleepSlots;
+	std::vector<unsigned> floatReadySlots;
+	std::vector<std::uint32_t> floatReadyBodyIds;
+	std::vector<const JPH::Body*> floatNonReadyActive;
 	std::vector<sjActorPush_t> queuedPushes;
 	std::vector<sjActorWeight_t> queuedWeights;
 	std::vector<carryEntry_t> carryDrives;
@@ -313,9 +376,14 @@ private:
 	JPH::Vec3 defaultGravitySI = JPH::Vec3( 0.0f, 0.0f, -27.0764f );
 	sjFluidQueryFn_t fluidQueryFn = nullptr;
 	void* fluidQueryUser = nullptr;
+	std::uint64_t fluidQueryStamp = 0;
+	std::uint64_t lastWakeFluidStamp = 0;
 	std::uint64_t sleepEventsDropped = 0;
 	float lastHz = 60.0f;
+	unsigned idleSnapBatches = 0;
+	unsigned activeMoversInBatch = 0;
 	bool stepListenerActive = false;
+	bool usePrescribedLayer = false;
 };
 
 #endif

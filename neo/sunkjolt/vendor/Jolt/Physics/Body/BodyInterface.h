@@ -239,6 +239,7 @@ public:
 	///@name Body motion type
 	///@{
 	void						SetMotionType(const BodyID &inBodyID, EMotionType inMotionType, EActivation inActivationMode); ///< @see Body::SetMotionType
+	void						SetMotionTypePreserveSJ(const BodyID &inBodyID, EMotionType inMotionType, EActivation inActivationMode); ///< Switch Dynamic <-> Kinematic for slow-mo hold without purging SJ sleep archive / warm cache
 	EMotionType					GetMotionType(const BodyID &inBodyID) const; ///< @see Body::GetMotionType
 	///@}
 

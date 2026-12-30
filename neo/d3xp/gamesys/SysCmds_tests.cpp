@@ -6435,6 +6435,37 @@ void Cmd_SJContainerTest_f( const idCmdArgs& args )
 		return;
 	}
 
+	// 1b-2. WorldStore ApplyRecordPose -> PutToRest() on nodrop=0 container before first Think() must clear dropToFloor (NB-4)
+	{
+		idDict nodrop0Args = contArgs;
+		nodrop0Args.Set( "nodrop", "0" );
+		nodrop0Args.SetVector( "origin", floorOrigin + idVec3( -36.0f, 36.0f, 18.0f ) );
+		idEntity* wsEnt = NULL;
+		if( !gameLocal.SpawnEntityDef( nodrop0Args, &wsEnt ) || wsEnt == NULL || !wsEnt->IsType( idFluidContainer::Type ) )
+		{
+			trackEntity( wsEnt );
+			cleanupAll();
+			gameLocal.Printf( "sj_containerTest: FAIL (failed to spawn nodrop=0 PutToRest container)\n" );
+			return;
+		}
+		trackEntity( wsEnt );
+		if( wsEnt->GetPhysics() != NULL )
+		{
+			wsEnt->GetPhysics()->PutToRest();
+		}
+		stepTicks( 2, 16 );
+		idPhysics* wsPhys = wsEnt->GetPhysics();
+		if( SJ_RigidBackendActive() && ( wsPhys == NULL || !wsPhys->IsType( idPhysics_RigidBody::Type ) ||
+			!static_cast<idPhysics_RigidBody*>( wsPhys )->UsesSunkJolt() || !SJ_CanLiftEntity( wsEnt, 100.0f, 1.0f ) ) )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_containerTest: FAIL (nodrop=0 PutToRest container froze out of sunkJolt rigid simulation)\n" );
+			return;
+		}
+		wsEnt->PostEventMS( &EV_Remove, 0 );
+		idEvent::ServiceEvents();
+	}
+
 	const int64_t initialQ = container->GetVolumeQ();
 	const idMat3 tilt75Axis = idAngles( 75.0f, 0.0f, 0.0f ).ToMat3();
 	container->SetOrigin( floorOrigin + idVec3( 0.0f, 0.0f, 40.0f ) );
@@ -6789,7 +6820,7 @@ void Cmd_SJContainerTest_f( const idCmdArgs& args )
 	}
 	stepTicks( 2, 16 );
 
-	byte snapBuf[4096];
+	byte snapBuf[MAX_ENTITY_STATE_SIZE];
 	idBitMsg snapMsg;
 	snapMsg.InitWrite( snapBuf, sizeof( snapBuf ) );
 	container->WriteToSnapshot( snapMsg );
@@ -7012,11 +7043,25 @@ void Cmd_SJContainerTest_f( const idCmdArgs& args )
 
 			idBitMsg entAfMsg;
 			entAfMsg.InitWrite( snapBuf, sizeof( snapBuf ) );
+			// Prepend 80-bit (10-byte) simulated entity snapshot header to verify active AF + header fits <= MAX_ENTITY_STATE_SIZE (512 B).
+			entAfMsg.WriteBits( 0, 32 );
+			entAfMsg.WriteBits( 0, 32 );
+			entAfMsg.WriteBits( 0, 16 );
 			genSrc->WriteToSnapshot( entAfMsg );
 			const int entAfWrittenBits = entAfMsg.GetNumBitsWritten();
+			if( entAfMsg.IsOverflowed() || entAfMsg.GetSize() > MAX_ENTITY_STATE_SIZE )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (idAFEntity_Base snapshot exceeded MAX_ENTITY_STATE_SIZE: bytes=%d/%d)\n",
+					entAfMsg.GetSize(), MAX_ENTITY_STATE_SIZE );
+				return;
+			}
 
 			idBitMsg entAfReadMsg( entAfMsg.GetReadData(), entAfMsg.GetSize() );
 			entAfReadMsg.BeginReading();
+			(void)entAfReadMsg.ReadBits( 32 );
+			(void)entAfReadMsg.ReadBits( 32 );
+			(void)entAfReadMsg.ReadBits( 16 );
 			genDst->ReadFromSnapshot( entAfReadMsg );
 			const int entAfReadBits = entAfReadMsg.GetNumBitsRead();
 			genDst->ClientThink( gameLocal.time, 1.0f, false );

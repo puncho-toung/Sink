@@ -86,7 +86,14 @@ void idPhysics_Monster::CheckGround( monsterPState_t& state )
 			groundEnt->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
 			static_cast<idPhysics_RigidBody*>( groundEnt->GetPhysics() )->UsesSunkJolt() )
 		{
-			SJ_QueueActorStandingWeight( self, groundEnt, groundTrace.c.point, gravityVector * mass, false );
+			idVec3 weightPoint = groundTrace.c.point;
+			const idBounds& groundBounds = groundEnt->GetPhysics()->GetAbsBounds();
+			if( !groundBounds.IsCleared() )
+			{
+				weightPoint.x = idMath::ClampFloat( groundBounds[0].x, groundBounds[1].x, state.origin.x );
+				weightPoint.y = idMath::ClampFloat( groundBounds[0].y, groundBounds[1].y, state.origin.y );
+			}
+			SJ_QueueActorStandingWeight( self, groundEnt, weightPoint, gravityVector * mass, false );
 		}
 		else
 		{

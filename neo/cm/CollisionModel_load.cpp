@@ -1570,7 +1570,7 @@ static idMapFile* CM_FoldedTerrainMap( const idMapFile* mapFile, idStr& refusal 
 			mapEnt->MovePrimitivesTo( folded->GetEntity( 0 ) );
 		}
 		else if( mapEnt->GetNumPrimitives() > 0 &&
-				 ( idDeclEntityDef::IsMapOnlyClass( classname ) || idStr::Icmp( classname, "func_destruct" ) == 0 ) )
+				 ( idDeclEntityDef::IsMapOnlyClass( classname ) || idDeclEntityDef::IsDestructClass( classname ) ) )
 		{
 			mapEnt->RemovePrimitiveData();
 		}
@@ -1635,8 +1635,8 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 		for( i = 0; i < sourceMap->GetNumEntities(); i++ )
 		{
 			mapEnt = sourceMap->GetEntity( i );
-			// SJ4-A (R1-m10): func_destruct builds its own runtime clip/compound shapes from DSTR, matching dmap.
-			if( i > 0 && idStr::Icmp( mapEnt->epairs.GetString( "classname" ), "func_destruct" ) == 0 )
+			// SJ4-A (R1-m10): func_destruct (and spawnclass idFuncDestruct defs) builds its own runtime clip/compound shapes from DSTR, matching dmap.
+			if( i > 0 && idDeclEntityDef::IsDestructClass( mapEnt->epairs.GetString( "classname" ) ) )
 			{
 				continue;
 			}

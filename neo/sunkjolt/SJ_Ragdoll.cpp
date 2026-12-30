@@ -222,6 +222,7 @@ Ref<TwoBodyConstraintSettings> BuildJointConstraintSettings( const sjRagdollJoin
 			}
 			h->mLimitsMin = limMin;
 			h->mLimitsMax = limMax;
+			h->mLimitsSpringSettings = SpringSettings( ESpringMode::FrequencyAndDamping, 12.0f, 0.90f );
 			h->mMaxFrictionTorque = 0.0f;
 			h->mMotorSettings = MotorSettings( ESpringMode::MassNormalizedStiffnessAndDamping, outStiff, outDamp );
 			return h.GetPtr();
@@ -342,6 +343,7 @@ bool idSJRagdollManager::RegisterDef( const idSJColliders& owner, unsigned map, 
 	def_t entry{};
 	entry.defHash = def.defHash;
 	entry.numParts = def.numParts;
+	entry.selfCollision = def.selfCollision;
 	if ( def.numParts <= 1u )
 	{
 		entry.singleIsland = true;
@@ -489,10 +491,20 @@ bool idSJRagdollManager::RegisterDef( const idSJColliders& owner, unsigned map, 
 	}
 
 	// Attach joints to mParts[joltChild].mToParent when matching skeleton parent, otherwise mAdditionalConstraints.
+	struct jointCapInput_t
+	{
+		unsigned joltChild = 0;
+		Vec3 anchorSI = Vec3::sZero();
+		float explicitToneCapNm = 0.0f;
+		float explicitPassiveCapNm = 0.0f;
+	};
 	jointMotorMeta_t partMeta[SJ_RAGDOLL_MAX_PARTS]{};
+	jointCapInput_t partCapInput[SJ_RAGDOLL_MAX_PARTS]{};
 	bool hasPartConstraint[SJ_RAGDOLL_MAX_PARTS]{};
 	std::vector<jointMotorMeta_t> additionalMeta;
+	std::vector<jointCapInput_t> additionalCapInput;
 	additionalMeta.reserve( def.numJoints );
+	additionalCapInput.reserve( def.numJoints );
 
 	for ( unsigned k = 0; k < def.numJoints; ++k )
 	{
@@ -508,39 +520,68 @@ bool idSJRagdollManager::RegisterDef( const idSJColliders& owner, unsigned map, 
 			error = "failed to build ragdoll joint settings";
 			return false;
 		}
-		const jointMotorMeta_t meta{ jdef.type, damp, stiff };
+		const jointMotorMeta_t meta{ jdef.type, damp, stiff, 0.0f, 0.0f };
+		const jointCapInput_t capIn{ joltChild, LoadVec3( jdef.anchor ) * SJ_METERS, jdef.toneTorqueCapNm, jdef.passiveTorqueCapNm };
 
 		if ( skeleton->GetJoint( int( joltChild ) ).mParentJointIndex == int( joltParent ) && !hasPartConstraint[joltChild] )
 		{
 			settings->mParts[joltChild].mToParent = cSettings;
 			partMeta[joltChild] = meta;
+			partCapInput[joltChild] = capIn;
 			hasPartConstraint[joltChild] = true;
 		}
 		else
 		{
 			settings->mAdditionalConstraints.emplace_back( int( joltParent ), int( joltChild ), cSettings.GetPtr() );
 			additionalMeta.push_back( meta );
+			additionalCapInput.push_back( capIn );
 		}
 	}
 
 	// Build constraintMeta in exact JPH::Ragdoll::mConstraints order (mParts[0..N-1].mToParent, then mAdditionalConstraints).
+	std::vector<jointCapInput_t> capInputs;
 	entry.constraintMeta.reserve( def.numJoints );
+	capInputs.reserve( def.numJoints );
 	for ( unsigned j = 0; j < def.numParts; ++j )
 	{
 		if ( hasPartConstraint[j] )
 		{
 			entry.constraintMeta.push_back( partMeta[j] );
+			capInputs.push_back( partCapInput[j] );
 		}
 	}
-	for ( const auto& meta : additionalMeta )
+	for ( size_t idx = 0; idx < additionalMeta.size(); ++idx )
 	{
-		entry.constraintMeta.push_back( meta );
+		entry.constraintMeta.push_back( additionalMeta[idx] );
+		capInputs.push_back( additionalCapInput[idx] );
 	}
 
 	if ( !settings->Stabilize() )
 	{
 		error = "ragdoll stabilization failed";
 		return false;
+	}
+
+	// Derive biological per-joint torque caps AFTER Stabilize() using stabilized child masses and lever arms.
+	for ( size_t k = 0; k < entry.constraintMeta.size(); ++k )
+	{
+		jointMotorMeta_t& meta = entry.constraintMeta[k];
+		const jointCapInput_t& capIn = capInputs[k];
+		const RagdollSettings::Part& childPart = settings->mParts[capIn.joltChild];
+		const float childMassKg = std::max( 0.05f, childPart.mMassPropertiesOverride.mMass );
+		const Vec3 childShapeCom = childPart.GetShape() ? childPart.GetShape()->GetCenterOfMass() : Vec3::sZero();
+		const Vec3 childBindComSI = Vec3( childPart.mPosition ) + childPart.mRotation * childShapeCom;
+		const float limbLenM = std::clamp( ( childBindComSI - capIn.anchorSI ).Length(), 0.12f, 0.65f );
+		const float rawToneCap = 1.8f * childMassKg * 9.81f * limbLenM;
+		const float rawPassiveCap = 0.35f * childMassKg * 9.81f * limbLenM;
+		const float maxToneAuto = ( childMassKg <= 50.0f ) ? 110.0f : ( 2.5f * childMassKg * 9.81f * limbLenM );
+		const float maxPassiveAuto = ( childMassKg <= 50.0f ) ? 22.0f : ( 0.50f * childMassKg * 9.81f * limbLenM );
+		meta.toneTorqueCapNm = ( std::isfinite( capIn.explicitToneCapNm ) && capIn.explicitToneCapNm > 0.0f )
+			? capIn.explicitToneCapNm
+			: std::clamp( rawToneCap, 18.0f, maxToneAuto );
+		meta.passiveTorqueCapNm = ( std::isfinite( capIn.explicitPassiveCapNm ) && capIn.explicitPassiveCapNm > 0.0f )
+			? capIn.explicitPassiveCapNm
+			: std::clamp( rawPassiveCap, 4.0f, maxPassiveAuto );
 	}
 	settings->CalculateConstraintPriorities();
 	settings->CalculateBodyIndexToConstraintIndex();
@@ -671,6 +712,7 @@ bool idSJRagdollManager::Create( PhysicsSystem& physics, const sjRagdollCreate_t
 	{
 		slotIdx = unsigned( instances.size() );
 		instances.emplace_back();
+		filterTable.emplace_back();
 	}
 
 	++nextHandle;
@@ -682,6 +724,9 @@ bool idSJRagdollManager::Create( PhysicsSystem& physics, const sjRagdollCreate_t
 
 	auto& bodies = physics.GetBodyInterfaceNoLock();
 	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+	const float initActive = ( std::isfinite( create.initialActiveTime ) && create.initialActiveTime > 0.0f )
+		? create.initialActiveTime
+		: 0.0f;
 
 	// Tag every part body, assign ragdoll sleep profile, and apply initial transforms before broadphase insertion.
 	for ( unsigned j = 0; j < def.numParts; ++j )
@@ -695,7 +740,7 @@ bool idSJRagdollManager::Create( PhysicsSystem& physics, const sjRagdollCreate_t
 			body->SetUserData( tag );
 			MotionProperties* mp = body->GetMotionProperties();
 			mp->mSJ.mSleepProfile = 1;
-			mp->mSJ.mActiveTime = 0.0f;
+			mp->mSJ.mActiveTime = initActive;
 		}
 		if ( create.initialPoses != nullptr )
 		{
@@ -714,7 +759,7 @@ bool idSJRagdollManager::Create( PhysicsSystem& physics, const sjRagdollCreate_t
 		if ( !body ) continue;
 		MotionProperties* mp = body->GetMotionProperties();
 		mp->mSJ.mSleepProfile = 1;
-		mp->mSJ.mActiveTime = 0.0f;
+		mp->mSJ.mActiveTime = initActive;
 		if ( !create.startSleeping && create.initialPoses != nullptr )
 		{
 			body->SetLinearVelocityClamped( LoadVec3( create.initialPoses[callerIdx].linear ) * SJ_METERS );
@@ -729,7 +774,9 @@ bool idSJRagdollManager::Create( PhysicsSystem& physics, const sjRagdollCreate_t
 
 	const float dampScale = ( std::isfinite( create.jointDampingScale ) && create.jointDampingScale >= 0.0f ) ? create.jointDampingScale : 1.0f;
 	const float toneDur = ( std::isfinite( create.toneDurationSec ) && create.toneDurationSec > 0.0f ) ? create.toneDurationSec : 0.0f;
-	const bool toneActive = ( toneDur > 0.0f && !create.startSleeping );
+	const bool toneActive = ( toneDur > 0.0f && !create.startSleeping && initActive < toneDur );
+	const float initU = toneActive ? std::clamp( initActive / toneDur, 0.0f, 1.0f ) : 1.0f;
+	const float initFrac = toneActive ? ( ( 1.0f - initU ) * ( 1.0f - initU ) ) : 0.0f;
 
 	const size_t numConstraints = ragdoll->GetConstraintCount();
 	for ( size_t k = 0; k < numConstraints; ++k )
@@ -739,7 +786,8 @@ bool idSJRagdollManager::Create( PhysicsSystem& physics, const sjRagdollCreate_t
 		if ( k >= def.constraintMeta.size() ) continue;
 		const jointMotorMeta_t& meta = def.constraintMeta[k];
 		const float damp = meta.viscousDamping * dampScale;
-		const float stiff = toneActive ? meta.toneStiffness : 0.0f;
+		const float stiff = toneActive ? ( meta.toneStiffness * initFrac ) : 0.0f;
+		const float torqueCap = meta.passiveTorqueCapNm + ( toneActive ? ( meta.toneTorqueCapNm * initFrac ) : 0.0f );
 		const bool enableMotor = ( stiff > 0.0f || damp > 0.0f );
 
 		if ( c->GetSubType() == EConstraintSubType::SwingTwist )
@@ -748,6 +796,8 @@ bool idSJRagdollManager::Create( PhysicsSystem& physics, const sjRagdollCreate_t
 			st->SetMaxFrictionTorque( 0.0f );
 			st->GetSwingMotorSettings().mSpringSettings = SpringSettings( ESpringMode::MassNormalizedStiffnessAndDamping, stiff, damp );
 			st->GetTwistMotorSettings().mSpringSettings = SpringSettings( ESpringMode::MassNormalizedStiffnessAndDamping, stiff, damp );
+			st->GetSwingMotorSettings().SetTorqueLimit( torqueCap );
+			st->GetTwistMotorSettings().SetTorqueLimit( 0.7f * torqueCap );
 			st->SetTargetAngularVelocityCS( Vec3::sZero() );
 			st->SetTargetOrientationCS( st->GetRotationInConstraintSpace() );
 			st->SetSwingMotorState( enableMotor ? EMotorState::PositionAndVelocity : EMotorState::Off );
@@ -758,6 +808,7 @@ bool idSJRagdollManager::Create( PhysicsSystem& physics, const sjRagdollCreate_t
 			auto* h = static_cast<HingeConstraint*>( c );
 			h->SetMaxFrictionTorque( 0.0f );
 			h->GetMotorSettings().mSpringSettings = SpringSettings( ESpringMode::MassNormalizedStiffnessAndDamping, stiff, damp );
+			h->GetMotorSettings().SetTorqueLimit( torqueCap );
 			h->SetTargetAngularVelocity( 0.0f );
 			h->SetTargetAngle( h->GetCurrentAngle() );
 			h->SetMotorState( enableMotor ? EMotorState::PositionAndVelocity : EMotorState::Off );
@@ -773,7 +824,7 @@ bool idSJRagdollManager::Create( PhysicsSystem& physics, const sjRagdollCreate_t
 	inst.clipMask = create.clipMask;
 	inst.contents = create.contents;
 	inst.toneDurationSec = toneDur;
-	inst.toneElapsed = 0.0f;
+	inst.toneElapsed = initActive;
 	inst.toneActive = toneActive;
 	inst.jointDampingScale = dampScale;
 	inst.impactEnabled = true;
@@ -783,7 +834,10 @@ bool idSJRagdollManager::Create( PhysicsSystem& physics, const sjRagdollCreate_t
 	inst.held = false;
 	inst.wasActiveBeforeHold = false;
 	inst.pendingMoved = false;
-	inst.lastActiveTime = 0.0f;
+	inst.lastActiveTime = initActive;
+	inst.lastFluidSurfaceZ = -1.0e30f;
+	inst.lastFluidVel[0] = inst.lastFluidVel[1] = inst.lastFluidVel[2] = 0.0f;
+	inst.hadFluidLastStep = false;
 	inst.ragdoll = ragdoll;
 	inst.pendingImpact = {};
 	inst.pendingImpactScore = 0.0f;
@@ -796,11 +850,31 @@ bool idSJRagdollManager::Create( PhysicsSystem& physics, const sjRagdollCreate_t
 		inst.savedAngular[i] = Vec3::sZero();
 		inst.savedSJ[i] = {};
 		inst.savedSJ[i].mSleepProfile = 1;
+		inst.savedSJ[i].mActiveTime = initActive;
 	}
+
+	ragdollFilter_t& f = filterTable[slotIdx];
+	f.entityTag = inst.entityTag;
+	f.clipMask = inst.clipMask;
+	f.contents = inst.contents;
+	f.generation = handle;
+	f.alive = true;
+	f.selfCollide = def.selfCollision;
+	f.impactEnabled = inst.impactEnabled;
+	f.activeAtStepStart = inst.activeAtStepStart;
 
 	handleToSlot.emplace( handle, slotIdx );
 	++liveCount;
+	if ( !create.startSleeping )
+	{
+		anyKnownActive = true;
+	}
+	if ( toneActive )
+	{
+		anyToneActive = true;
+	}
 	publishedDirty = true;
+	allPublishedStablyAsleep = false;
 	outHandle = handle;
 	error = nullptr;
 	return true;
@@ -833,6 +907,14 @@ idSJRagdollManager::instance_t* idSJRagdollManager::FindByBodyMutable( const Bod
 	if ( slotPlus1 == 0 || slotPlus1 > instances.size() ) return nullptr;
 	instance_t& inst = instances[size_t( slotPlus1 - 1 )];
 	return inst.alive ? &inst : nullptr;
+}
+
+void idSJRagdollManager::SyncFilterActive( unsigned slotIdx, bool active )
+{
+	if ( slotIdx < filterTable.size() )
+	{
+		filterTable[slotIdx].activeAtStepStart = active;
+	}
 }
 
 bool idSJRagdollManager::IsInstanceActive( const BodyLockInterfaceNoLock& locks, const instance_t& inst ) const
@@ -947,6 +1029,7 @@ void idSJRagdollManager::Destroy( PhysicsSystem& physics, idSJColliders& owner, 
 		inst.ragdoll = nullptr;
 	}
 
+	if ( inst.held && heldCount > 0 ) --heldCount;
 	inst.alive = false;
 	inst.handle = 0;
 	inst.numParts = 0;
@@ -955,11 +1038,26 @@ void idSJRagdollManager::Destroy( PhysicsSystem& physics, idSJColliders& owner, 
 	inst.held = false;
 	inst.wasActiveBeforeHold = false;
 	inst.pendingMoved = false;
+	inst.lastFluidSurfaceZ = -1.0e30f;
+	inst.lastFluidVel[0] = inst.lastFluidVel[1] = inst.lastFluidVel[2] = 0.0f;
+	inst.hadFluidLastStep = false;
 	inst.pendingImpact = {};
 	inst.pendingImpactScore = 0.0f;
+	if ( slotIdx < filterTable.size() )
+	{
+		filterTable[slotIdx].alive = false;
+		filterTable[slotIdx].activeAtStepStart = false;
+	}
 	freeSlots.push_back( slotIdx );
 	if ( liveCount > 0 ) --liveCount;
+	if ( liveCount == 0 )
+	{
+		anyKnownActive = false;
+		anyToneActive = false;
+		heldCount = 0;
+	}
 	publishedDirty = true;
+	allPublishedStablyAsleep = false;
 }
 
 bool idSJRagdollManager::SetPose( PhysicsSystem& physics, idSJColliders& owner, unsigned handle, const sjRagdollPartPose_t* poses, unsigned numParts, bool wake )
@@ -1067,8 +1165,15 @@ bool idSJRagdollManager::SetPose( PhysicsSystem& physics, idSJColliders& owner, 
 		}
 	}
 
+	const unsigned slotIdx = unsigned( inst - instances.data() );
+	SyncFilterActive( slotIdx, inst->activeAtStepStart );
+	if ( inst->activeAtStepStart )
+	{
+		anyKnownActive = true;
+	}
 	inst->wasPublishedSleeping = false;
 	publishedDirty = true;
+	allPublishedStablyAsleep = false;
 	return true;
 }
 
@@ -1264,9 +1369,12 @@ bool idSJRagdollManager::QueueImpulse( PhysicsSystem& physics, unsigned handle, 
 	if ( !inst->held )
 	{
 		inst->activeAtStepStart = true;
+		SyncFilterActive( unsigned( inst - instances.data() ), true );
+		anyKnownActive = true;
 	}
 	inst->wasPublishedSleeping = false;
 	publishedDirty = true;
+	allPublishedStablyAsleep = false;
 	return true;
 }
 
@@ -1289,6 +1397,7 @@ bool idSJRagdollManager::Wake( PhysicsSystem& physics, unsigned handle )
 			}
 			inst->wasPublishedSleeping = false;
 			publishedDirty = true;
+			allPublishedStablyAsleep = false;
 		}
 		return true;
 	}
@@ -1306,13 +1415,17 @@ bool idSJRagdollManager::Wake( PhysicsSystem& physics, unsigned handle )
 	}
 	if ( allDynamicActive && inst->activeAtStepStart )
 	{
+		anyKnownActive = true;
 		return true;
 	}
 	inst->ragdoll->Activate( false );
 	ResetPartSleepState( physics, *inst );
 	inst->activeAtStepStart = true;
+	SyncFilterActive( unsigned( inst - instances.data() ), true );
+	anyKnownActive = true;
 	inst->wasPublishedSleeping = false;
 	publishedDirty = true;
+	allPublishedStablyAsleep = false;
 	return true;
 }
 
@@ -1325,16 +1438,20 @@ bool idSJRagdollManager::PutToRest( PhysicsSystem& physics, unsigned handle )
 	}
 	if ( inst->toneActive )
 	{
+		const def_t& def = defs[inst->defIndex];
 		inst->toneActive = false;
 		const size_t numConstraints = inst->ragdoll->GetConstraintCount();
 		for ( size_t k = 0; k < numConstraints; ++k )
 		{
+			const float passiveCap = ( k < def.constraintMeta.size() ) ? def.constraintMeta[k].passiveTorqueCapNm : 22.0f;
 			TwoBodyConstraint* c = inst->ragdoll->GetConstraint( int( k ) );
 			if ( c->GetSubType() == EConstraintSubType::SwingTwist )
 			{
 				auto* st = static_cast<SwingTwistConstraint*>( c );
 				st->GetSwingMotorSettings().mSpringSettings.mStiffness = 0.0f;
 				st->GetTwistMotorSettings().mSpringSettings.mStiffness = 0.0f;
+				st->GetSwingMotorSettings().SetTorqueLimit( passiveCap );
+				st->GetTwistMotorSettings().SetTorqueLimit( 0.7f * passiveCap );
 				if ( st->GetSwingMotorSettings().mSpringSettings.mDamping <= 0.0f )
 				{
 					st->SetSwingMotorState( EMotorState::Off );
@@ -1348,6 +1465,7 @@ bool idSJRagdollManager::PutToRest( PhysicsSystem& physics, unsigned handle )
 			{
 				auto* h = static_cast<HingeConstraint*>( c );
 				h->GetMotorSettings().mSpringSettings.mStiffness = 0.0f;
+				h->GetMotorSettings().SetTorqueLimit( passiveCap );
 				if ( h->GetMotorSettings().mSpringSettings.mDamping <= 0.0f )
 				{
 					h->SetMotorState( EMotorState::Off );
@@ -1379,8 +1497,10 @@ bool idSJRagdollManager::PutToRest( PhysicsSystem& physics, unsigned handle )
 		}
 	}
 	inst->activeAtStepStart = false;
+	SyncFilterActive( unsigned( inst - instances.data() ), false );
 	inst->wasPublishedSleeping = false;
 	publishedDirty = true;
+	allPublishedStablyAsleep = false;
 	return true;
 }
 
@@ -1392,6 +1512,11 @@ bool idSJRagdollManager::SetImpactEnabled( unsigned handle, bool enabled )
 		return false;
 	}
 	inst->impactEnabled = enabled;
+	const unsigned slotIdx = unsigned( inst - instances.data() );
+	if ( slotIdx < filterTable.size() )
+	{
+		filterTable[slotIdx].impactEnabled = enabled;
+	}
 	return true;
 }
 
@@ -1414,6 +1539,12 @@ bool idSJRagdollManager::SetMasks( PhysicsSystem& physics, idSJColliders& owner,
 	}
 	inst->clipMask = clipMask;
 	inst->contents = contents;
+	const unsigned slotIdx = unsigned( inst - instances.data() );
+	if ( slotIdx < filterTable.size() )
+	{
+		filterTable[slotIdx].clipMask = clipMask;
+		filterTable[slotIdx].contents = contents;
+	}
 	auto& bodies = physics.GetBodyInterfaceNoLock();
 	const size_t bodyCount = inst->ragdoll->GetBodyCount();
 	for ( size_t j = 0; j < bodyCount; ++j )
@@ -1471,6 +1602,7 @@ bool idSJRagdollManager::SetVelocity( PhysicsSystem& physics, unsigned handle, i
 		inst->wasActiveBeforeHold = true;
 		inst->wasPublishedSleeping = false;
 		publishedDirty = true;
+		allPublishedStablyAsleep = false;
 		return true;
 	}
 
@@ -1494,8 +1626,11 @@ bool idSJRagdollManager::SetVelocity( PhysicsSystem& physics, unsigned handle, i
 	}
 
 	inst->activeAtStepStart = true;
+	SyncFilterActive( unsigned( inst - instances.data() ), true );
+	anyKnownActive = true;
 	inst->wasPublishedSleeping = false;
 	publishedDirty = true;
+	allPublishedStablyAsleep = false;
 	return true;
 }
 
@@ -1565,17 +1700,21 @@ bool idSJRagdollManager::SetHeld( PhysicsSystem& physics, unsigned handle, bool 
 				bodies.DeactivateBody( id );
 				body->SetLinearVelocity( Vec3::sZero() );
 				body->SetAngularVelocity( Vec3::sZero() );
-				bodies.SetMotionType( id, EMotionType::Kinematic, EActivation::DontActivate );
+				bodies.SetMotionTypePreserveSJ( id, EMotionType::Kinematic, EActivation::DontActivate );
 			}
 		}
 		inst->held = true;
+		++heldCount;
 		inst->activeAtStepStart = false;
+		SyncFilterActive( unsigned( inst - instances.data() ), false );
 		inst->wasPublishedSleeping = false;
 		publishedDirty = true;
+		allPublishedStablyAsleep = false;
 	}
 	else
 	{
 		inst->held = false;
+		if ( heldCount > 0 ) --heldCount;
 		for ( size_t j = 0; j < bodyCount; ++j )
 		{
 			const BodyID id = inst->ragdoll->GetBodyID( int( j ) );
@@ -1583,7 +1722,7 @@ bool idSJRagdollManager::SetHeld( PhysicsSystem& physics, unsigned handle, bool 
 			if ( !body ) continue;
 			if ( body->IsKinematic() )
 			{
-				bodies.SetMotionType( id, EMotionType::Dynamic, EActivation::DontActivate );
+				bodies.SetMotionTypePreserveSJ( id, EMotionType::Dynamic, EActivation::DontActivate );
 			}
 		}
 		const bool resumeActive = inst->wasActiveBeforeHold;
@@ -1602,6 +1741,7 @@ bool idSJRagdollManager::SetHeld( PhysicsSystem& physics, unsigned handle, bool 
 				mp->mSJ.mSleepProfile = 1;
 			}
 			inst->activeAtStepStart = true;
+			anyKnownActive = true;
 		}
 		else
 		{
@@ -1617,28 +1757,368 @@ bool idSJRagdollManager::SetHeld( PhysicsSystem& physics, unsigned handle, bool 
 			}
 			inst->activeAtStepStart = false;
 		}
+		SyncFilterActive( unsigned( inst - instances.data() ), inst->activeAtStepStart );
 		inst->wasPublishedSleeping = false;
 		publishedDirty = true;
+		allPublishedStablyAsleep = false;
 	}
 	return true;
 }
 
-void idSJRagdollManager::PreStep( PhysicsSystem& physics, float dt )
+bool idSJRagdollManager::GetDefPartMasses( unsigned defIndex, float* outMassesLb, unsigned maxParts, unsigned& outCount ) const
 {
-	if ( liveCount == 0 ) return;
+	outCount = 0;
+	if ( defIndex >= defs.size() )
+	{
+		return false;
+	}
+	const def_t& def = defs[defIndex];
+	outCount = def.numParts;
+	if ( !def.settings || def.settings->mParts.size() < def.numParts || !outMassesLb || maxParts < def.numParts )
+	{
+		return false;
+	}
+	for ( unsigned callerIdx = 0; callerIdx < def.numParts; ++callerIdx )
+	{
+		const unsigned joltIdx = def.partToJolt[callerIdx];
+		const float massKg = def.settings->mParts[joltIdx].mMassPropertiesOverride.mMass;
+		outMassesLb[callerIdx] = ( std::isfinite( massKg ) && massKg > 0.0f ) ? ( massKg / SJ_KG ) : 0.0f;
+	}
+	return true;
+}
+
+bool idSJRagdollManager::SetPartMass( PhysicsSystem& physics, unsigned handle, int partIdx, float massLb )
+{
+	if ( !std::isfinite( massLb ) || !( massLb >= 1.0e-3f && massLb <= 1.0e8f ) )
+	{
+		return false;
+	}
+	instance_t* inst = FindByHandle( handle );
+	if ( !inst || !inst->ragdoll || partIdx < 0 || unsigned( partIdx ) >= inst->numParts )
+	{
+		return false;
+	}
+	const def_t& def = defs[inst->defIndex];
+	const unsigned joltIdx = def.partToJolt[unsigned( partIdx )];
+	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+	Body* body = locks.TryGetBody( inst->ragdoll->GetBodyID( int( joltIdx ) ) );
+	if ( !body || body->IsStatic() )
+	{
+		return false;
+	}
+	MotionProperties* mp = body->GetMotionProperties();
+	if ( !mp )
+	{
+		return false;
+	}
+	const float massKg = massLb * SJ_KG;
+	if ( mp->GetInverseMassUnchecked() > 0.0f )
+	{
+		mp->ScaleToMass( massKg );
+	}
+	else
+	{
+		MassProperties shapeMp = body->GetShape()->GetMassProperties();
+		shapeMp.ScaleToMass( massKg );
+		mp->SetMassProperties( mp->GetAllowedDOFs(), shapeMp );
+	}
+	return true;
+}
+
+void idSJRagdollManager::ApplyFluidBuoyancy( PhysicsSystem& physics, sjFluidQueryFn_t fluidQueryFn, void* fluidQueryUser, Vec3Arg defaultGravitySI, float dt )
+{
+	(void)defaultGravitySI;
+	if ( fluidQueryFn == nullptr || liveCount == 0 || !( dt > 0.0f ) ) return;
+	if ( !anyKnownActive && physics.GetNumActiveBodies( EBodyType::RigidBody ) == 0 ) return;
+
+	const Vec3 worldGravSI = physics.GetGravity();
+	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+	for ( instance_t& inst : instances )
+	{
+		if ( !inst.alive || !inst.ragdoll || inst.held ) continue;
+
+		AABox unionBounds;
+		bool anyActivePart = false;
+		const size_t bodyCount = inst.ragdoll->GetBodyCount();
+		for ( size_t j = 0; j < bodyCount; ++j )
+		{
+			const Body* b = locks.TryGetBody( inst.ragdoll->GetBodyID( int( j ) ) );
+			if ( !b || !b->IsDynamic() || !b->IsActive() ) continue;
+			unionBounds.Encapsulate( b->GetWorldSpaceBounds() );
+			anyActivePart = true;
+		}
+		if ( !anyActivePart ) continue;
+
+		const float boundsMinDoom[3]{
+			unionBounds.mMin.GetX() / SJ_METERS,
+			unionBounds.mMin.GetY() / SJ_METERS,
+			unionBounds.mMin.GetZ() / SJ_METERS
+		};
+		const float boundsMaxDoom[3]{
+			unionBounds.mMax.GetX() / SJ_METERS,
+			unionBounds.mMax.GetY() / SJ_METERS,
+			unionBounds.mMax.GetZ() / SJ_METERS
+		};
+
+		sjFluidProbe_t probe{};
+		fluidQueryFn( boundsMinDoom, boundsMaxDoom, probe, fluidQueryUser );
+		const float wf = std::clamp( std::isfinite( probe.wetFraction ) ? probe.wetFraction : 1.0f, 0.0f, 1.0f );
+		if ( !probe.hasFluid || !std::isfinite( probe.surfaceZ ) || !( probe.relDensity > 0.0f ) || !( wf > 1.0e-5f ) )
+		{
+			inst.hadFluidLastStep = false;
+			inst.lastFluidSurfaceZ = -1.0e30f;
+			inst.lastFluidVel[0] = inst.lastFluidVel[1] = inst.lastFluidVel[2] = 0.0f;
+			continue;
+		}
+
+		inst.hadFluidLastStep = true;
+		inst.lastFluidSurfaceZ = probe.surfaceZ;
+		inst.lastFluidVel[0] = probe.velocity[0];
+		inst.lastFluidVel[1] = probe.velocity[1];
+		inst.lastFluidVel[2] = probe.velocity[2];
+
+		const float surfaceZ_SI = probe.surfaceZ * SJ_METERS;
+		const float rhoSI = 1000.0f * std::max( 0.05f, probe.relDensity );
+		const Vec3 vFluidSI( probe.velocity[0] * SJ_METERS, probe.velocity[1] * SJ_METERS, probe.velocity[2] * SJ_METERS );
+		const float linDrag = std::max( 0.0f, probe.linearDrag );
+		const float angDrag = std::max( 0.0f, probe.angularDrag );
+
+		for ( size_t j = 0; j < bodyCount; ++j )
+		{
+			Body* body = locks.TryGetBody( inst.ragdoll->GetBodyID( int( j ) ) );
+			if ( !body || !body->IsDynamic() || !body->IsActive() ) continue;
+
+			const AABox partBounds = body->GetWorldSpaceBounds();
+			if ( partBounds.mMin.GetZ() >= surfaceZ_SI ) continue;
+
+			MotionProperties* mp = body->GetMotionProperties();
+			const float invMass = mp ? mp->GetInverseMass() : 0.0f;
+			if ( !( invMass > 0.0f ) ) continue;
+
+			float totalVolSI = 0.0f;
+			float submergedVolSI = 0.0f;
+			Vec3 relCobSI = Vec3::sZero();
+			body->GetSubmergedVolume( RVec3( 0.0f, 0.0f, surfaceZ_SI ), Vec3( 0.0f, 0.0f, 1.0f ), totalVolSI, submergedVolSI, relCobSI );
+			if ( totalVolSI <= 1.0e-8f )
+			{
+				const Vec3 sizeSI = partBounds.GetSize();
+				totalVolSI = std::max( 1.0e-8f, sizeSI.GetX() * sizeSI.GetY() * sizeSI.GetZ() );
+				const float subHeightSI = std::clamp( surfaceZ_SI - partBounds.mMin.GetZ(), 0.0f, sizeSI.GetZ() );
+				const float frac = sizeSI.GetZ() > 1.0e-6f ? ( subHeightSI / sizeSI.GetZ() ) : 0.0f;
+				submergedVolSI = totalVolSI * frac;
+				const Vec3 cobWorldSI( partBounds.GetCenter().GetX(), partBounds.GetCenter().GetY(), partBounds.mMin.GetZ() + 0.5f * subHeightSI );
+				relCobSI = cobWorldSI - Vec3( body->GetCenterOfMassPosition() );
+			}
+
+			submergedVolSI *= wf;
+			if ( !( submergedVolSI > 1.0e-8f ) || !( totalVolSI > 1.0e-8f ) ) continue;
+
+			const float gFactor = mp->GetGravityFactor();
+			const Vec3 gravSI = ( gFactor > 0.0f ) ? ( worldGravSI * gFactor ) : Vec3::sZero();
+			const float bodyMassKg = 1.0f / invMass;
+			const float dispMassKg = rhoSI * submergedVolSI;
+			const float addedMassKg = 0.65f * dispMassKg;
+			const float subFrac = std::clamp( submergedVolSI / std::max( totalVolSI, 1.0e-6f ), 0.0f, 1.0f );
+
+			// 1. Exponentially stable water drag & river current drift.
+			const Vec3 vPointSI = body->GetPointVelocityCOM( relCobSI );
+			const Vec3 vRelSI = vFluidSI - vPointSI;
+			const float vRelLen = vRelSI.Length();
+			const float massRatio = std::min( 6.0f, std::max( 1.0f, dispMassKg * invMass ) );
+			const float rateLin = linDrag * subFrac * std::sqrt( massRatio ) * ( 2.5f + 2.0f * vRelLen );
+			const float alpha = 1.0f - std::exp( -std::min( 35.0f, rateLin ) * dt );
+			Vec3 deltaV = vRelSI * alpha;
+
+			float rateVert = rateLin;
+			if ( subFrac > 0.02f && subFrac < 0.98f )
+			{
+				const float surfaceHeave = 4.0f * subFrac * ( 1.0f - subFrac );
+				rateVert = std::max( rateVert, linDrag * std::sqrt( massRatio ) *
+					( 2.0f * subFrac + 5.0f * surfaceHeave + 2.5f * subFrac * std::abs( vRelSI.GetZ() ) ) );
+			}
+			const float alphaVert = 1.0f - std::exp( -std::min( 50.0f, rateVert ) * dt );
+			deltaV.SetZ( vRelSI.GetZ() * std::min( 0.60f, alphaVert ) );
+
+			body->SetLinearVelocityClamped( body->GetLinearVelocity() + deltaV );
+			const float angDecay = std::exp( -angDrag * subFrac * 4.5f * dt );
+			body->SetAngularVelocityClamped( body->GetAngularVelocity() * angDecay );
+
+			// 2. Clamped limb buoyancy + NM-6 righting torque (bounded to preserve joint solver stability).
+			const float rawEffBuoyMassKg = bodyMassKg * ( dispMassKg + addedMassKg ) / ( bodyMassKg + addedMassKg );
+			const float effBuoyMassKg = std::min( rawEffBuoyMassKg, 2.2f * bodyMassKg );
+			const Vec3 jBuoyLinear = -gravSI * ( effBuoyMassKg * dt );
+			body->AddImpulse( jBuoyLinear );
+
+			const float rotAddedScale = bodyMassKg / ( bodyMassKg + 0.35f * dispMassKg );
+			const Vec3 jArchimedesSI = -gravSI * ( std::min( dispMassKg, 2.2f * bodyMassKg ) * dt );
+			Vec3 tauImpulse = relCobSI.Cross( jArchimedesSI ) * rotAddedScale;
+			const Vec3 dOmegaBuoy = mp->MultiplyWorldSpaceInverseInertiaByVector( body->GetRotation(), tauImpulse );
+			const float maxBuoyOmegaKick = std::min( 0.8f, 15.0f * dt );
+			const float dOmegaBuoyLen = dOmegaBuoy.Length();
+			if ( dOmegaBuoyLen > maxBuoyOmegaKick && dOmegaBuoyLen > 0.0f )
+			{
+				tauImpulse *= ( maxBuoyOmegaKick / dOmegaBuoyLen );
+			}
+			body->AddAngularImpulse( tauImpulse );
+		}
+	}
+}
+
+void idSJRagdollManager::WakeSleepingInFluid( PhysicsSystem& physics, sjFluidQueryFn_t fluidQueryFn, void* fluidQueryUser )
+{
+	if ( fluidQueryFn == nullptr || liveCount == 0 ) return;
+	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+
+	for ( unsigned slotIdx = 0; slotIdx < instances.size(); ++slotIdx )
+	{
+		instance_t& inst = instances[slotIdx];
+		if ( !inst.alive || !inst.ragdoll || inst.held ) continue;
+		if ( IsInstanceActive( locks, inst ) ) continue;
+
+		AABox unionBounds;
+		bool anyDynamic = false;
+		const size_t bodyCount = inst.ragdoll->GetBodyCount();
+		for ( size_t j = 0; j < bodyCount; ++j )
+		{
+			const Body* b = locks.TryGetBody( inst.ragdoll->GetBodyID( int( j ) ) );
+			if ( !b || !b->IsDynamic() ) continue;
+			unionBounds.Encapsulate( b->GetWorldSpaceBounds() );
+			anyDynamic = true;
+		}
+		if ( !anyDynamic ) continue;
+
+		const float boundsMinDoom[3]{
+			unionBounds.mMin.GetX() / SJ_METERS,
+			unionBounds.mMin.GetY() / SJ_METERS,
+			unionBounds.mMin.GetZ() / SJ_METERS
+		};
+		const float boundsMaxDoom[3]{
+			unionBounds.mMax.GetX() / SJ_METERS,
+			unionBounds.mMax.GetY() / SJ_METERS,
+			unionBounds.mMax.GetZ() / SJ_METERS
+		};
+
+		sjFluidProbe_t probe{};
+		fluidQueryFn( boundsMinDoom, boundsMaxDoom, probe, fluidQueryUser );
+		const float wf = std::clamp( std::isfinite( probe.wetFraction ) ? probe.wetFraction : 1.0f, 0.0f, 1.0f );
+		const bool nowInFluid = probe.hasFluid && std::isfinite( probe.surfaceZ ) && probe.relDensity > 0.0f &&
+			wf > 1.0e-4f && probe.surfaceZ > boundsMinDoom[2] + 0.1f;
+
+		const bool stateChanged = ( nowInFluid != inst.hadFluidLastStep );
+		const bool surfaceChanged = nowInFluid && ( std::fabs( probe.surfaceZ - inst.lastFluidSurfaceZ ) > 0.25f );
+		const float dvx = probe.velocity[0] - inst.lastFluidVel[0];
+		const float dvy = probe.velocity[1] - inst.lastFluidVel[1];
+		const float dvz = probe.velocity[2] - inst.lastFluidVel[2];
+		const float vSq = probe.velocity[0] * probe.velocity[0] + probe.velocity[1] * probe.velocity[1] + probe.velocity[2] * probe.velocity[2];
+		const bool velChanged = nowInFluid && ( vSq > ( 2.0f * 2.0f ) || ( dvx * dvx + dvy * dvy + dvz * dvz ) > ( 2.0f * 2.0f ) );
+
+		if ( !stateChanged && !surfaceChanged && !velChanged ) continue;
+
+		inst.hadFluidLastStep = nowInFluid;
+		if ( nowInFluid )
+		{
+			inst.lastFluidSurfaceZ = probe.surfaceZ;
+			inst.lastFluidVel[0] = probe.velocity[0];
+			inst.lastFluidVel[1] = probe.velocity[1];
+			inst.lastFluidVel[2] = probe.velocity[2];
+		}
+		else
+		{
+			inst.lastFluidSurfaceZ = -1.0e30f;
+			inst.lastFluidVel[0] = inst.lastFluidVel[1] = inst.lastFluidVel[2] = 0.0f;
+		}
+
+		inst.ragdoll->Activate( false );
+		ResetPartSleepState( physics, inst );
+		inst.activeAtStepStart = true;
+		SyncFilterActive( slotIdx, true );
+		anyKnownActive = true;
+		inst.wasPublishedSleeping = false;
+		publishedDirty = true;
+		allPublishedStablyAsleep = false;
+	}
+}
+
+void idSJRagdollManager::SeedFluidSleepState( const PhysicsSystem& physics, sjFluidQueryFn_t fluidQueryFn, void* fluidQueryUser )
+{
+	if ( fluidQueryFn == nullptr || liveCount == 0 ) return;
 	const auto& locks = physics.GetBodyLockInterfaceNoLock();
 
 	for ( instance_t& inst : instances )
 	{
+		if ( !inst.alive || !inst.ragdoll || inst.held ) continue;
+		if ( IsInstanceActive( locks, inst ) ) continue;
+
+		AABox unionBounds;
+		bool anyDynamic = false;
+		const size_t bodyCount = inst.ragdoll->GetBodyCount();
+		for ( size_t j = 0; j < bodyCount; ++j )
+		{
+			const Body* b = locks.TryGetBody( inst.ragdoll->GetBodyID( int( j ) ) );
+			if ( !b || !b->IsDynamic() ) continue;
+			unionBounds.Encapsulate( b->GetWorldSpaceBounds() );
+			anyDynamic = true;
+		}
+		if ( !anyDynamic ) continue;
+
+		const float boundsMinDoom[3]{
+			unionBounds.mMin.GetX() / SJ_METERS,
+			unionBounds.mMin.GetY() / SJ_METERS,
+			unionBounds.mMin.GetZ() / SJ_METERS
+		};
+		const float boundsMaxDoom[3]{
+			unionBounds.mMax.GetX() / SJ_METERS,
+			unionBounds.mMax.GetY() / SJ_METERS,
+			unionBounds.mMax.GetZ() / SJ_METERS
+		};
+
+		sjFluidProbe_t probe{};
+		fluidQueryFn( boundsMinDoom, boundsMaxDoom, probe, fluidQueryUser );
+		const float wf = std::clamp( std::isfinite( probe.wetFraction ) ? probe.wetFraction : 1.0f, 0.0f, 1.0f );
+		const bool nowInFluid = probe.hasFluid && std::isfinite( probe.surfaceZ ) && probe.relDensity > 0.0f &&
+			wf > 1.0e-4f && probe.surfaceZ > boundsMinDoom[2] + 0.1f;
+
+		inst.hadFluidLastStep = nowInFluid;
+		if ( nowInFluid )
+		{
+			inst.lastFluidSurfaceZ = probe.surfaceZ;
+			inst.lastFluidVel[0] = probe.velocity[0];
+			inst.lastFluidVel[1] = probe.velocity[1];
+			inst.lastFluidVel[2] = probe.velocity[2];
+		}
+		else
+		{
+			inst.lastFluidSurfaceZ = -1.0e30f;
+			inst.lastFluidVel[0] = inst.lastFluidVel[1] = inst.lastFluidVel[2] = 0.0f;
+		}
+	}
+}
+
+void idSJRagdollManager::PreStep( PhysicsSystem& physics, float dt )
+{
+	if ( liveCount == 0 || ( !anyKnownActive && !anyToneActive ) ) return;
+	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+	bool foundActive = false;
+	bool foundTone = false;
+
+	for ( unsigned slotIdx = 0; slotIdx < instances.size(); ++slotIdx )
+	{
+		instance_t& inst = instances[slotIdx];
 		if ( !inst.alive || !inst.ragdoll ) continue;
 		if ( inst.held )
 		{
 			inst.activeAtStepStart = false;
+			SyncFilterActive( slotIdx, false );
 			continue;
 		}
 
 		// Snapshot activity on the owner thread so collision workers never read non-atomic Body::IsActive().
 		inst.activeAtStepStart = IsInstanceActive( locks, inst );
+		SyncFilterActive( slotIdx, inst.activeAtStepStart );
+		if ( inst.activeAtStepStart )
+		{
+			foundActive = true;
+		}
 		if ( defs[inst.defIndex].singleIsland && inst.activeAtStepStart )
 		{
 			const size_t bodyCount = inst.ragdoll->GetBodyCount();
@@ -1653,20 +2133,22 @@ void idSJRagdollManager::PreStep( PhysicsSystem& physics, float dt )
 			}
 		}
 
-		// Decay death muscle tone smoothly to 0.0f while keeping passive viscous damping active (zero warm-start reset).
+		// Quadratic (1 - u)^2 death muscle-tone decay with biological torque caps, keeping passive viscous damping.
 		if ( inst.toneActive )
 		{
 			const def_t& def = defs[inst.defIndex];
 			inst.toneElapsed += dt;
-			const float frac = inst.toneDurationSec > 0.0f
-				? std::clamp( 1.0f - inst.toneElapsed / inst.toneDurationSec, 0.0f, 1.0f )
-				: 0.0f;
+			const float u = inst.toneDurationSec > 0.0f
+				? std::clamp( inst.toneElapsed / inst.toneDurationSec, 0.0f, 1.0f )
+				: 1.0f;
+			const float frac = ( 1.0f - u ) * ( 1.0f - u );
 			const size_t numConstraints = inst.ragdoll->GetConstraintCount();
 			for ( size_t k = 0; k < numConstraints && k < def.constraintMeta.size(); ++k )
 			{
 				const jointMotorMeta_t& meta = def.constraintMeta[k];
 				const float stiff = meta.toneStiffness * frac;
 				const float damp = meta.viscousDamping * inst.jointDampingScale;
+				const float torqueCap = meta.passiveTorqueCapNm + meta.toneTorqueCapNm * frac;
 				const bool keepMotor = ( stiff > 0.0f || damp > 0.0f );
 				TwoBodyConstraint* c = inst.ragdoll->GetConstraint( int( k ) );
 				if ( c->GetSubType() == EConstraintSubType::SwingTwist )
@@ -1676,6 +2158,8 @@ void idSJRagdollManager::PreStep( PhysicsSystem& physics, float dt )
 					st->GetSwingMotorSettings().mSpringSettings.mDamping = damp;
 					st->GetTwistMotorSettings().mSpringSettings.mStiffness = stiff;
 					st->GetTwistMotorSettings().mSpringSettings.mDamping = damp;
+					st->GetSwingMotorSettings().SetTorqueLimit( torqueCap );
+					st->GetTwistMotorSettings().SetTorqueLimit( 0.7f * torqueCap );
 					if ( !keepMotor )
 					{
 						st->SetSwingMotorState( EMotorState::Off );
@@ -1687,6 +2171,7 @@ void idSJRagdollManager::PreStep( PhysicsSystem& physics, float dt )
 					auto* h = static_cast<HingeConstraint*>( c );
 					h->GetMotorSettings().mSpringSettings.mStiffness = stiff;
 					h->GetMotorSettings().mSpringSettings.mDamping = damp;
+					h->GetMotorSettings().SetTorqueLimit( torqueCap );
 					if ( !keepMotor )
 					{
 						h->SetMotorState( EMotorState::Off );
@@ -1697,20 +2182,109 @@ void idSJRagdollManager::PreStep( PhysicsSystem& physics, float dt )
 			{
 				inst.toneActive = false;
 			}
+			else
+			{
+				foundTone = true;
+			}
 		}
 	}
+	anyKnownActive = foundActive;
+	anyToneActive = foundTone;
 }
 
 void idSJRagdollManager::Publish( const PhysicsSystem& physics, const idSJColliders& owner, const idSJWorldMesh* ground, bool collectImpacts )
 {
+	if ( liveCount == 0 )
+	{
+		published.clear();
+		publishedActiveCount = 0;
+		publishedTotalCount = 0;
+		publishedDirty = false;
+		allPublishedStablyAsleep = false;
+		return;
+	}
+
+	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+
+	// NP-10 sleeping fast-path: skip GetSJEvents() & TryGetBody() when zero ragdolls were active or held.
+	if ( !anyKnownActive && heldCount == 0 && !publishedDirty )
+	{
+		bool wokeDuringStep = false;
+		const uint32 numActive = physics.GetNumActiveBodies( EBodyType::RigidBody );
+		if ( numActive > 0 )
+		{
+			const BodyID* activeIDs = physics.GetActiveBodiesUnsafe( EBodyType::RigidBody );
+			for ( uint32 i = 0; i < numActive; ++i )
+			{
+				const Body* b = locks.TryGetBody( activeIDs[i] );
+				if ( b && ( b->GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) != 0 )
+				{
+					wokeDuringStep = true;
+					break;
+				}
+			}
+		}
+		if ( !wokeDuringStep )
+		{
+			if ( allPublishedStablyAsleep )
+			{
+				return;
+			}
+			bool allCached = true;
+			for ( const instance_t& inst : instances )
+			{
+				if ( inst.alive && inst.ragdoll && ( !inst.hasPublishedOnce || !inst.wasPublishedSleeping ) )
+				{
+					allCached = false;
+					break;
+				}
+			}
+			if ( allCached )
+			{
+				published.clear();
+				publishedActiveCount = 0;
+				publishedTotalCount = 0;
+				published.reserve( liveCount );
+				bool allClean = true;
+				for ( instance_t& inst : instances )
+				{
+					if ( !inst.alive || !inst.ragdoll ) continue;
+					if ( collectImpacts )
+					{
+						inst.pendingImpact.valid = false;
+						inst.pendingImpactScore = 0.0f;
+					}
+					sjRagdollPublished_t pub{};
+					pub.handle = inst.handle;
+					pub.entityTag = inst.entityTag;
+					pub.numParts = inst.numParts;
+					pub.sleeping = true;
+					pub.moved = inst.pendingMoved;
+					pub.activeTime = inst.lastActiveTime;
+					pub.parts = inst.cachedPoses;
+					pub.impact = inst.pendingImpact;
+					if ( pub.moved || pub.impact.valid )
+					{
+						allClean = false;
+					}
+					published.push_back( pub );
+					++publishedTotalCount;
+				}
+				allPublishedStablyAsleep = allClean;
+				return;
+			}
+		}
+		else
+		{
+			anyKnownActive = true;
+			allPublishedStablyAsleep = false;
+		}
+	}
+
 	published.clear();
 	publishedActiveCount = 0;
 	publishedTotalCount = 0;
 	publishedDirty = false;
-
-	if ( liveCount == 0 ) return;
-
-	const auto& locks = physics.GetBodyLockInterfaceNoLock();
 
 	if ( collectImpacts )
 	{
@@ -1772,6 +2346,7 @@ void idSJRagdollManager::Publish( const PhysicsSystem& physics, const idSJCollid
 							idSJColliders::compoundDecoded_t otherDecoded{};
 							if ( owner.DecodeCompoundSubShape( *target, otherBody.GetShape(), otherSub, otherDecoded ) )
 							{
+								imp.otherPartId = int( otherDecoded.partId );
 								imp.hit.contents = otherDecoded.contents;
 								imp.hit.materialID = otherDecoded.material;
 								imp.hit.polygonID = unsigned( otherDecoded.childTrace->Face( otherDecoded.remainder, ( otherBody.GetRotation() * otherDecoded.part->rot ).Conjugated() * normal ) );
@@ -1839,14 +2414,18 @@ void idSJRagdollManager::Publish( const PhysicsSystem& physics, const idSJCollid
 		}
 	}
 
+	bool foundAnyActive = false;
+	bool allStablyAsleep = ( heldCount == 0 );
 	published.reserve( liveCount );
-	for ( instance_t& inst : instances )
+	for ( unsigned slotIdx = 0; slotIdx < instances.size(); ++slotIdx )
 	{
+		instance_t& inst = instances[slotIdx];
 		if ( !inst.alive || !inst.ragdoll ) continue;
 		const def_t& def = defs[inst.defIndex];
 
 		if ( inst.held )
 		{
+			allStablyAsleep = false;
 			if ( !inst.hasPublishedOnce || !inst.wasPublishedSleeping )
 			{
 				bool moved = !inst.hasPublishedOnce;
@@ -1906,6 +2485,12 @@ void idSJRagdollManager::Publish( const PhysicsSystem& physics, const idSJCollid
 
 		const bool isActive = IsInstanceActive( locks, inst );
 		inst.activeAtStepStart = isActive;
+		SyncFilterActive( slotIdx, isActive );
+		if ( isActive )
+		{
+			foundAnyActive = true;
+			allStablyAsleep = false;
+		}
 
 		if ( inst.hasPublishedOnce && inst.wasPublishedSleeping && !isActive && !inst.pendingMoved && !inst.pendingImpact.valid )
 		{
@@ -1978,6 +2563,10 @@ void idSJRagdollManager::Publish( const PhysicsSystem& physics, const idSJCollid
 		pub.activeTime = maxActiveTime;
 		pub.parts = inst.cachedPoses;
 		pub.impact = inst.pendingImpact;
+		if ( !pub.sleeping || pub.moved || pub.impact.valid )
+		{
+			allStablyAsleep = false;
+		}
 		published.push_back( pub );
 
 		++publishedTotalCount;
@@ -1986,6 +2575,8 @@ void idSJRagdollManager::Publish( const PhysicsSystem& physics, const idSJCollid
 			++publishedActiveCount;
 		}
 	}
+	anyKnownActive = foundAnyActive;
+	allPublishedStablyAsleep = allStablyAsleep;
 }
 
 void idSJRagdollManager::QueryFrame( const PhysicsSystem& physics, const idSJColliders& owner, const idSJWorldMesh* ground, sjRagdollFrame_t& outFrame )
@@ -1998,12 +2589,15 @@ void idSJRagdollManager::QueryFrame( const PhysicsSystem& physics, const idSJCol
 	outFrame.numRagdolls = unsigned( published.size() );
 	outFrame.activeCount = publishedActiveCount;
 	outFrame.totalCount = publishedTotalCount;
-	for ( instance_t& inst : instances )
+	if ( !allPublishedStablyAsleep )
 	{
-		if ( !inst.alive ) continue;
-		inst.pendingMoved = false;
-		inst.pendingImpact = {};
-		inst.pendingImpactScore = 0.0f;
+		for ( instance_t& inst : instances )
+		{
+			if ( !inst.alive ) continue;
+			inst.pendingMoved = false;
+			inst.pendingImpact = {};
+			inst.pendingImpactScore = 0.0f;
+		}
 	}
 }
 
@@ -2011,10 +2605,30 @@ unsigned idSJRagdollManager::ActiveCount( const PhysicsSystem& physics ) const
 {
 	if ( liveCount == 0 ) return 0u;
 	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+	if ( !anyKnownActive && heldCount == 0 )
+	{
+		const uint32 numActive = physics.GetNumActiveBodies( EBodyType::RigidBody );
+		bool anyRagdollActive = false;
+		if ( numActive > 0 )
+		{
+			const BodyID* activeIDs = physics.GetActiveBodiesUnsafe( EBodyType::RigidBody );
+			for ( uint32 i = 0; i < numActive; ++i )
+			{
+				const Body* b = locks.TryGetBody( activeIDs[i] );
+				if ( b && ( b->GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) != 0 )
+				{
+					anyRagdollActive = true;
+					break;
+				}
+			}
+		}
+		if ( !anyRagdollActive ) return 0u;
+	}
 	unsigned count = 0;
 	for ( const instance_t& inst : instances )
 	{
-		if ( IsInstanceActive( locks, inst ) )
+		if ( !inst.alive || !inst.ragdoll ) continue;
+		if ( inst.held ? inst.wasActiveBeforeHold : IsInstanceActive( locks, inst ) )
 		{
 			++count;
 		}
@@ -2050,73 +2664,95 @@ void idSJRagdollManager::WakeByBody( PhysicsSystem& physics, const Body& body, u
 	if ( ( tag & SJ_USERDATA_RAGDOLL_BIT ) == 0 ) return;
 	const std::uint64_t slotPlus1 = ( tag & ~SJ_USERDATA_RAGDOLL_BIT ) >> 16;
 	if ( slotPlus1 == 0 || slotPlus1 > instances.size() ) return;
-	instance_t& inst = instances[size_t( slotPlus1 - 1 )];
+	const unsigned slotIdx = unsigned( slotPlus1 - 1 );
+	instance_t& inst = instances[slotIdx];
 	if ( !inst.alive || !inst.ragdoll ) return;
 	if ( !inst.impactEnabled || inst.clipMask == 0u ) return;
 	if ( inst.entityTag != 0 && ( inst.entityTag == triggerSpawn || inst.entityTag == triggerOwner ) ) return;
 	if ( triggerContents != 0 && ( inst.clipMask & triggerContents ) == 0 ) return;
 	if ( inst.held )
 	{
-		inst.wasActiveBeforeHold = true;
+		if ( !inst.wasActiveBeforeHold )
+		{
+			inst.wasActiveBeforeHold = true;
+			inst.wasPublishedSleeping = false;
+			publishedDirty = true;
+			allPublishedStablyAsleep = false;
+		}
 		return;
 	}
 	if ( !body.IsDynamic() ) return;
 	inst.ragdoll->Activate( false );
 	ResetPartSleepState( physics, inst );
 	inst.activeAtStepStart = true;
+	SyncFilterActive( slotIdx, true );
+	anyKnownActive = true;
 	inst.wasPublishedSleeping = false;
 	publishedDirty = true;
+	allPublishedStablyAsleep = false;
 }
 
 ValidateResult idSJRagdollManager::ValidateContact( const Body& a, const Body& b, const CollideShapeResult& hit,
 	const idSJColliders& owner, const idSJWorldMesh* ground ) const
 {
-	const bool aIsRagdoll = ( a.GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) != 0;
-	const bool bIsRagdoll = ( b.GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) != 0;
+	const std::uint64_t tagA = a.GetUserData();
+	const std::uint64_t tagB = b.GetUserData();
+	const bool aIsRagdoll = ( tagA & SJ_USERDATA_RAGDOLL_BIT ) != 0;
+	const bool bIsRagdoll = ( tagB & SJ_USERDATA_RAGDOLL_BIT ) != 0;
 
 	if ( aIsRagdoll && bIsRagdoll )
 	{
-		const instance_t* instA = FindByBody( a );
-		const instance_t* instB = FindByBody( b );
-		if ( !instA || !instB ) return ValidateResult::RejectContact;
-		if ( instA == instB )
-		{
-			// Intra-ragdoll self-collision already filtered by GroupFilterTable.
-			return ValidateResult::AcceptContact;
-		}
-		if ( ( !instA->impactEnabled && !instA->activeAtStepStart ) || ( !instB->impactEnabled && !instB->activeAtStepStart ) )
+		const std::uint64_t slotAPlus1 = ( tagA & ~SJ_USERDATA_RAGDOLL_BIT ) >> 16;
+		const std::uint64_t slotBPlus1 = ( tagB & ~SJ_USERDATA_RAGDOLL_BIT ) >> 16;
+		if ( slotAPlus1 == 0 || slotAPlus1 > filterTable.size() ||
+			 slotBPlus1 == 0 || slotBPlus1 > filterTable.size() )
 		{
 			return ValidateResult::RejectContact;
 		}
-		const bool ok = ( ( instB->contents & instA->clipMask ) != 0 ) &&
-			( ( instA->contents & instB->clipMask ) != 0 );
+		const ragdollFilter_t& fA = filterTable[size_t( slotAPlus1 - 1 )];
+		if ( !fA.alive ) return ValidateResult::RejectContact;
+		if ( slotAPlus1 == slotBPlus1 )
+		{
+			// Intra-ragdoll self-collision already filtered by GroupFilterTable; reject immediately if disabled.
+			return fA.selfCollide ? ValidateResult::AcceptContact : ValidateResult::RejectContact;
+		}
+		const ragdollFilter_t& fB = filterTable[size_t( slotBPlus1 - 1 )];
+		if ( !fB.alive ) return ValidateResult::RejectContact;
+		if ( ( !fA.impactEnabled && !fA.activeAtStepStart ) || ( !fB.impactEnabled && !fB.activeAtStepStart ) )
+		{
+			return ValidateResult::RejectContact;
+		}
+		const bool ok = ( ( fB.contents & fA.clipMask ) != 0 ) &&
+			( ( fA.contents & fB.clipMask ) != 0 );
 		return ok ? ValidateResult::AcceptContact : ValidateResult::RejectContact;
 	}
 
-	const Body& rBody = aIsRagdoll ? a : b;
+	const std::uint64_t rTag = aIsRagdoll ? tagA : tagB;
 	const Body& oBody = aIsRagdoll ? b : a;
 	const SubShapeID otherSub = aIsRagdoll ? hit.mSubShapeID2 : hit.mSubShapeID1;
 
-	const instance_t* inst = FindByBody( rBody );
-	if ( !inst ) return ValidateResult::RejectContact;
+	const std::uint64_t rSlotPlus1 = ( rTag & ~SJ_USERDATA_RAGDOLL_BIT ) >> 16;
+	if ( rSlotPlus1 == 0 || rSlotPlus1 > filterTable.size() ) return ValidateResult::RejectContact;
+	const ragdollFilter_t& f = filterTable[size_t( rSlotPlus1 - 1 )];
+	if ( !f.alive ) return ValidateResult::RejectContact;
 
 	const idSJColliders::slot_t* otherSlot = owner.Find( oBody );
 	if ( !otherSlot )
 	{
 		// Static world MeshShape ground contact (preserved even if !impactEnabled so resting corpses stay supported).
-		const bool ok = ground != nullptr && ground->Source( otherSub, inst->clipMask ) != nullptr;
+		const bool ok = ground != nullptr && ground->Source( otherSub, f.clipMask ) != nullptr;
 		return ok ? ValidateResult::AcceptContact : ValidateResult::RejectContact;
 	}
 
 	// Exclude same-entity and owned collider slots (matching rigid Excluded()).
-	if ( inst->entityTag != 0 &&
-		 ( otherSlot->edit.spawn == inst->entityTag || otherSlot->edit.owner == inst->entityTag ) )
+	if ( f.entityTag != 0 &&
+		 ( otherSlot->edit.spawn == f.entityTag || otherSlot->edit.owner == f.entityTag ) )
 	{
 		return ValidateResult::RejectAllContactsForThisBodyPair;
 	}
 
 	// Reject dynamic/proxy impacts onto resting no-impact ragdolls while preserving fixed/mover support.
-	if ( !inst->impactEnabled && !inst->activeAtStepStart &&
+	if ( !f.impactEnabled && !f.activeAtStepStart &&
 		 ( otherSlot->edit.motion == SJ_RIGID || otherSlot->edit.motion == SJ_PROXY ) )
 	{
 		return ValidateResult::RejectContact;
@@ -2129,25 +2765,25 @@ ValidateResult idSJRagdollManager::ValidateContact( const Body& a, const Body& b
 	{
 		idSJColliders::compoundDecoded_t decoded{};
 		if ( !owner.DecodeCompoundSubShape( *otherSlot, oBody.GetShape(), otherSub, decoded ) ||
-			 ( decoded.contents & inst->clipMask ) == 0 )
+			 ( decoded.contents & f.clipMask ) == 0 )
 		{
 			return ValidateResult::RejectContact;
 		}
 	}
 	else
 	{
-		if ( ( otherSlot->edit.contents & inst->clipMask ) == 0 )
+		if ( ( otherSlot->edit.contents & f.clipMask ) == 0 )
 		{
 			return ValidateResult::RejectContact;
 		}
-		if ( otherAsset && otherAsset->model && otherAsset->model->Source( otherSub, inst->clipMask ) == nullptr )
+		if ( otherAsset && otherAsset->model && otherAsset->model->Source( otherSub, f.clipMask ) == nullptr )
 		{
 			return ValidateResult::RejectContact;
 		}
 	}
 	if ( otherSlot->edit.motion == SJ_RIGID )
 	{
-		if ( ( inst->contents & otherSlot->rigid.mask ) == 0 )
+		if ( ( f.contents & otherSlot->rigid.mask ) == 0 )
 		{
 			return ValidateResult::RejectContact;
 		}
@@ -2171,10 +2807,14 @@ void idSJRagdollManager::Clear( PhysicsSystem& physics )
 		inst.wasPublishedSleeping = false;
 		inst.held = false;
 		inst.wasActiveBeforeHold = false;
+		inst.lastFluidSurfaceZ = -1.0e30f;
+		inst.lastFluidVel[0] = inst.lastFluidVel[1] = inst.lastFluidVel[2] = 0.0f;
+		inst.hadFluidLastStep = false;
 		inst.pendingImpact = {};
 		inst.pendingImpactScore = 0.0f;
 	}
 	instances.clear();
+	filterTable.clear();
 	freeSlots.clear();
 	handleToSlot.clear();
 	ownedConstraints.clear();
@@ -2184,7 +2824,11 @@ void idSJRagdollManager::Clear( PhysicsSystem& physics )
 	publishedActiveCount = 0;
 	publishedTotalCount = 0;
 	liveCount = 0;
+	heldCount = 0;
 	nextHandle = 0;
 	nextGroupID = 0;
 	publishedDirty = false;
+	anyKnownActive = false;
+	anyToneActive = false;
+	allPublishedStablyAsleep = false;
 }

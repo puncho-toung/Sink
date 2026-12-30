@@ -1446,6 +1446,10 @@ bool idPhysics_Player::CheckJump()
 		return false;
 	}
 
+	addVelocity = 2.0f * maxJumpHeight * -gravityVector;
+	const float jumpSpeed = idMath::Sqrt( addVelocity.Normalize() );
+	addVelocity *= jumpSpeed;
+
 	if( SJ_RigidBackendActive() && groundEntityPtr.GetEntity() != NULL )
 	{
 		idEntity* groundEnt = groundEntityPtr.GetEntity();
@@ -1453,16 +1457,57 @@ bool idPhysics_Player::CheckJump()
 			groundEnt->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
 			static_cast<idPhysics_RigidBody*>( groundEnt->GetPhysics() )->UsesSunkJolt() )
 		{
-			SJ_QueueActorStandingWeight( self, groundEnt, groundTrace.c.point, gravityVector * mass, true );
+			idPhysics_RigidBody* rb = static_cast<idPhysics_RigidBody*>( groundEnt->GetPhysics() );
+
+			// NM-10 / FS1-14: compute exact clamped contact-patch Center of Pressure (CoP).
+			idBounds supportPatch;
+			supportPatch.Clear();
+			int supportHits = 0;
+			for( int ci = 0; ci < contacts.Num(); ++ci )
+			{
+				if( contacts[ci].entityNum == groundEnt->entityNumber )
+				{
+					supportPatch.AddPoint( contacts[ci].point );
+					++supportHits;
+				}
+			}
+			idVec3 weightPoint = groundTrace.c.point;
+			if( supportHits > 0 )
+			{
+				weightPoint.x = idMath::ClampFloat( supportPatch[0].x, supportPatch[1].x, current.origin.x );
+				weightPoint.y = idMath::ClampFloat( supportPatch[0].y, supportPatch[1].y, current.origin.y );
+				weightPoint.z = 0.5f * ( supportPatch[0].z + supportPatch[1].z );
+			}
+
+			// NM-11: inherit clamped non-downward surface point velocity (<= 500 u/s).
+			impactInfo_t surfInfo;
+			rb->GetImpactInfo( 0, weightPoint, &surfInfo );
+			idVec3 inheritVel = surfInfo.velocity;
+			const float downProj = inheritVel * gravityNormal;
+			if( downProj > 0.0f )
+			{
+				inheritVel -= downProj * gravityNormal;
+			}
+			const float inheritLen = inheritVel.Length();
+			if( inheritLen > 500.0f )
+			{
+				inheritVel *= ( 500.0f / inheritLen );
+			}
+			current.velocity += inheritVel;
+
+			// NM-11: Newton 3rd-law reduced-mass jump push-off force at weightPoint.
+			const float mProp = Max( 1.0f, rb->GetMass() );
+			const float mRed = ( mass * mProp ) / ( mass + mProp );
+			const float pushOffImpulse = Min( mRed * jumpSpeed, mProp * 180.0f );
+			const float hz = Max( 1.0f, float( com_engineHz_latched ) );
+			const idVec3 totalForce = gravityVector * mass + gravityNormal * ( pushOffImpulse * hz );
+			SJ_QueueActorStandingWeight( self, groundEnt, weightPoint, totalForce, true );
 		}
 	}
 
 	groundPlane = false;		// jumping away
 	walking = false;
 	current.movementFlags |= PMF_JUMP_HELD | PMF_JUMPED;
-
-	addVelocity = 2.0f * maxJumpHeight * -gravityVector;
-	addVelocity *= idMath::Sqrt( addVelocity.Normalize() );
 	current.velocity += addVelocity;
 
 	return true;
@@ -1707,7 +1752,7 @@ void idPhysics_Player::MovePlayer( int msec )
 	idPhysics_Player::SetWaterLevel();
 	idPhysics_Player::CheckGround();
 
-	// SJ2: sleep-guarded standing weight onto sunkJolt rigid supports (once per tick after final CheckGround).
+	// SJ2 / NM-10 / FS1-14: sleep-guarded standing weight at exact clamped contact-patch CoP.
 	if( SJ_RigidBackendActive() && walking && groundEntityPtr.GetEntity() != NULL )
 	{
 		idEntity* groundEnt = groundEntityPtr.GetEntity();
@@ -1715,7 +1760,25 @@ void idPhysics_Player::MovePlayer( int msec )
 			groundEnt->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
 			static_cast<idPhysics_RigidBody*>( groundEnt->GetPhysics() )->UsesSunkJolt() )
 		{
-			SJ_QueueActorStandingWeight( self, groundEnt, groundTrace.c.point, gravityVector * mass, HasJumped() );
+			idBounds supportPatch;
+			supportPatch.Clear();
+			int supportHits = 0;
+			for( int ci = 0; ci < contacts.Num(); ++ci )
+			{
+				if( contacts[ci].entityNum == groundEnt->entityNumber )
+				{
+					supportPatch.AddPoint( contacts[ci].point );
+					++supportHits;
+				}
+			}
+			idVec3 weightPoint = groundTrace.c.point;
+			if( supportHits > 0 )
+			{
+				weightPoint.x = idMath::ClampFloat( supportPatch[0].x, supportPatch[1].x, current.origin.x );
+				weightPoint.y = idMath::ClampFloat( supportPatch[0].y, supportPatch[1].y, current.origin.y );
+				weightPoint.z = 0.5f * ( supportPatch[0].z + supportPatch[1].z );
+			}
+			SJ_QueueActorStandingWeight( self, groundEnt, weightPoint, gravityVector * mass, HasJumped() );
 		}
 	}
 

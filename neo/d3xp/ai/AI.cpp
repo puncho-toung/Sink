@@ -1439,7 +1439,7 @@ void idAI::ThinkSense( int previousTime, int time )
 		const idVec3 prevVisReachPos = lastVisibleReachableEnemyPos;
 		UpdateEnemyPosition();
 		idActor* visEnemy = enemy.GetEntity();
-		if( visEnemy != NULL && AI_ENEMY_VISIBLE && SJ_FluidHasAnyActiveOrWetState() &&
+		if( visEnemy != NULL && AI_ENEMY_VISIBLE && SJ_FluidHasAnySmoke() &&
 			SJ_FluidLineOccludedBySmoke( GetEyePosition(), visEnemy->GetEyePosition(), 32.0f ) )
 		{
 			AI_ENEMY_VISIBLE = false;
@@ -1659,7 +1659,7 @@ void idAI::ThinkFluidHazards( int fromTime, int toTime )
 	const bool feetSubmerged = feetSample.hasSpan &&
 							   feetSample.totalLiquidDepth >= 0.5f &&
 							   feetSample.surfaceZ > org.z + 0.5f &&
-							   org.z >= feetSample.crustTopZ - 8.0f;
+							   org.z >= feetSample.floorZ - 8.0f;
 	const float effFeetSubmersion = feetSubmerged
 		? Max( feetSample.submersionDepth, feetSample.surfaceZ - org.z )
 		: 0.0f;
@@ -1942,12 +1942,11 @@ bool idAI::IsLodUrgent( int curTime ) const
 	{
 		return true;
 	}
-	if( !physicsObj.IsAtRest() )
+	if( physicsObj.HasInvalidatedGroundEntity() )
 	{
-		if( physicsObj.HasInvalidatedGroundEntity() )
-		{
-			return true;
-		}
+		return true;
+	}
+	{
 		const idEntity* groundEnt = physicsObj.GetGroundEntity();
 		if( groundEnt != NULL && groundEnt != gameLocal.world )
 		{

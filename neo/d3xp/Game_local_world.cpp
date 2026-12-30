@@ -1263,8 +1263,9 @@ void idGameLocal::RadiusPush( const idVec3& origin, const float radius, const fl
 			continue;
 		}
 
+		const idVec3 boundsCenter = !absBounds.IsCleared() ? absBounds.GetCenter() : clipModel->GetOrigin();
 		// LOS check before marking dedupEnt pushed so an occluded limb never blocks an exposed limb.
-		if( gameRenderWorld->FastWorldTrace( result, origin, clipModel->GetOrigin() ) )
+		if( gameRenderWorld->FastWorldTrace( result, origin, boundsCenter ) )
 		{
 			continue;
 		}
@@ -1274,9 +1275,19 @@ void idGameLocal::RadiusPush( const idVec3& origin, const float radius, const fl
 			pushedEntities[numPushedEntities++] = dedupEnt;
 		}
 
-		const float falloff = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - ( dist / Max( 1.0f, radius ) ) );
-		const idVec3 rawDir = absBounds.GetCenter() - origin;
-		SJ_ApplyWeaponImpulse( ent, world, clipModel->GetId(), clipModel->GetOrigin(), rawDir, splashParams, scale * falloff );
+		const float u = idMath::ClampFloat( 0.0f, 1.0f, dist / Max( 1.0f, radius ) );
+		const float falloff = ( 1.0f - u ) * idMath::Sqrt( 1.0f - u );
+		const idVec3 rawDir = boundsCenter - origin;
+		idVec3 nearPt = boundsCenter;
+		if( !absBounds.IsCleared() )
+		{
+			nearPt.Set(
+				idMath::ClampFloat( absBounds[0].x, absBounds[1].x, origin.x ),
+				idMath::ClampFloat( absBounds[0].y, absBounds[1].y, origin.y ),
+				idMath::ClampFloat( absBounds[0].z, absBounds[1].z, origin.z ) );
+		}
+		const idVec3 applyPt = boundsCenter + ( nearPt - boundsCenter ) * 0.40f;
+		SJ_ApplyWeaponImpulse( ent, world, clipModel->GetId(), applyPt, rawDir, splashParams, scale * falloff );
 	}
 }
 

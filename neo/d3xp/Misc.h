@@ -311,6 +311,10 @@ public:
 
 	void					Spawn();
 	virtual bool			LoadAF();
+	virtual const char*		GetAFDeclName() const override
+	{
+		return spawnArgs.GetString( "ragdoll", "" );
+	}
 	bool					StartRagdoll();
 	virtual bool			GetPhysicsToSoundTransform( idVec3& origin, idMat3& axis );
 

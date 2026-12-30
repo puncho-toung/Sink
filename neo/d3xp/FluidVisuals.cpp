@@ -27,6 +27,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 #include "Game_local.h"
 #include "FluidVisuals.h"
+#include "FluidReactions.h"
 #include "../renderer/MediaLayers.h"
 #include <algorithm>
 
@@ -61,6 +62,11 @@ struct entityCoatEntry_t
 	float			bloodSoak		= 0.0f;
 	float			charAmount		= 0.0f;
 	int				lastUpdateMs	= 0;
+	uint8_t			sentWetQ		= 0;
+	uint8_t			sentBloodQ		= 0;
+	uint8_t			sentCharQ		= 0;
+	qhandle_t		sentDefHandle	= -1;
+	bool			hasSentPbr		= false;
 };
 
 struct splatThrottleEntry_t
@@ -95,6 +101,8 @@ bool							g_fireLightHandlesInit = false;
 int								g_activeFireLightCount = 0;
 
 idList<entityCoatEntry_t>		g_entityCoats;
+int16_t							g_entityCoatSlot[MAX_GENTITIES];
+bool							g_entityCoatSlotInit = false;
 splatThrottleEntry_t			g_splatHistory[kMaxSplatHistory];
 int								g_splatHistoryCursor = 0;
 int								g_splatFrameTimeMs = -1;
@@ -125,6 +133,56 @@ void EnsureHandlePoolsInit()
 			g_fireLightHandles[i] = -1;
 		}
 		g_fireLightHandlesInit = true;
+	}
+	if( !g_entityCoatSlotInit )
+	{
+		for( int i = 0; i < MAX_GENTITIES; ++i )
+		{
+			g_entityCoatSlot[i] = -1;
+		}
+		g_entityCoatSlotInit = true;
+	}
+}
+
+ID_INLINE uint8_t QuantizeCoatByte( float v )
+{
+	return static_cast<uint8_t>( idMath::ClampInt( 0, 255, idMath::Ftoi( v * 255.0f + 0.5f ) ) );
+}
+
+void RemoveEntityCoatAt( int idx )
+{
+	const int entNum = g_entityCoats[idx].entityNumber;
+	if( entNum >= 0 && entNum < MAX_GENTITIES && g_entityCoatSlot[entNum] == idx )
+	{
+		g_entityCoatSlot[entNum] = -1;
+	}
+	const int lastIdx = g_entityCoats.Num() - 1;
+	g_entityCoats.RemoveIndexFast( idx );
+	if( idx < g_entityCoats.Num() && idx != lastIdx )
+	{
+		const int movedEntNum = g_entityCoats[idx].entityNumber;
+		if( movedEntNum >= 0 && movedEntNum < MAX_GENTITIES )
+		{
+			g_entityCoatSlot[movedEntNum] = static_cast<int16_t>( idx );
+		}
+	}
+}
+
+void SyncEntityCoatPbrIfChanged( entityCoatEntry_t& entry, qhandle_t defHandle )
+{
+	const uint8_t qWet = QuantizeCoatByte( entry.wetness );
+	const uint8_t qBlood = QuantizeCoatByte( entry.bloodSoak );
+	const uint8_t qChar = QuantizeCoatByte( entry.charAmount );
+	if( !entry.hasSentPbr || entry.sentDefHandle != defHandle ||
+		entry.sentWetQ != qWet || entry.sentBloodQ != qBlood || entry.sentCharQ != qChar )
+	{
+		const renderEntityPbrStatus_t status = { entry.wetness, entry.bloodSoak, entry.charAmount, 0.0f };
+		gameRenderWorld->SetEntityPbrStatus( defHandle, status );
+		entry.sentWetQ = qWet;
+		entry.sentBloodQ = qBlood;
+		entry.sentCharQ = qChar;
+		entry.sentDefHandle = defHandle;
+		entry.hasSentPbr = true;
 	}
 }
 
@@ -438,6 +496,57 @@ void BuildTileRenderModel(
 	const float tileOriginY = float( tile.tileY ) * float( SJ_FLUID_TILE_DIM ) * SJ_FLUID_CELL_SIZE;
 	const float uvScale = 1.0f / 64.0f;
 
+	// NP-5: Precompute shared 17x17 corner height grid when every cell in the 18x18 window has <= 1 span.
+	bool hasMultiSpan = false;
+	for( int gy = 0; gy < 18 && !hasMultiSpan; ++gy )
+	{
+		for( int gx = 0; gx < 18; ++gx )
+		{
+			if( gridCount[gx][gy] > 1 )
+			{
+				hasMultiSpan = true;
+				break;
+			}
+		}
+	}
+	float cornerGridZ[17][17];
+	uint8_t cornerGridValid[17][17] = {};
+	if( !hasMultiSpan )
+	{
+		for( int vy = 0; vy <= 16; ++vy )
+		{
+			for( int vx = 0; vx <= 16; ++vx )
+			{
+				float minZ = 1.0e30f;
+				float maxZ = -1.0e30f;
+				float sum = 0.0f;
+				int cnt = 0;
+				for( int oy = 0; oy <= 1; ++oy )
+				{
+					for( int ox = 0; ox <= 1; ++ox )
+					{
+						const int gx = vx - ox + 1;
+						const int gy = vy - oy + 1;
+						if( gridCount[gx][gy] == 1 )
+						{
+							const sjFluidVisualCell_t* nc = grid[gx][gy][0];
+							const float nSurfZ = ( nc->ceilingZ > nc->floorZ ) ? Min( nc->currSurfaceZ, nc->ceilingZ ) : nc->currSurfaceZ;
+							sum += nSurfZ;
+							minZ = Min( minZ, nSurfZ );
+							maxZ = Max( maxZ, nSurfZ );
+							++cnt;
+						}
+					}
+				}
+				if( cnt > 0 && ( maxZ - minZ ) <= 16.0f )
+				{
+					cornerGridZ[vy][vx] = sum / float( cnt );
+					cornerGridValid[vy][vx] = 1u;
+				}
+			}
+		}
+	}
+
 	idList<idDrawVert> verts;
 	idList<triIndex_t> indexes;
 	int surfId = 0;
@@ -473,13 +582,24 @@ void BuildTileRenderModel(
 			const float cellSurfZ = ( cell.ceilingZ > cell.floorZ ) ? Min( cell.currSurfaceZ, cell.ceilingZ ) : cell.currSurfaceZ;
 			auto sampleCornerZ = [&]( int dx0, int dy0 ) -> float
 			{
+				const int vx = lx + dx0;
+				const int vy = ly + dy0;
+				if( !hasMultiSpan && cornerGridValid[vy][vx] != 0u )
+				{
+					float z = cornerGridZ[vy][vx];
+					if( cell.ceilingZ > cell.floorZ )
+					{
+						z = Min( z, cell.ceilingZ );
+					}
+					return z;
+				}
 				float sum = 0.0f;
 				int count = 0;
 				for( int oy = 0; oy <= 1; ++oy )
 				{
 					for( int ox = 0; ox <= 1; ++ox )
 					{
-						const sjFluidVisualCell_t* nc = FindCellInGrid( grid, gridCount, lx + dx0 - ox, ly + dy0 - oy, cellSurfZ );
+						const sjFluidVisualCell_t* nc = FindCellInGrid( grid, gridCount, vx - ox, vy - oy, cellSurfZ );
 						if( nc != NULL )
 						{
 							const float nSurfZ = ( nc->ceilingZ > nc->floorZ ) ? Min( nc->currSurfaceZ, nc->ceilingZ ) : nc->currSurfaceZ;
@@ -930,13 +1050,28 @@ void UpdateUnderwaterMediaVolume( const idVec3& viewOrigin )
 	}
 }
 
-void UpdateMediaVolumes( const idList<sjFluidVisualTile_t>& tiles, const idVec3& viewOrigin )
+void UpdateMediaVolumes( const idList<sjFluidVisualTile_t>& tiles, const idVec3& viewOrigin, bool hasGasCells )
 {
 	if( gameRenderWorld == NULL )
 	{
 		return;
 	}
 	EnsureHandlePoolsInit();
+
+	if( !hasGasCells )
+	{
+		for( int i = 0; i < g_activeMediaCount; ++i )
+		{
+			if( g_mediaHandles[i] >= 0 )
+			{
+				gameRenderWorld->FreeMediaDef( g_mediaHandles[i] );
+				g_mediaHandles[i] = -1;
+			}
+		}
+		g_activeMediaCount = 0;
+		UpdateUnderwaterMediaVolume( viewOrigin );
+		return;
+	}
 
 	struct gasMediaCandidate_t
 	{
@@ -1036,13 +1171,36 @@ void UpdateMediaVolumes( const idList<sjFluidVisualTile_t>& tiles, const idVec3&
 	UpdateUnderwaterMediaVolume( viewOrigin );
 }
 
-void UpdateFireAndHeatHaze( const idList<sjFluidVisualTile_t>& tiles, const idVec3& viewOrigin, int timeMs )
+void UpdateFireAndHeatHaze( const idList<sjFluidVisualTile_t>& tiles, const idVec3& viewOrigin, int timeMs, bool hasFireOrSteamCells )
 {
 	if( gameRenderWorld == NULL )
 	{
 		return;
 	}
 	EnsureHandlePoolsInit();
+
+	if( !hasFireOrSteamCells )
+	{
+		for( int i = 0; i < g_activeFxCount; ++i )
+		{
+			if( g_fxHandles[i] >= 0 )
+			{
+				gameRenderWorld->FreeFxVolumeDef( g_fxHandles[i] );
+				g_fxHandles[i] = -1;
+			}
+		}
+		g_activeFxCount = 0;
+		for( int i = 0; i < g_activeFireLightCount; ++i )
+		{
+			if( g_fireLightHandles[i] >= 0 )
+			{
+				gameRenderWorld->FreeLightDef( g_fireLightHandles[i] );
+				g_fireLightHandles[i] = -1;
+			}
+		}
+		g_activeFireLightCount = 0;
+		return;
+	}
 
 	struct fxCandidate_t
 	{
@@ -1283,7 +1441,7 @@ void UpdateEntityCoats( int timeMs )
 		if( !validEnt || curHandle < 0 )
 		{
 			SafeClearEntityCoatPbrStatus( entry );
-			g_entityCoats.RemoveIndexFast( i );
+			RemoveEntityCoatAt( i );
 			continue;
 		}
 
@@ -1301,12 +1459,11 @@ void UpdateEntityCoats( int timeMs )
 		if( entry.wetness < 0.01f && entry.bloodSoak < 0.01f && entry.charAmount < 0.01f )
 		{
 			gameRenderWorld->ClearEntityPbrStatus( curHandle );
-			g_entityCoats.RemoveIndexFast( i );
+			RemoveEntityCoatAt( i );
 		}
 		else
 		{
-			const renderEntityPbrStatus_t status = { entry.wetness, entry.bloodSoak, entry.charAmount, 0.0f };
-			gameRenderWorld->SetEntityPbrStatus( curHandle, status );
+			SyncEntityCoatPbrIfChanged( entry, curHandle );
 		}
 	}
 }
@@ -1329,7 +1486,6 @@ void SJ_FluidUpdateVisuals( const idVec3& viewOrigin, int timeMs )
 	if( curStamp == g_lastVisualChangeStamp && g_lastVisualChangeStamp != 0u && !g_hasDeferredTileRebuilds )
 	{
 		UpdateUnderwaterMediaVolume( viewOrigin );
-		UpdateLavaTileShaderParms( timeMs );
 		UpdateEntityCoats( timeMs );
 		return;
 	}
@@ -1448,9 +1604,14 @@ void SJ_FluidUpdateVisuals( const idVec3& viewOrigin, int timeMs )
 		}
 	}
 
+	sjFluidStats_t fluidStats;
+	SJ_FluidGetStats( fluidStats );
+	const bool hasGasCells = ( fluidStats.gasCells > 0 );
+	const bool hasFireOrSteamCells = ( fluidStats.burningCells > 0 || fluidStats.gasCells > 0 );
+
 	UpdateStreamVisuals( streams );
-	UpdateMediaVolumes( tiles, viewOrigin );
-	UpdateFireAndHeatHaze( tiles, viewOrigin, timeMs );
+	UpdateMediaVolumes( tiles, viewOrigin, hasGasCells );
+	UpdateFireAndHeatHaze( tiles, viewOrigin, timeMs, hasFireOrSteamCells );
 	UpdateLavaTileShaderParms( timeMs );
 	UpdateEntityCoats( timeMs );
 	g_hasDeferredTileRebuilds = ( deferredRebuilds > 0 );
@@ -1524,6 +1685,12 @@ void SJ_FluidClearVisuals()
 	g_activeFxCount = 0;
 	g_activeFireLightCount = 0;
 	g_entityCoats.Clear();
+	for( int i = 0; i < MAX_GENTITIES; ++i )
+	{
+		g_entityCoatSlot[i] = -1;
+	}
+	g_entityCoatSlotInit = true;
+	SJ_FluidResetDeclsCache();
 	memset( g_splatHistory, 0, sizeof( g_splatHistory ) );
 	g_splatHistoryCursor = 0;
 	g_splatFrameTimeMs = -1;
@@ -1569,22 +1736,27 @@ void SJ_FluidApplyEntityCoat( idEntity* ent, const sjFluidSample_t& sample, int 
 		targetChar = Max( targetChar, 0.85f );
 	}
 
-	int existingIdx = -1;
-	for( int i = 0; i < g_entityCoats.Num(); ++i )
+	// NB-18: Early-return on dry/zero-target samples BEFORE touching existing coat's lastUpdateMs so coats decay properly.
+	if( targetWet < 0.01f && targetBlood < 0.01f && targetChar < 0.01f )
 	{
-		if( g_entityCoats[i].entityNumber == ent->entityNumber )
-		{
-			existingIdx = i;
-			break;
-		}
+		return;
+	}
+
+	if( ent->entityNumber < 0 || ent->entityNumber >= MAX_GENTITIES )
+	{
+		return;
+	}
+	EnsureHandlePoolsInit();
+
+	int existingIdx = g_entityCoatSlot[ent->entityNumber];
+	if( existingIdx >= 0 && ( existingIdx >= g_entityCoats.Num() || g_entityCoats[existingIdx].entityNumber != ent->entityNumber ) )
+	{
+		g_entityCoatSlot[ent->entityNumber] = -1;
+		existingIdx = -1;
 	}
 
 	if( existingIdx < 0 )
 	{
-		if( targetWet < 0.01f && targetBlood < 0.01f && targetChar < 0.01f )
-		{
-			return;
-		}
 		if( g_entityCoats.Num() >= kMaxEntityCoats )
 		{
 			int oldestIdx = 0;
@@ -1596,7 +1768,7 @@ void SJ_FluidApplyEntityCoat( idEntity* ent, const sjFluidSample_t& sample, int 
 				}
 			}
 			SafeClearEntityCoatPbrStatus( g_entityCoats[oldestIdx] );
-			g_entityCoats.RemoveIndexFast( oldestIdx );
+			RemoveEntityCoatAt( oldestIdx );
 		}
 
 		entityCoatEntry_t fresh;
@@ -1607,8 +1779,8 @@ void SJ_FluidApplyEntityCoat( idEntity* ent, const sjFluidSample_t& sample, int 
 		fresh.bloodSoak = targetBlood;
 		fresh.charAmount = targetChar;
 		fresh.lastUpdateMs = timeMs;
-		g_entityCoats.Append( fresh );
-		existingIdx = g_entityCoats.Num() - 1;
+		existingIdx = g_entityCoats.Append( fresh );
+		g_entityCoatSlot[ent->entityNumber] = static_cast<int16_t>( existingIdx );
 	}
 	else
 	{
@@ -1618,6 +1790,7 @@ void SJ_FluidApplyEntityCoat( idEntity* ent, const sjFluidSample_t& sample, int 
 			entry.wetness = 0.0f;
 			entry.bloodSoak = 0.0f;
 			entry.charAmount = 0.0f;
+			entry.hasSentPbr = false;
 			entry.spawnId = gameLocal.spawnIds[ent->entityNumber];
 		}
 		entry.defHandle = defHandle;
@@ -1627,9 +1800,7 @@ void SJ_FluidApplyEntityCoat( idEntity* ent, const sjFluidSample_t& sample, int 
 		entry.lastUpdateMs = timeMs;
 	}
 
-	const entityCoatEntry_t& finalEntry = g_entityCoats[existingIdx];
-	const renderEntityPbrStatus_t status = { finalEntry.wetness, finalEntry.bloodSoak, finalEntry.charAmount, 0.0f };
-	gameRenderWorld->SetEntityPbrStatus( defHandle, status );
+	SyncEntityCoatPbrIfChanged( g_entityCoats[existingIdx], defHandle );
 }
 
 void SJ_FluidNotifyWorldScorchOrWet( const idVec3& pos, const idVec3& normal, float radius, bool isScorch, float strength )

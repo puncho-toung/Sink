@@ -604,6 +604,8 @@ idAFEntity_Base::idAFEntity_Base()
 	combatModelContents = 0;
 	nextSoundTime = 0;
 	clientAFPoseDirty = false;
+	clientAFSnapSeeded = false;
+	clientAFClipSolid = false;
 	spawnOrigin.Zero();
 	spawnAxis.Identity();
 }
@@ -649,6 +651,8 @@ void idAFEntity_Base::Restore( idRestoreGame* savefile )
 
 	af.Restore( savefile );
 	clientAFPoseDirty = false;
+	clientAFSnapSeeded = false;
+	clientAFClipSolid = false;
 
 	if( af.IsActive() && animator.ModelHandle() )
 	{
@@ -807,7 +811,21 @@ void idAFEntity_Base::ClientThink( const int curTime, const float fraction, cons
 {
 	if( af.IsActive() )
 	{
-		if( clientAFPoseDirty || af.UsesSJRagdoll() )
+		bool poseChanged = false;
+		if( af.UsesSJRagdoll() )
+		{
+			poseChanged = ( af.GetSJPhysics() != NULL && !af.GetSJPhysics()->IsAtRest() );
+		}
+		else
+		{
+			poseChanged = af.GetPhysics()->Interpolate( fraction );
+			if( poseChanged && clientAFClipSolid )
+			{
+				af.GetPhysics()->UpdateClipModels();
+			}
+		}
+
+		if( poseChanged || clientAFPoseDirty )
 		{
 			af.InvalidatePoseCache();
 			if( af.UpdateAnimation() )
@@ -815,10 +833,10 @@ void idAFEntity_Base::ClientThink( const int curTime, const float fraction, cons
 				animator.CreateFrame( curTime, true );
 				UpdateVisuals();
 			}
+			Present();
+			LinkCombat();
 			clientAFPoseDirty = false;
 		}
-		Present();
-		LinkCombat();
 		return;
 	}
 	idAnimatedEntity::ClientThink( curTime, fraction, predict );
@@ -849,14 +867,19 @@ void idAFEntity_Base::WriteToSnapshot( idBitMsg& msg ) const
 	}
 	else
 	{
-		const idVec3 org = GetPhysics()->GetOrigin();
-		const idCQuat quat = GetPhysics()->GetAxis().ToCQuat();
-		msg.WriteFloat( org.x );
-		msg.WriteFloat( org.y );
-		msg.WriteFloat( org.z );
-		msg.WriteFloat( quat.x );
-		msg.WriteFloat( quat.y );
-		msg.WriteFloat( quat.z );
+		const bool hasWorldPose = ( GetBindMaster() == NULL );
+		msg.WriteBits( hasWorldPose ? 1 : 0, 1 );
+		if( hasWorldPose )
+		{
+			const idVec3 org = GetPhysics()->GetOrigin();
+			const idCQuat quat = GetPhysics()->GetAxis().ToCQuat();
+			msg.WriteFloat( org.x );
+			msg.WriteFloat( org.y );
+			msg.WriteFloat( org.z );
+			msg.WriteFloat( quat.x );
+			msg.WriteFloat( quat.y );
+			msg.WriteFloat( quat.z );
+		}
 	}
 }
 
@@ -868,24 +891,16 @@ idAFEntity_Base::ReadFromSnapshot
 void idAFEntity_Base::ReadFromSnapshot( const idBitMsg& msg )
 {
 	const bool newHidden = ( msg.ReadBits( 1 ) != 0 );
-	if( newHidden != fl.hidden )
-	{
-		if( newHidden )
-		{
-			Hide();
-		}
-		else
-		{
-			Show();
-		}
-	}
-
 	const bool activeAF = ( msg.ReadBits( 1 ) != 0 );
+
 	if( activeAF )
 	{
-		if( !af.IsLoaded() )
+		const bool afClipSolid = ( msg.ReadBits( 1 ) != 0 );
+		const bool shouldApply = !clientAFSnapSeeded || msg.HasChanged() || !af.IsActive() || ( newHidden != fl.hidden ) || ( afClipSolid != clientAFClipSolid );
+
+		if( shouldApply && !af.IsLoaded() )
 		{
-			const char* afName = spawnArgs.GetString( "articulatedFigure", "" );
+			const char* afName = GetAFDeclName();
 			if( afName != NULL && afName[0] != '\0' )
 			{
 				af.SetAnimator( GetAnimator() );
@@ -893,8 +908,24 @@ void idAFEntity_Base::ReadFromSnapshot( const idBitMsg& msg )
 			}
 		}
 
-		const bool afClipSolid = ( msg.ReadBits( 1 ) != 0 );
-		const bool clientPoseReady = af.EnsureClientPoseActive();
+		bool clientPoseReady = af.IsActive();
+		if( shouldApply )
+		{
+			if( newHidden != fl.hidden )
+			{
+				if( newHidden )
+				{
+					Hide();
+				}
+				else
+				{
+					Show();
+				}
+			}
+			clientPoseReady = af.EnsureClientPoseActive( afClipSolid );
+		}
+
+		// Always consume the physics bit payload for exact cursor symmetry.
 		if( af.UsesSJRagdoll() && af.GetSJPhysics() != NULL )
 		{
 			af.GetSJPhysics()->ReadFromSnapshot( msg );
@@ -904,64 +935,106 @@ void idAFEntity_Base::ReadFromSnapshot( const idBitMsg& msg )
 			af.GetPhysics()->ReadFromSnapshot( msg );
 		}
 
-		if( !afClipSolid )
+		if( !shouldApply )
+		{
+			return;
+		}
+
+		clientAFSnapSeeded = true;
+		clientAFClipSolid = afClipSolid;
+
+		if( afClipSolid )
 		{
 			if( af.UsesSJRagdoll() && af.GetSJPhysics() != NULL )
 			{
+				af.GetSJPhysics()->EnableClip();
+				af.GetSJPhysics()->LinkClip();
+			}
+			else if( af.GetPhysics()->GetNumBodies() > 0 )
+			{
+				af.GetPhysics()->EnableClip();
+				af.GetPhysics()->UpdateClipModels();
+			}
+		}
+		else
+		{
+			if( af.UsesSJRagdoll() && af.GetSJPhysics() != NULL )
+			{
+				af.GetSJPhysics()->DisableClip();
 				af.GetSJPhysics()->UnlinkClip();
 			}
 			else
 			{
+				af.GetPhysics()->DisableClip();
 				af.GetPhysics()->UnlinkClip();
 			}
 		}
 
-		clientAFPoseDirty = true;
-
 		if( clientPoseReady )
 		{
-			af.InvalidatePoseCache();
-			if( af.UpdateAnimation() )
-			{
-				animator.CreateFrame( gameLocal.time, true );
-			}
-			UpdateVisuals();
-			LinkCombat();
-			Present();
+			clientAFPoseDirty = true;
 		}
 	}
 	else
 	{
+		const bool hasWorldPose = ( msg.ReadBits( 1 ) != 0 );
+		idVec3 org = vec3_origin;
+		idCQuat quat( 0.0f, 0.0f, 0.0f );
+		if( hasWorldPose )
+		{
+			org.x = msg.ReadFloat();
+			org.y = msg.ReadFloat();
+			org.z = msg.ReadFloat();
+			quat.x = msg.ReadFloat();
+			quat.y = msg.ReadFloat();
+			quat.z = msg.ReadFloat();
+		}
+
+		const bool shouldApply = !clientAFSnapSeeded || msg.HasChanged() || af.IsActive() || ( newHidden != fl.hidden );
+		if( !shouldApply )
+		{
+			return;
+		}
+
+		clientAFSnapSeeded = true;
+		clientAFClipSolid = false;
+
+		if( newHidden != fl.hidden )
+		{
+			if( newHidden )
+			{
+				Hide();
+			}
+			else
+			{
+				Show();
+			}
+		}
+
 		if( af.IsActive() )
 		{
 			af.Stop();
 		}
 		clientAFPoseDirty = false;
 
-		idVec3 org;
-		idCQuat quat;
-		org.x = msg.ReadFloat();
-		org.y = msg.ReadFloat();
-		org.z = msg.ReadFloat();
-		quat.x = msg.ReadFloat();
-		quat.y = msg.ReadFloat();
-		quat.z = msg.ReadFloat();
-
-		idPhysics* phys = GetPhysics();
-		if( phys != NULL )
+		if( hasWorldPose && GetBindMaster() == NULL )
 		{
-			if( phys->IsType( idPhysics_AF::Type ) )
+			idPhysics* phys = GetPhysics();
+			if( phys != NULL )
 			{
-				SetPhysics( NULL );
-				phys = GetPhysics();
-			}
-			if( phys != NULL && std::isfinite( org.x ) && std::isfinite( org.y ) && std::isfinite( org.z ) &&
-				std::isfinite( quat.x ) && std::isfinite( quat.y ) && std::isfinite( quat.z ) )
-			{
-				idMat3 axis = quat.ToMat3();
-				axis.OrthoNormalizeSelf();
-				phys->SetOrigin( org );
-				phys->SetAxis( axis );
+				if( phys->IsType( idPhysics_AF::Type ) )
+				{
+					SetPhysics( NULL );
+					phys = GetPhysics();
+				}
+				if( phys != NULL && std::isfinite( org.x ) && std::isfinite( org.y ) && std::isfinite( org.z ) &&
+					std::isfinite( quat.x ) && std::isfinite( quat.y ) && std::isfinite( quat.z ) )
+				{
+					idMat3 axis = quat.ToMat3();
+					axis.OrthoNormalizeSelf();
+					phys->SetOrigin( org );
+					phys->SetAxis( axis );
+				}
 			}
 		}
 		UpdateVisuals();
@@ -2062,7 +2135,7 @@ void idAFEntity_WithAttachedHead::SetupHead()
 		{
 			headArgs.SetVector( "modelscale_vec", GetModelScale() );
 		}
-		headEnt = static_cast<idAFAttachment*>( gameLocal.SpawnEntityType( idAFAttachment::Type, &headArgs ) );
+		headEnt = static_cast<idAFAttachment*>( gameLocal.SpawnEntityType( idAFAttachment::Type, &headArgs, common->IsClient() ) );
 		headEnt->SetName( va( "%s_head", name.c_str() ) );
 		headEnt->SetBody( this, headModel, joint );
 		headEnt->SetCombatModel();
@@ -2090,6 +2163,28 @@ idAFEntity_WithAttachedHead::Think
 void idAFEntity_WithAttachedHead::Think()
 {
 	idAFEntity_Base::Think();
+}
+
+/*
+================
+idAFEntity_WithAttachedHead::ClientThink
+================
+*/
+void idAFEntity_WithAttachedHead::ClientThink( const int curTime, const float fraction, const bool predict )
+{
+	const bool bodyAtRest = ( af.UsesSJRagdoll() && af.GetSJPhysics() != NULL ) ? af.GetSJPhysics()->IsAtRest() : af.GetPhysics()->IsAtRest();
+	const bool shouldUpdateHead = af.IsActive() && ( clientAFPoseDirty || !bodyAtRest );
+	idAFEntity_Base::ClientThink( curTime, fraction, predict );
+	idAFAttachment* headEnt = head.GetEntity();
+	if( headEnt != NULL && shouldUpdateHead )
+	{
+		if( headEnt->GetPhysics() != NULL )
+		{
+			headEnt->GetPhysics()->Evaluate( 0, curTime );
+		}
+		headEnt->UpdateVisuals();
+		headEnt->Present();
+	}
 }
 
 /*

@@ -30,6 +30,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include <algorithm>
 #include "Game_local.h"
 #include "FluidContainer.h"
+#include "Destructible.h"
 #include "physics/Physics_SJWorld.h"
 #include "physics/Physics_SJLight.h"
 
@@ -57,11 +58,14 @@ struct sjContainerGlassShard_t
 };
 
 sjSpillParcel_t			g_spillParcels[SJ_CONTAINER_MAX_SPILL_PARCELS];
+int						g_activeSpillParcelCount = 0;
 idList<idFluidContainer*> g_liveContainers;
 sjContainerGlassShard_t	g_glassShards[SJ_CONTAINER_MAX_GLASS_SHARDS];
+int						g_activeGlassShardCount = 0;
 idRenderModel*			g_glassShardModel = NULL;
 renderEntity_t			g_glassShardRE = {};
 qhandle_t				g_glassShardDefHandle = -1;
+const idMaterial*		g_containerLiquidMats[SJ_NUM_LIQUID_ELEMS] = {};
 
 void RegisterLiveContainer( idFluidContainer* container )
 {
@@ -90,6 +94,10 @@ void UnregisterLiveContainer( idFluidContainer* container )
 
 void RetireGlassShard( sjContainerGlassShard_t& shard )
 {
+	if( shard.active && g_activeGlassShardCount > 0 )
+	{
+		--g_activeGlassShardCount;
+	}
 	if( shard.phys != NULL )
 	{
 		SJ_ReleaseLightRigidBody( shard.phys );
@@ -197,6 +205,17 @@ const char* GetContainerLiquidMaterialName( sjFluidElement_t elem )
 		case SJ_ELEM_WATER:
 		default:			return "_sj_fluid_water";
 	}
+}
+
+const idMaterial* GetCachedContainerLiquidMaterial( sjFluidElement_t elem )
+{
+	const int idx = ( elem >= 0 && elem < SJ_NUM_LIQUID_ELEMS ) ? static_cast<int>( elem ) : static_cast<int>( SJ_ELEM_WATER );
+	if( g_containerLiquidMats[idx] == NULL && declManager != NULL )
+	{
+		SJ_FluidInitDecls();
+		g_containerLiquidMats[idx] = declManager->FindMaterial( GetContainerLiquidMaterialName( static_cast<sjFluidElement_t>( idx ) ), true );
+	}
+	return g_containerLiquidMats[idx];
 }
 
 void SetDrawVertBasis( idDrawVert& dv, const idVec3& normal )
@@ -539,6 +558,7 @@ void SpawnOrCoalesceSpillParcel(
 	{
 		sjSpillParcel_t& p = g_spillParcels[freeIdx];
 		p.active = true;
+		++g_activeSpillParcelCount;
 		p.burning = burning;
 		p.element = elem;
 		p.volumeQ = volQ;
@@ -590,6 +610,18 @@ void SpawnOrCoalesceSpillParcel(
 	evicted.sourceSpawnId = ( sourceEnt != NULL && sourceEnt->entityNumber >= 0 && sourceEnt->entityNumber < ENTITYNUM_WORLD )
 		? static_cast<uint32_t>( gameLocal.GetSpawnId( sourceEnt ) )
 		: 0u;
+	if( g_activeSpillParcelCount < SJ_CONTAINER_MAX_SPILL_PARCELS )
+	{
+		int cnt = 0;
+		for( int i = 0; i < SJ_CONTAINER_MAX_SPILL_PARCELS; ++i )
+		{
+			if( g_spillParcels[i].active )
+			{
+				++cnt;
+			}
+		}
+		g_activeSpillParcelCount = cnt;
+	}
 }
 
 void ApplyFluidSplashHazardToActor(
@@ -854,6 +886,7 @@ void SpawnGlassShards( const idVec3& impactPos, const idVec3& impactNormal )
 
 		sjContainerGlassShard_t& shard = g_glassShards[slot];
 		shard.active = true;
+		++g_activeGlassShardCount;
 		shard.spawnTimeMs = gameLocal.time;
 		shard.clip = clip;
 		shard.phys = phys;
@@ -870,18 +903,83 @@ void ComputeHydrostaticEquilibrium( const idMat3& axis, const idVec3& gravity, f
 	{
 		grav.Set( 0.0f, 0.0f, -1066.0f );
 	}
-	const float gMag = Max( 200.0f, grav.Length() );
 	const idVec3 aGravOnlyLocal = ( -grav ) * axis.Transpose();
 	const float maxRad = DEG2RAD( SJ_CONTAINER_MAX_SLOSH_DEG );
-	const float maxSin = std::sin( maxRad );
-	outThetaEqX = idMath::ClampFloat( -maxRad, maxRad, std::asin( idMath::ClampFloat( -maxSin, maxSin, -aGravOnlyLocal.x / gMag ) ) );
-	outThetaEqY = idMath::ClampFloat( -maxRad, maxRad, std::asin( idMath::ClampFloat( -maxSin, maxSin, -aGravOnlyLocal.y / gMag ) ) );
-	const float rad = idMath::Sqrt( outThetaEqX * outThetaEqX + outThetaEqY * outThetaEqY );
-	if( rad > maxRad && rad > 1.0e-6f )
+	const float aZ = aGravOnlyLocal.z;
+	if( aZ <= 0.0f )
 	{
-		const float scale = maxRad / rad;
-		outThetaEqX *= scale;
-		outThetaEqY *= scale;
+		const float xyLen = idMath::Sqrt( aGravOnlyLocal.x * aGravOnlyLocal.x + aGravOnlyLocal.y * aGravOnlyLocal.y );
+		if( xyLen > 1.0e-4f )
+		{
+			outThetaEqX = ( -aGravOnlyLocal.x / xyLen ) * maxRad;
+			outThetaEqY = ( -aGravOnlyLocal.y / xyLen ) * maxRad;
+		}
+		else
+		{
+			outThetaEqX = 0.0f;
+			outThetaEqY = 0.0f;
+		}
+	}
+	else
+	{
+		outThetaEqX = idMath::ClampFloat( -maxRad, maxRad, std::atan2( -aGravOnlyLocal.x, aZ ) );
+		outThetaEqY = idMath::ClampFloat( -maxRad, maxRad, std::atan2( -aGravOnlyLocal.y, aZ ) );
+		const float rad = idMath::Sqrt( outThetaEqX * outThetaEqX + outThetaEqY * outThetaEqY );
+		if( rad > maxRad && rad > 1.0e-6f )
+		{
+			const float scale = maxRad / rad;
+			outThetaEqX *= scale;
+			outThetaEqY *= scale;
+		}
+	}
+}
+
+void ComputeContainerDischargeRates(
+	float rimRadiusU,
+	float rimHeightU,
+	float fillFrac,
+	float thetaX,
+	float thetaY,
+	float axisUpZ,
+	float gMag,
+	float viscosity,
+	float& outOverWeir,
+	double& outWeirU3PerSec,
+	double& outOrifU3PerSec )
+{
+	outOverWeir = 0.0f;
+	outWeirU3PerSec = 0.0;
+	outOrifU3PerSec = 0.0;
+
+	const float wallT = Min( SJ_CONTAINER_WALL_THICKNESS_U, 0.25f * rimRadiusU );
+	const float innerR = Max( 1.0f, rimRadiusU - wallT );
+	const float hFill = Max( 0.0f, fillFrac * rimHeightU );
+	const float radTilt = idMath::Sqrt( thetaX * thetaX + thetaY * thetaY );
+	const float sinR = std::sin( radTilt );
+	const float cosR = std::cos( radTilt );
+	const float viscScale = std::pow( Max( 1.0f, viscosity ), -0.35f );
+
+	// 1. Singularity-free unit-normal Francis weir discharge (zero tan() singularity up to 90 deg).
+	const float lipTol = SJ_CONTAINER_LIP_TOLERANCE_U * Max( 0.0f, cosR );
+	const float overWeir = ( hFill - rimHeightU ) * cosR + innerR * sinR - lipTol;
+	outOverWeir = overWeir;
+	if( overWeir > 0.0f )
+	{
+		const float head = Min( overWeir, innerR + rimHeightU );
+		const float cosHalfArc = idMath::ClampFloat( -1.0f, 1.0f, 1.0f - head / innerR );
+		const float lWet = 2.0f * innerR * std::acos( cosHalfArc );
+		constexpr float kWeirCd = 0.42f;
+		outWeirU3PerSec = double( kWeirCd * lWet * idMath::Sqrt( 2.0f * gMag ) * head * idMath::Sqrt( head ) * viscScale );
+	}
+
+	// 2. Monotonic full-mouth Torricelli inverted orifice discharge for axis[2].z < 0.05f.
+	const float invFrac = idMath::ClampFloat( 0.0f, 1.0f, ( 0.05f - axisUpZ ) / 1.05f );
+	if( invFrac > 0.0f && hFill > 0.0f )
+	{
+		constexpr float kOrifCd = 0.55f;
+		const float mouthArea = idMath::PI * innerR * innerR;
+		const float vTorr = idMath::Sqrt( 2.0f * gMag * Max( 0.5f, hFill ) );
+		outOrifU3PerSec = double( kOrifCd * mouthArea * vTorr * invFrac * viscScale );
 	}
 }
 
@@ -892,6 +990,8 @@ struct sjSloshStepParams_t
 	float				rimRadiusU;
 	float				rimHeightU;
 	float				localBottomZ;
+	float				appliedComLocalZ;
+	bool				hasAppliedComLocalZ;
 	float				sloshNaturalFreqHz;
 	float				sloshDampingRatio;
 	bool				openTop;
@@ -901,6 +1001,8 @@ struct sjSloshStepParams_t
 
 struct sjSloshStepOutput_t
 {
+	idVec3				reactionForceWorld	= vec3_origin;
+	bool				hasForce			= false;
 	idVec3				reactionTorqueWorld = vec3_origin;
 	bool				hasTorque			= false;
 	int64_t				spillQ				= 0;
@@ -994,32 +1096,86 @@ void StepContainerSloshODE(
 	const idVec3 aEffWorld = aLinWorld - grav;
 	const idVec3 aLocal = aEffWorld * axisT;
 	const idVec3 alphaLocal = alphaWorld * axisT;
+	const idVec3 omegaLocal = angVel * axisT;
 
 	const float fillFrac = ( params.capacityQ > 0 )
 		? idMath::ClampFloat( 0.0f, 1.0f, float( double( volumeQ ) / double( params.capacityQ ) ) )
 		: 0.0f;
-	const float L_eff = Max( 3.0f, 0.65f * params.rimRadiusU + 0.25f * fillFrac * params.rimHeightU );
+	const float wallT = Min( SJ_CONTAINER_WALL_THICKNESS_U, 0.25f * params.rimRadiusU );
+	const float innerR = Max( 1.5f, params.rimRadiusU - wallT );
+	const float hFill = fillFrac * params.rimHeightU;
+	const float hEff = Max( 0.35f, hFill );
 	const float gMag = Max( 200.0f, grav.Length() );
 	const sjFluidElementSpec_t& spec = SJ_FluidGetElementSpec( params.element );
 
+	// NM-3: Shallow-water dispersion natural frequency (increases monotonically with depth h).
+	constexpr float kSloshMode1 = 1.70f;
+	const float omegaDisp = idMath::Sqrt( ( gMag / innerR ) * kSloshMode1 * std::tanh( kSloshMode1 * hEff / innerR ) );
 	const float omega0 = ( params.sloshNaturalFreqHz > 0.0f )
 		? ( idMath::TWO_PI * idMath::ClampFloat( 0.5f, 25.0f, params.sloshNaturalFreqHz ) )
-		: idMath::Sqrt( gMag / L_eff );
+		: idMath::ClampFloat( 3.0f, 32.0f, omegaDisp );
 	const float kRestore = omega0 * omega0;
+	const float invLeff = kRestore / gMag;
 	const float zeta = idMath::ClampFloat( 0.08f, 0.95f, params.sloshDampingRatio * idMath::Sqrt( Max( 1.0f, spec.viscosity ) ) );
 
-	// Lateral acceleration + angular jerk equilibrium yields sin(theta) = -a_local / gMag at steady tilt.
-	const float driveScale = kRestore / gMag;
-	const float driveX = ( -aLocal.x - alphaLocal.y * ( 0.35f * params.rimHeightU ) ) * driveScale;
-	const float driveY = ( -aLocal.y + alphaLocal.x * ( 0.35f * params.rimHeightU ) ) * driveScale;
+	// NM-2: Full non-inertial acceleration at Housner modal centroid (Euler + centrifugal) + direct frame rotation.
+	constexpr float kBessel1 = 1.8411838f;
+	const float zModalLocal = params.localBottomZ + hFill
+		- ( innerR / kBessel1 ) * std::tanh( kBessel1 * hFill / ( 2.0f * innerR ) );
+	const float comLocalZ = params.hasAppliedComLocalZ
+		? params.appliedComLocalZ
+		: ( params.localBottomZ + 0.5f * params.rimHeightU );
+	const idVec3 rRel( 0.0f, 0.0f, zModalLocal - comLocalZ );
+
+	idVec3 aFluidLocal = aLocal + alphaLocal.Cross( rRel ) + omegaLocal.Cross( omegaLocal.Cross( rRel ) );
+	if( !std::isfinite( aFluidLocal.x ) || !std::isfinite( aFluidLocal.y ) || !std::isfinite( aFluidLocal.z ) )
+	{
+		aFluidLocal = aLocal;
+	}
+	else
+	{
+		const float aFluidLen = aFluidLocal.Length();
+		if( aFluidLen > SJ_CONTAINER_MAX_LIN_ACCEL )
+		{
+			aFluidLocal *= ( SJ_CONTAINER_MAX_LIN_ACCEL / aFluidLen );
+		}
+	}
+
+	const float angDriveX =  alphaLocal.y;
+	const float angDriveY = -alphaLocal.x;
+
+	// NM-1: Exact cos(theta) drive projection and aZPos restoring modulation with viscous floor in free-fall.
+	const float aZPos = Max( 0.0f, aFluidLocal.z );
+	const float omegaInst = idMath::Sqrt( Max( 0.0f, aZPos * invLeff ) );
+	const float dampCoeff = 2.0f * zeta * Max( omegaInst, 0.25f * omega0 );
 
 	const float maxRad = DEG2RAD( SJ_CONTAINER_MAX_SLOSH_DEG );
 	const float h = dtSec / float( SJ_CONTAINER_MAX_SLOSH_SUBSTEPS );
+	const float dYaw = -idMath::ClampFloat( -SJ_CONTAINER_MAX_OMEGA, SJ_CONTAINER_MAX_OMEGA, omegaLocal.z ) * h;
+	const bool applyYawPrecession = ( idMath::Fabs( dYaw ) > 1.0e-6f );
+	const float cosYaw = applyYawPrecession ? std::cos( dYaw ) : 1.0f;
+	const float sinYaw = applyYawPrecession ? std::sin( dYaw ) : 0.0f;
 
 	for( int s = 0; s < SJ_CONTAINER_MAX_SLOSH_SUBSTEPS; ++s )
 	{
-		const float accX = driveX - kRestore * std::sin( thetaX ) - 2.0f * zeta * omega0 * omegaX;
-		const float accY = driveY - kRestore * std::sin( thetaY ) - 2.0f * zeta * omega0 * omegaY;
+		if( applyYawPrecession )
+		{
+			const float tx = thetaX * cosYaw - thetaY * sinYaw;
+			const float ty = thetaX * sinYaw + thetaY * cosYaw;
+			const float wx = omegaX * cosYaw - omegaY * sinYaw;
+			const float wy = omegaX * sinYaw + omegaY * cosYaw;
+			thetaX = tx;
+			thetaY = ty;
+			omegaX = wx;
+			omegaY = wy;
+		}
+
+		const float cX = std::cos( thetaX );
+		const float sX = std::sin( thetaX );
+		const float cY = std::cos( thetaY );
+		const float sY = std::sin( thetaY );
+		const float accX = ( -aFluidLocal.x * cX - aZPos * sX ) * invLeff + angDriveX - dampCoeff * omegaX;
+		const float accY = ( -aFluidLocal.y * cY - aZPos * sY ) * invLeff + angDriveY - dampCoeff * omegaY;
 
 		omegaX = idMath::ClampFloat( -SJ_CONTAINER_MAX_OMEGA, SJ_CONTAINER_MAX_OMEGA, omegaX + accX * h );
 		omegaY = idMath::ClampFloat( -SJ_CONTAINER_MAX_OMEGA, SJ_CONTAINER_MAX_OMEGA, omegaY + accY * h );
@@ -1048,7 +1204,7 @@ void StepContainerSloshODE(
 		thetaX = thetaY = omegaX = omegaY = 0.0f;
 	}
 
-	// Strictly passive/bounded reaction torque relative to hydrostatic equilibrium (Risk #7): never self-excites a free spinning or resting body.
+	// NM-5: Housner convective lateral shear force + reaction torque bounded by exact slosh-oscillator energy passivity.
 	float thetaEqX = 0.0f;
 	float thetaEqY = 0.0f;
 	ComputeHydrostaticEquilibrium( axis, grav, thetaEqX, thetaEqY );
@@ -1059,36 +1215,70 @@ void StepContainerSloshODE(
 	if( !params.atRest && fluidMassLb > 0.0f && sloshMag > 0.03f &&
 		( linVel.LengthSqr() > 1.0f || angVel.LengthSqr() > 0.01f ) )
 	{
-		idVec3 torqueLocal(
-			-omegaY * fluidMassLb * params.rimRadiusU * 12.0f - std::sin( deltaY ) * fluidMassLb * params.rimRadiusU * 40.0f,
-			omegaX * fluidMassLb * params.rimRadiusU * 12.0f + std::sin( deltaX ) * fluidMassLb * params.rimRadiusU * 40.0f,
-			0.0f );
-		idVec3 torqueWorld = torqueLocal * axis;
-		const float maxTorque = 0.12f * fluidMassLb * gMag * params.rimRadiusU;
+		const float aspect = hFill / Max( 1.0f, innerR );
+		const float m1Frac = idMath::ClampFloat( 0.15f, 0.70f, 0.455f * ( 1.0f / Max( 0.35f, aspect ) ) * std::tanh( kBessel1 * aspect ) );
+		const float m1Lb = fluidMassLb * m1Frac;
+		const float armU = 0.45f * innerR;
+		const float kSpring = 0.35f * gMag;
+		const float kVisc = 0.20f * omega0 * innerR;
+
+		const float fxTerm = kSpring * std::sin( deltaX ) + kVisc * omegaX;
+		const float fyTerm = kSpring * std::sin( deltaY ) + kVisc * omegaY;
+
+		idVec3 forceWorld = idVec3( m1Lb * fxTerm, m1Lb * fyTerm, 0.0f ) * axis;
+		idVec3 torqueWorld = idVec3( -m1Lb * armU * fyTerm, m1Lb * armU * fxTerm, 0.0f ) * axis;
+
+		const float maxForce = 0.30f * fluidMassLb * gMag;
+		const float fLen = forceWorld.Length();
+		if( fLen > maxForce && fLen > 1.0e-4f )
+		{
+			forceWorld *= ( maxForce / fLen );
+		}
+
+		const float maxTorque = 0.30f * fluidMassLb * gMag * armU;
 		const float tLen = torqueWorld.Length();
 		if( tLen > maxTorque && tLen > 1.0e-4f )
 		{
 			torqueWorld *= ( maxTorque / tLen );
 		}
 
-		if( ( torqueWorld * angVel ) > 0.0f )
+		const float lEffModal = gMag / Max( 1.0f, kRestore );
+		const float omegaSq = omegaX * omegaX + omegaY * omegaY;
+		const float deltaRad = Min( maxRad, idMath::Sqrt( deltaX * deltaX + deltaY * deltaY ) );
+		const float keSlosh = 0.5f * m1Lb * lEffModal * lEffModal * omegaSq;
+		const float peSlosh = m1Lb * gMag * lEffModal * ( 1.0f - std::cos( deltaRad ) );
+		const float eSlosh = keSlosh + peSlosh;
+		const float maxWorkBudget = Min( 0.25f * eSlosh, 0.50f * keSlosh );
+
+		const float dWForce = Max( 0.0f, ( forceWorld * linVel ) * dtSec );
+		const float dWTorque = Max( 0.0f, ( torqueWorld * angVel ) * dtSec );
+		const float dWPos = dWForce + dWTorque;
+		if( dWPos > maxWorkBudget )
 		{
-			if( angVel.LengthSqr() > 64.0f )
+			const float budgetScale = ( maxWorkBudget > 1.0e-5f && dWPos > 1.0e-5f ) ? ( maxWorkBudget / dWPos ) : 0.0f;
+			if( dWForce > 0.0f )
 			{
-				torqueWorld.Zero();
+				forceWorld *= budgetScale;
 			}
-			else if( angVel.LengthSqr() > 0.25f )
+			if( dWTorque > 0.0f )
 			{
-				idVec3 angDir = angVel;
-				angDir.Normalize();
-				const float proj = torqueWorld * angDir;
-				if( proj > 0.0f )
-				{
-					torqueWorld -= angDir * proj;
-				}
+				torqueWorld *= budgetScale;
 			}
 		}
 
+		const float dWActual = Max( 0.0f, ( forceWorld * linVel + torqueWorld * angVel ) * dtSec );
+		if( dWActual > 0.0f && keSlosh > 1.0e-5f )
+		{
+			const float dampScale = idMath::Sqrt( Max( 0.0f, 1.0f - dWActual / keSlosh ) );
+			omegaX *= dampScale;
+			omegaY *= dampScale;
+		}
+
+		if( forceWorld.LengthSqr() > 1.0f )
+		{
+			out.reactionForceWorld = forceWorld;
+			out.hasForce = true;
+		}
 		if( torqueWorld.LengthSqr() > 1.0f )
 		{
 			out.reactionTorqueWorld = torqueWorld;
@@ -1096,24 +1286,21 @@ void StepContainerSloshODE(
 		}
 	}
 
-	// Rim-overflow spill check.
+	// NM-4: Singularity-free Francis weir + monotonic inverted Torricelli orifice discharge.
 	if( params.openTop && volumeQ > 0 )
 	{
-		const float hFill = fillFrac * params.rimHeightU;
-		const float radTilt = idMath::Sqrt( thetaX * thetaX + thetaY * thetaY );
-		const float tanTilt = std::tan( Min( DEG2RAD( 78.0f ), radTilt ) );
-		float crestZ = hFill + params.rimRadiusU * tanTilt;
-		if( axis[2].z < 0.05f )
-		{
-			crestZ = Max( crestZ, params.rimHeightU + params.rimHeightU * ( 0.15f - axis[2].z ) );
-		}
+		float overWeir = 0.0f;
+		double qWeirU3PerSec = 0.0;
+		double qOrifU3PerSec = 0.0;
+		ComputeContainerDischargeRates(
+			params.rimRadiusU, params.rimHeightU, fillFrac,
+			thetaX, thetaY, axis[2].z, gMag, spec.viscosity,
+			overWeir, qWeirU3PerSec, qOrifU3PerSec );
 
-		const float effectiveRimZ = params.rimHeightU + SJ_CONTAINER_LIP_TOLERANCE_U;
-		if( crestZ > effectiveRimZ )
+		const double qTotalU3PerSec = Max( qWeirU3PerSec, qOrifU3PerSec );
+		if( qTotalU3PerSec > 0.0 )
 		{
-			const float overH = crestZ - effectiveRimZ;
-			int64_t spillQ = static_cast<int64_t>(
-				double( params.capacityQ ) * double( overH / Max( 1.0f, params.rimHeightU ) ) * 3.5 * double( dtSec ) );
+			int64_t spillQ = static_cast<int64_t>( qTotalU3PerSec * double( SJ_FLUID_Q_PER_U3 ) * double( dtSec ) + 0.5 );
 			if( spillQ < 1 )
 			{
 				spillQ = 1;
@@ -1129,27 +1316,32 @@ void StepContainerSloshODE(
 				isBurning = false;
 			}
 
+			const float orifBlend = ( qOrifU3PerSec > qWeirU3PerSec && qOrifU3PerSec > 0.0 )
+				? idMath::ClampFloat( 0.0f, 1.0f, ( -axis[2].z - 0.1f ) / 0.75f )
+				: 0.0f;
+
 			idVec3 outLocal( std::sin( thetaX ), std::sin( thetaY ), 0.0f );
 			if( outLocal.Normalize() < 1.0e-4f )
 			{
-				outLocal.Set( 1.0f, 0.0f, 0.0f );
+				const idVec3 downLocal = grav * axisT;
+				outLocal.Set( downLocal.x, downLocal.y, 0.0f );
+				if( outLocal.Normalize() < 1.0e-4f )
+				{
+					outLocal.Set( 1.0f, 0.0f, 0.0f );
+				}
 			}
-			const idVec3 rimLocal( outLocal.x * params.rimRadiusU, outLocal.y * params.rimRadiusU, params.localBottomZ + params.rimHeightU );
+
+			const float lipR = innerR * ( 1.0f - orifBlend );
+			const idVec3 rimLocal( outLocal.x * lipR, outLocal.y * lipR, params.localBottomZ + params.rimHeightU );
 			idVec3 outWorld = outLocal * axis;
 			outWorld.Normalize();
 
-			const float ejectSpeed = 45.0f + 60.0f * ( overH / Max( 1.0f, params.rimHeightU ) );
-			idVec3 ejectVel = outWorld * ejectSpeed;
-			if( axis[2].z < 0.0f )
-			{
-				const float horizScale = idMath::ClampFloat( 0.0f, 1.0f, axis[2].z + 0.5f );
-				ejectVel.x *= horizScale;
-				ejectVel.y *= horizScale;
-				if( ejectVel.z > 0.0f )
-				{
-					ejectVel.z *= horizScale;
-				}
-			}
+			const float viscScale = std::pow( Max( 1.0f, spec.viscosity ), -0.35f );
+			const float weirSpeed = 45.0f + 60.0f * ( Max( 0.0f, overWeir ) / Max( 1.0f, params.rimHeightU ) );
+			const idVec3 weirEjectVel = outWorld * weirSpeed;
+			const float torrSpeed = 0.5f * idMath::Sqrt( 2.0f * gMag * Max( 0.5f, hFill ) ) * viscScale;
+			const idVec3 mouthEjectVel = axis[2] * torrSpeed;
+			const idVec3 ejectVel = weirEjectVel * ( 1.0f - orifBlend ) + mouthEjectVel * orifBlend;
 
 			out.spillQ = spillQ;
 			out.spillPos = origin + rimLocal * axis;
@@ -1652,6 +1844,7 @@ void idFluidContainer::Restore( idRestoreGame* savefile )
 		{
 			UpdateLiquidSurfaceVisual( true );
 		}
+		BecomeActive( TH_THINK );
 	}
 }
 
@@ -1677,38 +1870,43 @@ void idFluidContainer::Think()
 		return;
 	}
 
-	// idMoveable::Think() disables TH_THINK when initialSpline is NULL; keep container simulation active.
-	BecomeActive( TH_THINK );
-
 	int dtMs = gameLocal.time - lastSloshTimeMs;
 	lastSloshTimeMs = gameLocal.time;
-	if( dtMs <= 0 )
+	if( dtMs <= 0 || dtMs > 100 )
 	{
-		dtMs = gameLocal.time - gameLocal.previousTime;
+		const int frameDt = gameLocal.time - gameLocal.previousTime;
+		dtMs = ( frameDt > 0 ) ? frameDt : 0;
 	}
 
+	bool canSleep = false;
 	if( dtMs > 0 )
 	{
 		const float dtSec = idMath::ClampFloat( 0.0f, 0.05f, float( dtMs ) * 0.001f );
 		const bool bodyAtRest = physicsObj.IsAtRest();
 
+		idVec3 grav = gameLocal.GetGravity();
+		if( !std::isfinite( grav.x ) || !std::isfinite( grav.y ) || !std::isfinite( grav.z ) || grav.LengthSqr() < 1.0f )
+		{
+			grav.Set( 0.0f, 0.0f, -1066.0f );
+		}
+		const float gMag = Max( 200.0f, grav.Length() );
+
 		float thetaEqX = 0.0f;
 		float thetaEqY = 0.0f;
-		ComputeHydrostaticEquilibrium( physicsObj.GetAxis(), gameLocal.GetGravity(), thetaEqX, thetaEqY );
+		ComputeHydrostaticEquilibrium( physicsObj.GetAxis(), grav, thetaEqX, thetaEqY );
 
 		bool willOverflow = false;
 		if( openTop && volumeQ > 0 )
 		{
-			const float fillFrac = GetFillFraction();
-			const float hFill = fillFrac * rimHeightU;
-			const float radTilt = idMath::Sqrt( thetaEqX * thetaEqX + thetaEqY * thetaEqY );
-			const float tanTilt = std::tan( Min( DEG2RAD( 78.0f ), radTilt ) );
-			float crestZ = hFill + rimRadiusU * tanTilt;
-			if( physicsObj.GetAxis()[2].z < 0.05f )
-			{
-				crestZ = Max( crestZ, rimHeightU + rimHeightU * ( 0.15f - physicsObj.GetAxis()[2].z ) );
-			}
-			willOverflow = ( crestZ > ( rimHeightU + SJ_CONTAINER_LIP_TOLERANCE_U ) );
+			float overWeir = 0.0f;
+			double qWeir = 0.0;
+			double qOrif = 0.0;
+			ComputeContainerDischargeRates(
+				rimRadiusU, rimHeightU, GetFillFraction(),
+				thetaEqX, thetaEqY, physicsObj.GetAxis()[2].z, gMag,
+				SJ_FluidGetElementSpec( element ).viscosity,
+				overWeir, qWeir, qOrif );
+			willOverflow = ( Max( qWeir, qOrif ) > 0.0 );
 		}
 
 		const bool sloshSettled = ( volumeQ == 0 ) ||
@@ -1742,9 +1940,10 @@ void idFluidContainer::Think()
 			SyncDynamicMassAndCOM( false );
 		}
 
+		const bool anyFluidWet = SJ_FluidHasAnyActiveOrWetState();
 		if( bodyAtRest && sloshSettled && !isBurning )
 		{
-			if( SJ_FluidHasAnyActiveOrWetState() && gameLocal.time >= nextAtRestProbeTimeMs )
+			if( anyFluidWet && openTop && volumeQ < capacityQ && gameLocal.time >= nextAtRestProbeTimeMs )
 			{
 				const float probeDtSec = ( lastDipProbeTimeMs >= 0 && gameLocal.time > lastDipProbeTimeMs )
 					? idMath::ClampFloat( dtSec, 0.25f, float( gameLocal.time - lastDipProbeTimeMs ) * 0.001f )
@@ -1761,6 +1960,18 @@ void idFluidContainer::Think()
 			lastDipProbeTimeMs = gameLocal.time;
 			StepDippingAndRefill( dtSec );
 		}
+
+		canSleep = bodyAtRest && sloshSettled && !isBurning &&
+			( !openTop || volumeQ >= capacityQ || !anyFluidWet );
+	}
+
+	if( canSleep )
+	{
+		BecomeInactive( TH_THINK );
+	}
+	else
+	{
+		BecomeActive( TH_THINK );
 	}
 
 	const bool hasLiquidVisual = ( liquidModelDefHandle != -1 || liquidRenderModel != NULL );
@@ -1797,6 +2008,7 @@ void idFluidContainer::Show()
 	}
 	idMoveable::Show();
 	UpdateLiquidSurfaceVisual( true );
+	BecomeActive( TH_THINK );
 }
 
 void idFluidContainer::FreeModelDef()
@@ -1960,6 +2172,10 @@ void idFluidContainer::Damage( idEntity* inflictor, idEntity* attackerEnt, const
 		}
 		ShatterContainer( GetPhysics()->GetOrigin(), safeDir, attackerEnt );
 	}
+	else if( !shattered )
+	{
+		BecomeActive( TH_THINK );
+	}
 }
 
 void idFluidContainer::Killed( idEntity* inflictor, idEntity* attackerEnt, int damage, const idVec3& dir, int location )
@@ -2002,7 +2218,20 @@ bool idFluidContainer::Collide( const trace_t& collision, const idVec3& velocity
 			ShatterContainer( collision.c.point, collision.c.normal, NULL );
 		}
 	}
+	if( !shattered )
+	{
+		BecomeActive( TH_THINK );
+	}
 	return handled;
+}
+
+void idFluidContainer::ApplyImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& impulse )
+{
+	idMoveable::ApplyImpulse( ent, id, point, impulse );
+	if( !shattered )
+	{
+		BecomeActive( TH_THINK );
+	}
 }
 
 void idFluidContainer::WriteToSnapshot( idBitMsg& msg ) const
@@ -2250,6 +2479,10 @@ void idFluidContainer::SetFluidContents( sjFluidElement_t newElem, int64_t newVo
 		omegaY = 0.0f;
 	}
 	SyncDynamicMassAndCOM( false );
+	if( !shattered )
+	{
+		BecomeActive( TH_THINK );
+	}
 }
 
 int64_t idFluidContainer::AddFluidVolume( sjFluidElement_t incomingElem, int64_t addQ, bool incomingBurning )
@@ -2301,6 +2534,7 @@ int64_t idFluidContainer::AddFluidVolume( sjFluidElement_t incomingElem, int64_t
 			isBurning = true;
 		}
 		SyncDynamicMassAndCOM( false );
+		BecomeActive( TH_THINK );
 	}
 	return acceptedQ;
 }
@@ -2310,6 +2544,7 @@ void idFluidContainer::IgniteContents()
 	if( !shattered && volumeQ > 0 && ( element == SJ_ELEM_OIL || element == SJ_ELEM_LAVA ) )
 	{
 		isBurning = true;
+		BecomeActive( TH_THINK );
 	}
 }
 
@@ -2357,9 +2592,8 @@ void idFluidContainer::ShatterContainer( const idVec3& impactPos, const idVec3& 
 		const float radSqr = SJ_CONTAINER_SPLASH_RADIUS_U * SJ_CONTAINER_SPLASH_RADIUS_U;
 		idList< idEntityPtr<idEntity> > victims;
 		{
-			idList<idEntity*> entList;
-			entList.SetNum( MAX_GENTITIES );
-			const int count = gameLocal.clip.EntitiesTouchingBounds( splashBounds, CONTENTS_BODY, entList.Ptr(), MAX_GENTITIES );
+			idEntity* entList[256];
+			const int count = gameLocal.clip.EntitiesTouchingBounds( splashBounds, CONTENTS_BODY, entList, 256 );
 			for( int i = 0; i < count; ++i )
 			{
 				idEntity* hitEnt = entList[i];
@@ -2409,10 +2643,8 @@ void idFluidContainer::SyncDynamicMassAndCOM( bool forceUpdate, bool fromSnapsho
 	const float totalLb = Max( SJ_CONTAINER_MIN_MASS_LB, emptyMassLb + fluidLb );
 	const float fillFrac = GetFillFraction();
 
-	const idVec3 fluidComLocal(
-		std::sin( thetaX ) * rimRadiusU * 0.35f,
-		std::sin( thetaY ) * rimRadiusU * 0.35f,
-		localBottomZ + 0.5f * fillFrac * rimHeightU );
+	// NM-5 / FS3-12 / FS2-23: Keep hydrostatic COM vertical-only so sloshing never triggers mid-frame SetShape wipes.
+	const idVec3 fluidComLocal( 0.0f, 0.0f, localBottomZ + 0.5f * fillFrac * rimHeightU );
 
 	const idVec3 emptyComLocal = ( physicsObj.GetClipModel() != NULL && !physicsObj.GetBounds().IsCleared() )
 		? physicsObj.GetBounds().GetCenter()
@@ -2428,7 +2660,7 @@ void idFluidContainer::SyncDynamicMassAndCOM( bool forceUpdate, bool fromSnapsho
 	if( massDirty || comDirty )
 	{
 		const float newMass = massDirty ? totalLb : appliedMassLb;
-		const idVec3 newCom = ( forceUpdate || fromSnapshot || comDirty ) ? targetComLocal : appliedComLocal;
+		const idVec3 newCom = targetComLocal;
 
 		if( fromSnapshot )
 		{
@@ -2436,7 +2668,7 @@ void idFluidContainer::SyncDynamicMassAndCOM( bool forceUpdate, bool fromSnapsho
 		}
 		else
 		{
-			if( velHistoryValid && ( forceUpdate || comDirty ) )
+			if( velHistoryValid )
 			{
 				const idVec3 comShiftWorld = ( newCom - appliedComLocal ) * physicsObj.GetAxis();
 				prevLinVel += physicsObj.GetAngularVelocity().Cross( comShiftWorld );
@@ -2447,10 +2679,7 @@ void idFluidContainer::SyncDynamicMassAndCOM( bool forceUpdate, bool fromSnapsho
 		{
 			appliedMassLb = newMass;
 		}
-		if( forceUpdate || fromSnapshot || comDirty )
-		{
-			appliedComLocal = newCom;
-		}
+		appliedComLocal = newCom;
 	}
 }
 
@@ -2461,12 +2690,14 @@ void idFluidContainer::StepSloshAndSpill( float dtSec )
 		return;
 	}
 
-	sjSloshStepParams_t params;
+	sjSloshStepParams_t params = {};
 	params.element = element;
 	params.capacityQ = capacityQ;
 	params.rimRadiusU = rimRadiusU;
 	params.rimHeightU = rimHeightU;
 	params.localBottomZ = localBottomZ;
+	params.appliedComLocalZ = appliedComLocal.z;
+	params.hasAppliedComLocalZ = true;
 	params.sloshNaturalFreqHz = sloshNaturalFreqHz;
 	params.sloshDampingRatio = sloshDampingRatio;
 	params.openTop = openTop;
@@ -2493,9 +2724,17 @@ void idFluidContainer::StepSloshAndSpill( float dtSec )
 		isBurning,
 		out );
 
-	if( out.hasTorque && !physicsObj.IsAtRest() )
+	if( !physicsObj.IsAtRest() )
 	{
-		physicsObj.AddPassiveTorque( out.reactionTorqueWorld );
+		if( out.hasForce )
+		{
+			const idVec3 comWorld = physicsObj.GetOrigin() + physicsObj.GetCenterOfMass() * physicsObj.GetAxis();
+			physicsObj.AddForce( 0, comWorld, out.reactionForceWorld );
+		}
+		if( out.hasTorque )
+		{
+			physicsObj.AddPassiveTorque( out.reactionTorqueWorld );
+		}
 	}
 
 	if( out.spillQ > 0 )
@@ -2527,7 +2766,15 @@ void idFluidContainer::StepDippingAndRefill( float dtSec )
 		return;
 	}
 
-	const idVec3 rimWorld = physicsObj.GetOrigin() + idVec3( 0.0f, 0.0f, localBottomZ + rimHeightU ) * axis;
+	const idVec3 rimCenterWorld = physicsObj.GetOrigin() + idVec3( 0.0f, 0.0f, localBottomZ + rimHeightU ) * axis;
+	const float wallT = Min( SJ_CONTAINER_WALL_THICKNESS_U, 0.25f * rimRadiusU );
+	const float innerR = Max( 1.0f, rimRadiusU - wallT );
+	// NM-4: Sample at the lowest point on the inner circular rim (collapses to rimCenterWorld when upright).
+	idVec3 rimDownDir = idVec3( 0.0f, 0.0f, -1.0f ) - axis[2] * ( -axis[2].z );
+	const float rimSlopeLen = rimDownDir.Normalize();
+	const idVec3 rimWorld = ( rimSlopeLen > 1.0e-3f )
+		? ( rimCenterWorld + rimDownDir * innerR )
+		: rimCenterWorld;
 
 	sjFluidSample_t sample;
 	if( !SJ_FluidSamplePoint( rimWorld, sample ) || !sample.hasSpan || sample.totalLiquidDepth <= 0.5f || sample.surfaceZ <= rimWorld.z )
@@ -2634,22 +2881,17 @@ void idFluidContainer::UpdateLiquidSurfaceVisual( bool forceRebuild )
 		return;
 	}
 
-	SJ_FluidInitDecls();
-	const idMaterial* mat = declManager->FindMaterial( GetContainerLiquidMaterialName( element ), true );
+	const idMaterial* mat = GetCachedContainerLiquidMaterial( element );
 	if( mat == NULL )
 	{
 		FreeLiquidModelDef();
 		return;
 	}
 
+	idBounds discBounds;
+	discBounds.Clear();
 	if( geomDirty )
 	{
-		if( liquidRenderModel == NULL )
-		{
-			liquidRenderModel = renderModelManager->AllocModel();
-		}
-		liquidRenderModel->InitEmpty( va( "_sj_container_liquid_%d", entityNumber ) );
-
 		constexpr int kSides = 12;
 		const float wallT = Min( SJ_CONTAINER_WALL_THICKNESS_U, 0.25f * rimRadiusU );
 		const float radius = Max( 1.0f, rimRadiusU - wallT - 0.15f );
@@ -2664,55 +2906,117 @@ void idFluidContainer::UpdateLiquidSurfaceVisual( bool forceRebuild )
 
 		const int numVerts = kSides + 1;
 		const int numIndexes = kSides * 3;
-		srfTriangles_t* tris = liquidRenderModel->AllocSurfaceTriangles( numVerts, numIndexes );
 
-		idDrawVert& centerVert = tris->verts[0];
-		centerVert.Clear();
-		centerVert.xyz.Set( 0.0f, 0.0f, idMath::ClampFloat( minZ, maxZ, fillZ ) );
-		centerVert.SetTexCoord( 0.5f, 0.5f );
-		SetDrawVertBasis( centerVert, surfNormal );
-		centerVert.color[0] = 255;
-		centerVert.color[1] = 255;
-		centerVert.color[2] = 255;
-		centerVert.color[3] = 255;
-
-		for( int i = 0; i < kSides; ++i )
+		static float kCosRing[kSides];
+		static float kSinRing[kSides];
+		static bool kRingInit = false;
+		if( !kRingInit )
 		{
-			const float ang = idMath::TWO_PI * ( float( i ) / float( kSides ) );
-			const float ca = std::cos( ang );
-			const float sa = std::sin( ang );
-			const float zClipped = idMath::ClampFloat( minZ, maxZ, fillZ + radius * ( ca * tanX + sa * tanY ) );
-
-			idDrawVert& dv = tris->verts[i + 1];
-			dv.Clear();
-			dv.xyz.Set( radius * ca, radius * sa, zClipped );
-			dv.SetTexCoord( 0.5f + 0.5f * ca, 0.5f + 0.5f * sa );
-			SetDrawVertBasis( dv, surfNormal );
-			dv.color[0] = 255;
-			dv.color[1] = 255;
-			dv.color[2] = 255;
-			dv.color[3] = 255;
+			for( int i = 0; i < kSides; ++i )
+			{
+				const float ang = idMath::TWO_PI * ( float( i ) / float( kSides ) );
+				kCosRing[i] = std::cos( ang );
+				kSinRing[i] = std::sin( ang );
+			}
+			kRingInit = true;
 		}
 
-		for( int i = 0; i < kSides; ++i )
+		auto fillDiscVerts = [&]( idDrawVert* verts, const idVec3& nrm )
 		{
-			const int nextIdx = ( i + 1 ) % kSides;
-			tris->indexes[i * 3 + 0] = 0;
-			tris->indexes[i * 3 + 1] = static_cast<triIndex_t>( i + 1 );
-			tris->indexes[i * 3 + 2] = static_cast<triIndex_t>( nextIdx + 1 );
+			idDrawVert& centerVert = verts[0];
+			centerVert.Clear();
+			centerVert.xyz.Set( 0.0f, 0.0f, idMath::ClampFloat( minZ, maxZ, fillZ ) );
+			centerVert.SetTexCoord( 0.5f, 0.5f );
+			SetDrawVertBasis( centerVert, nrm );
+			centerVert.color[0] = 255;
+			centerVert.color[1] = 255;
+			centerVert.color[2] = 255;
+			centerVert.color[3] = 255;
+
+			for( int i = 0; i < kSides; ++i )
+			{
+				const float ca = kCosRing[i];
+				const float sa = kSinRing[i];
+				const float zClipped = idMath::ClampFloat( minZ, maxZ, fillZ + radius * ( ca * tanX + sa * tanY ) );
+
+				idDrawVert& dv = verts[i + 1];
+				dv.Clear();
+				dv.xyz.Set( radius * ca, radius * sa, zClipped );
+				dv.SetTexCoord( 0.5f + 0.5f * ca, 0.5f + 0.5f * sa );
+				SetDrawVertBasis( dv, nrm );
+				dv.color[0] = 255;
+				dv.color[1] = 255;
+				dv.color[2] = 255;
+				dv.color[3] = 255;
+			}
+		};
+
+		// NP-6: Update the 13-vert / 36-index liquid disc srfTriangles_t in place when topology and material are unchanged.
+		bool reusedInPlace = false;
+		if( !forceRebuild && liquidRenderModel != NULL && lastVisualElem == element )
+		{
+			const int numSurfs = liquidRenderModel->NumSurfaces();
+			if( numSurfs == 1 || numSurfs == 2 )
+			{
+				bool canReuse = true;
+				for( int sIdx = 0; sIdx < numSurfs; ++sIdx )
+				{
+					const modelSurface_t* ms = liquidRenderModel->Surface( sIdx );
+					if( ms == NULL || ms->shader != mat || ms->geometry == NULL ||
+						ms->geometry->numVerts != numVerts || ms->geometry->numIndexes != numIndexes ||
+						ms->geometry->verts == NULL )
+					{
+						canReuse = false;
+						break;
+					}
+				}
+				if( canReuse )
+				{
+					for( int sIdx = 0; sIdx < numSurfs; ++sIdx )
+					{
+						srfTriangles_t* tris = liquidRenderModel->Surface( sIdx )->geometry;
+						fillDiscVerts( tris->verts, ( sIdx == 0 ) ? surfNormal : -surfNormal );
+						SIMDProcessor->MinMax( tris->bounds[0], tris->bounds[1], tris->verts, tris->numVerts );
+						discBounds.AddBounds( tris->bounds );
+					}
+					liquidRenderModel->FreeVertexCache();
+					reusedInPlace = true;
+				}
+			}
 		}
 
-		tris->numVerts = numVerts;
-		tris->numIndexes = numIndexes;
-		tris->tangentsCalculated = true;
-		SIMDProcessor->MinMax( tris->bounds[0], tris->bounds[1], tris->verts, tris->numVerts );
+		if( !reusedInPlace )
+		{
+			if( liquidRenderModel == NULL )
+			{
+				liquidRenderModel = renderModelManager->AllocModel();
+			}
+			liquidRenderModel->InitEmpty( va( "_sj_container_liquid_%d", entityNumber ) );
 
-		modelSurface_t surf = {};
-		surf.id = 0;
-		surf.shader = mat;
-		surf.geometry = tris;
-		liquidRenderModel->AddSurface( surf );
-		liquidRenderModel->FinishSurfaces( false );
+			srfTriangles_t* tris = liquidRenderModel->AllocSurfaceTriangles( numVerts, numIndexes );
+			fillDiscVerts( tris->verts, surfNormal );
+
+			for( int i = 0; i < kSides; ++i )
+			{
+				const int nextIdx = ( i + 1 ) % kSides;
+				tris->indexes[i * 3 + 0] = 0;
+				tris->indexes[i * 3 + 1] = static_cast<triIndex_t>( i + 1 );
+				tris->indexes[i * 3 + 2] = static_cast<triIndex_t>( nextIdx + 1 );
+			}
+
+			tris->numVerts = numVerts;
+			tris->numIndexes = numIndexes;
+			tris->tangentsCalculated = true;
+			SIMDProcessor->MinMax( tris->bounds[0], tris->bounds[1], tris->verts, tris->numVerts );
+
+			modelSurface_t surf = {};
+			surf.id = 0;
+			surf.shader = mat;
+			surf.geometry = tris;
+			liquidRenderModel->AddSurface( surf );
+			liquidRenderModel->FinishSurfaces( false );
+			discBounds = liquidRenderModel->Bounds();
+		}
 
 		lastVisualVolumeQ = volumeQ;
 		lastVisualElem = element;
@@ -2720,12 +3024,23 @@ void idFluidContainer::UpdateLiquidSurfaceVisual( bool forceRebuild )
 		lastVisualThetaY = thetaY;
 		lastVisualBurning = isBurning;
 	}
+	else if( liquidRenderModel != NULL )
+	{
+		if( liquidRenderModel->NumSurfaces() > 0 && liquidRenderModel->Surface( 0 )->geometry != NULL )
+		{
+			discBounds = liquidRenderModel->Surface( 0 )->geometry->bounds;
+		}
+		else
+		{
+			discBounds = liquidRenderModel->Bounds();
+		}
+	}
 
 	memset( &liquidRenderEntity, 0, sizeof( liquidRenderEntity ) );
 	liquidRenderEntity.hModel = liquidRenderModel;
 	liquidRenderEntity.origin = curOrigin;
 	liquidRenderEntity.axis = curAxis;
-	liquidRenderEntity.bounds = liquidRenderModel->Bounds();
+	liquidRenderEntity.bounds = discBounds.IsCleared() ? liquidRenderModel->Bounds() : discBounds;
 	liquidRenderEntity.noShadow = true;
 	liquidRenderEntity.entityFlags = RE_FLAG_NO_STATIC_SHADOW_CACHE;
 	liquidRenderEntity.shaderParms[SHADERPARM_RED] = 1.0f;
@@ -2855,9 +3170,10 @@ void idFuncFluidScale::Spawn()
 	{
 		bool authoredFillPct = false;
 		const idMapFile* loadedMap = gameLocal.GetLoadedMap();
-		if( loadedMap != NULL && mapSpawnIndex >= 0 && mapSpawnIndex < loadedMap->GetNumEntities() )
+		const idMapEntity* mapEnt = ( loadedMap != NULL && GetName()[0] != '\0' ) ? loadedMap->FindEntity( GetName() ) : NULL;
+		if( mapEnt != NULL )
 		{
-			authoredFillPct = ( loadedMap->GetEntity( mapSpawnIndex )->epairs.FindKey( "min_fill_pct" ) != NULL );
+			authoredFillPct = ( mapEnt->epairs.FindKey( "min_fill_pct" ) != NULL );
 		}
 		else
 		{
@@ -3023,14 +3339,18 @@ bool idFuncFluidScale::EvaluateNow()
 	bool anyContainerMeetsFill = false;
 
 	{
-		idList<idEntity*> entList;
-		entList.SetNum( MAX_GENTITIES );
-		const int count = gameLocal.clip.EntitiesTouchingBounds( worldSense, -1, entList.Ptr(), MAX_GENTITIES );
+		idEntity* entList[256];
+		const int count = gameLocal.clip.EntitiesTouchingBounds( worldSense, -1, entList, 256 );
 
 		for( int i = 0; i < count; ++i )
 		{
 			idEntity* ent = entList[i];
 			if( ent == NULL || ent == this || ent->IsHidden() )
+			{
+				continue;
+			}
+			// NB-21: Exclude carried / grabbed entities so hovering a container midair cannot satisfy the scale.
+			if( SJ_IsEntityCarried( ent ) || ent->IsGrabbed() )
 			{
 				continue;
 			}
@@ -3041,10 +3361,10 @@ bool idFuncFluidScale::EvaluateNow()
 				{
 					continue;
 				}
-				measuredWeightLb += container->GetTotalMassLb();
 				if( requiredElement < 0 || static_cast<int>( container->GetElement() ) == requiredElement )
 				{
 					anyMatchingContainer = true;
+					measuredWeightLb += container->GetTotalMassLb();
 					measuredVolumeQ += container->GetVolumeQ();
 					if( container->GetFillFraction() >= minFillFraction )
 					{
@@ -3052,10 +3372,16 @@ bool idFuncFluidScale::EvaluateNow()
 					}
 				}
 			}
-			else if( ent->IsType( idMoveable::Type ) || ( ent->GetPhysics() != NULL && ent->GetPhysics()->IsType( idPhysics_RigidBody::Type ) ) )
+			else if( requiredElement < 0 &&
+				( ent->IsType( idMoveable::Type ) || ( ent->GetPhysics() != NULL && ent->GetPhysics()->IsType( idPhysics_RigidBody::Type ) ) ) )
 			{
 				if( ent->GetPhysics() != NULL )
 				{
+					// NB-21: For idFuncDestruct, ensure the parent vessel body itself overlaps worldSense (not just a tiny detached light shard).
+					if( ent->IsType( idFuncDestruct::Type ) && !ent->GetPhysics()->GetAbsBounds().IntersectsBounds( worldSense ) )
+					{
+						continue;
+					}
 					measuredWeightLb += Max( 0.0f, ent->GetPhysics()->GetMass() );
 				}
 			}
@@ -3073,16 +3399,12 @@ bool idFuncFluidScale::EvaluateNow()
 	}
 	if( minFillFraction > 0.0f )
 	{
-		if( minWeightLb <= 0.0f && minVolumeQ <= 0 )
+		if( requiredElement >= 0 || minVolumeQ > 0 || minWeightLb <= 0.0f || !anyMatchingContainer || !anyContainerMeetsFill )
 		{
 			if( !anyMatchingContainer || !anyContainerMeetsFill )
 			{
 				nowSatisfied = false;
 			}
-		}
-		else if( anyMatchingContainer && !anyContainerMeetsFill )
-		{
-			nowSatisfied = false;
 		}
 	}
 
@@ -3141,6 +3463,7 @@ idInfoFluidGoal::idInfoFluidGoal() :
 	currentVolumeQ( 0 ),
 	nextEvalTimeMs( 0 )
 {
+	goalLocalBounds.Clear();
 	goalWorldBounds.Clear();
 }
 
@@ -3161,12 +3484,13 @@ void idInfoFluidGoal::Spawn()
 	idVec3 size;
 	if( spawnArgs.GetVector( "size", "0 0 0", size ) && size.x > 0.0f && size.y > 0.0f && size.z > 0.0f )
 	{
-		goalWorldBounds = idBounds( org - 0.5f * size, org + 0.5f * size );
+		goalLocalBounds = idBounds( -0.5f * size, 0.5f * size );
 	}
 	else
 	{
-		goalWorldBounds = idBounds( org ).Expand( goalRadiusU );
+		goalLocalBounds = idBounds( vec3_zero ).Expand( goalRadiusU );
 	}
+	goalWorldBounds = goalLocalBounds.Translate( org );
 
 	const char* elemStr = spawnArgs.GetString( "element", "" );
 	if( elemStr[0] == '\0' || idStr::Icmp( elemStr, "any" ) == 0 || idStr::Icmp( elemStr, "all" ) == 0 )
@@ -3211,8 +3535,11 @@ void idInfoFluidGoal::Spawn()
 
 void idInfoFluidGoal::Save( idSaveGame* savefile ) const
 {
+	const idBounds curWorldBounds = goalLocalBounds.IsCleared()
+		? goalWorldBounds
+		: goalLocalBounds.Translate( GetPhysics()->GetOrigin() );
 	savefile->WriteFloat( goalRadiusU );
-	savefile->WriteBounds( goalWorldBounds );
+	savefile->WriteBounds( curWorldBounds );
 	savefile->WriteInt( requiredElement );
 	WriteInt64Save( savefile, targetVolumeQ );
 	savefile->WriteBool( acceptContainers );
@@ -3237,6 +3564,14 @@ void idInfoFluidGoal::Restore( idRestoreGame* savefile )
 	savefile->ReadBool( hasFiredOnce );
 	ReadInt64Restore( savefile, currentVolumeQ );
 	savefile->ReadInt( nextEvalTimeMs );
+	if( !goalWorldBounds.IsCleared() )
+	{
+		goalLocalBounds = goalWorldBounds.Translate( -GetPhysics()->GetOrigin() );
+	}
+	else
+	{
+		goalLocalBounds = idBounds( vec3_zero ).Expand( Max( 8.0f, goalRadiusU ) );
+	}
 }
 
 void idInfoFluidGoal::Think()
@@ -3311,11 +3646,15 @@ bool idInfoFluidGoal::EvaluateNow()
 {
 	int64_t totalQ = 0;
 
+	const idBounds worldGoal = goalLocalBounds.IsCleared()
+		? goalWorldBounds
+		: goalLocalBounds.Translate( GetPhysics()->GetOrigin() );
+	goalWorldBounds = worldGoal;
+
 	if( acceptContainers && gameLocal.GameState() == GAMESTATE_ACTIVE )
 	{
-		idList<idEntity*> entList;
-		entList.SetNum( MAX_GENTITIES );
-		const int count = gameLocal.clip.EntitiesTouchingBounds( goalWorldBounds, -1, entList.Ptr(), MAX_GENTITIES );
+		idEntity* entList[256];
+		const int count = gameLocal.clip.EntitiesTouchingBounds( worldGoal, -1, entList, 256 );
 		for( int i = 0; i < count; ++i )
 		{
 			idEntity* ent = entList[i];
@@ -3337,7 +3676,7 @@ bool idInfoFluidGoal::EvaluateNow()
 
 	if( acceptWorldGrid )
 	{
-		totalQ += SJ_FluidGetVolumeInBounds( goalWorldBounds, requiredElement, NULL );
+		totalQ += SJ_FluidGetVolumeInBounds( worldGoal, requiredElement, NULL );
 	}
 
 	currentVolumeQ = totalQ;
@@ -3375,7 +3714,7 @@ void idInfoFluidGoal::Event_GetGoalProgress()
 
 void SJ_ContainerStepSpillParcels( int dtMs )
 {
-	if( dtMs <= 0 )
+	if( dtMs <= 0 || ( g_activeSpillParcelCount <= 0 && g_activeGlassShardCount <= 0 ) )
 	{
 		return;
 	}
@@ -3389,190 +3728,201 @@ void SJ_ContainerStepSpillParcels( int dtMs )
 
 	const bool clipActive = ( gameLocal.GameState() == GAMESTATE_ACTIVE );
 
-	for( int i = 0; i < SJ_CONTAINER_MAX_SPILL_PARCELS; ++i )
+	if( g_activeSpillParcelCount > 0 )
 	{
-		sjSpillParcel_t& p = g_spillParcels[i];
-		if( !p.active )
+		int liveParcels = 0;
+		for( int i = 0; i < SJ_CONTAINER_MAX_SPILL_PARCELS; ++i )
 		{
-			continue;
-		}
-		if( p.volumeQ <= 0 )
-		{
-			p = sjSpillParcel_t{};
-			continue;
-		}
-
-		p.ageMs += dtMs;
-
-		const idEntity* passEnt = NULL;
-		if( p.sourceEntityNum >= 0 && p.sourceEntityNum < ENTITYNUM_WORLD )
-		{
-			const idEntity* candidate = gameLocal.entities[p.sourceEntityNum];
-			if( candidate != NULL && static_cast<uint32_t>( gameLocal.GetSpawnId( candidate ) ) == p.sourceSpawnId )
+			sjSpillParcel_t& p = g_spillParcels[i];
+			if( !p.active )
 			{
-				passEnt = candidate;
+				continue;
 			}
-		}
-
-		const idVec3 oldPos = p.pos;
-		p.vel += grav * dtSec;
-		const idVec3 newPos = oldPos + p.vel * dtSec;
-
-		if( g_liveContainers.Num() > 0 )
-		{
-			const int64_t interceptedQ = SJ_ContainerInterceptOverheadFluid( oldPos, newPos, p.element, p.volumeQ, p.burning, p.sourceEntityNum );
-			if( interceptedQ > 0 )
+			if( p.volumeQ <= 0 )
 			{
-				p.volumeQ -= interceptedQ;
-				if( p.volumeQ <= 0 )
+				p = sjSpillParcel_t{};
+				continue;
+			}
+
+			p.ageMs += dtMs;
+
+			const idEntity* passEnt = NULL;
+			if( p.sourceEntityNum >= 0 && p.sourceEntityNum < ENTITYNUM_WORLD )
+			{
+				const idEntity* candidate = gameLocal.entities[p.sourceEntityNum];
+				if( candidate != NULL && static_cast<uint32_t>( gameLocal.GetSpawnId( candidate ) ) == p.sourceSpawnId )
+				{
+					passEnt = candidate;
+				}
+			}
+
+			const idVec3 oldPos = p.pos;
+			p.vel += grav * dtSec;
+			const idVec3 newPos = oldPos + p.vel * dtSec;
+
+			if( g_liveContainers.Num() > 0 )
+			{
+				const int64_t interceptedQ = SJ_ContainerInterceptOverheadFluid( oldPos, newPos, p.element, p.volumeQ, p.burning, p.sourceEntityNum );
+				if( interceptedQ > 0 )
+				{
+					p.volumeQ -= interceptedQ;
+					if( p.volumeQ <= 0 )
+					{
+						p = sjSpillParcel_t{};
+						continue;
+					}
+				}
+			}
+
+			trace_t tr;
+			memset( &tr, 0, sizeof( tr ) );
+			tr.fraction = 1.0f;
+			tr.endpos = newPos;
+			tr.c.normal.Set( 0.0f, 0.0f, 1.0f );
+
+			if( clipActive )
+			{
+				gameLocal.clip.Translation( tr, oldPos, newPos, NULL, mat3_identity, MASK_SOLID | CONTENTS_BODY | CONTENTS_WATER, passEnt );
+			}
+
+			idEntity* hitEnt = ( tr.fraction < 1.0f && tr.c.entityNum >= 0 && tr.c.entityNum < ENTITYNUM_WORLD )
+				? gameLocal.entities[tr.c.entityNum]
+				: NULL;
+
+			if( hitEnt != NULL && hitEnt->IsType( idActor::Type ) )
+			{
+				ApplyFluidSplashHazardToActor( hitEnt, p.element, p.burning, p.volumeQ, p.vel, NULL, NULL );
+				const int64_t depositedQ = DepositParcelToFluidGrid( tr.endpos, tr.c.normal, p );
+				if( p.burning || p.element == SJ_ELEM_LAVA )
+				{
+					SJ_FluidTriggerStimulus( tr.endpos, 24.0f, SJ_STIM_FIRE );
+				}
+				if( gameRenderWorld != NULL )
+				{
+					gameRenderWorld->AddFieldEvent( FIELD_EVENT_WAKE, tr.endpos, 20.0f, 0.8f );
+				}
+				p.volumeQ -= depositedQ;
+				if( p.volumeQ <= 0 || p.ageMs >= SJ_CONTAINER_SPILL_MAX_AGE_MS )
 				{
 					p = sjSpillParcel_t{};
-					continue;
 				}
-			}
-		}
-
-		trace_t tr;
-		memset( &tr, 0, sizeof( tr ) );
-		tr.fraction = 1.0f;
-		tr.endpos = newPos;
-		tr.c.normal.Set( 0.0f, 0.0f, 1.0f );
-
-		if( clipActive )
-		{
-			gameLocal.clip.Translation( tr, oldPos, newPos, NULL, mat3_identity, MASK_SOLID | CONTENTS_BODY | CONTENTS_WATER, passEnt );
-		}
-
-		idEntity* hitEnt = ( tr.fraction < 1.0f && tr.c.entityNum >= 0 && tr.c.entityNum < ENTITYNUM_WORLD )
-			? gameLocal.entities[tr.c.entityNum]
-			: NULL;
-
-		if( hitEnt != NULL && hitEnt->IsType( idActor::Type ) )
-		{
-			ApplyFluidSplashHazardToActor( hitEnt, p.element, p.burning, p.volumeQ, p.vel, NULL, NULL );
-			const int64_t depositedQ = DepositParcelToFluidGrid( tr.endpos, tr.c.normal, p );
-			if( p.burning || p.element == SJ_ELEM_LAVA )
-			{
-				SJ_FluidTriggerStimulus( tr.endpos, 24.0f, SJ_STIM_FIRE );
-			}
-			if( gameRenderWorld != NULL )
-			{
-				gameRenderWorld->AddFieldEvent( FIELD_EVENT_WAKE, tr.endpos, 20.0f, 0.8f );
-			}
-			p.volumeQ -= depositedQ;
-			if( p.volumeQ <= 0 || p.ageMs >= SJ_CONTAINER_SPILL_MAX_AGE_MS )
-			{
-				p = sjSpillParcel_t{};
-			}
-			else
-			{
-				p.pos = tr.endpos + tr.c.normal * 4.0f;
-				p.vel *= 0.25f;
-			}
-			continue;
-		}
-
-		sjFluidSample_t fluidSample;
-		const bool hitFluidSurface = clipActive &&
-			SJ_FluidSamplePoint( tr.endpos, fluidSample ) &&
-			fluidSample.hasSpan &&
-			fluidSample.submersionDepth > 0.5f;
-
-		if( tr.fraction < 1.0f || hitFluidSurface || p.ageMs >= SJ_CONTAINER_SPILL_MAX_AGE_MS )
-		{
-			const idVec3 hitPos = tr.endpos;
-			const idVec3 hitNormal = ( tr.fraction < 1.0f ) ? tr.c.normal : idVec3( 0.0f, 0.0f, 1.0f );
-			const int64_t depositedQ = DepositParcelToFluidGrid( hitPos, hitNormal, p );
-			if( p.burning || p.element == SJ_ELEM_LAVA )
-			{
-				SJ_FluidTriggerStimulus( hitPos, 24.0f, SJ_STIM_FIRE );
-			}
-			if( tr.fraction < 1.0f )
-			{
-				SJ_FluidNotifyWorldScorchOrWet( hitPos, hitNormal, 18.0f, p.burning || p.element == SJ_ELEM_LAVA, 0.7f );
-			}
-			if( gameRenderWorld != NULL )
-			{
-				gameRenderWorld->AddFieldEvent( FIELD_EVENT_WAKE, hitPos, 16.0f, 0.6f );
-			}
-			p.volumeQ -= depositedQ;
-			if( p.volumeQ <= 0 || p.ageMs >= SJ_CONTAINER_SPILL_MAX_AGE_MS )
-			{
-				p = sjSpillParcel_t{};
-			}
-			else
-			{
-				p.pos = hitPos + hitNormal * 4.0f;
-				p.vel *= 0.25f;
-			}
-			continue;
-		}
-
-		p.pos = newPos;
-	}
-
-	bool anyShardActive = false;
-	const bool lightDebris = SJ_LightDebrisActive();
-	for( int i = 0; i < SJ_CONTAINER_MAX_GLASS_SHARDS; ++i )
-	{
-		sjContainerGlassShard_t& shard = g_glassShards[i];
-		if( !shard.active )
-		{
-			continue;
-		}
-		anyShardActive = true;
-		if( ( gameLocal.time - shard.spawnTimeMs ) >= SJ_CONTAINER_SHARD_LIFETIME_MS || shard.phys == NULL )
-		{
-			RetireGlassShard( shard );
-			continue;
-		}
-
-		if( lightDebris && gameLocal.world != NULL )
-		{
-			SJ_StepLightRigidBody( gameLocal.world, shard.phys, dtMs, false );
-		}
-		else if( clipActive )
-		{
-			const idVec3 pos = shard.phys->GetOrigin();
-			const idMat3 axis = shard.phys->GetAxis();
-			const idVec3 vel = shard.phys->GetLinearVelocity();
-			idVec3 angVel = shard.phys->GetAngularVelocity();
-			const idVec3 nextVel = vel + grav * dtSec;
-			const idVec3 endPos = pos + vel * dtSec + grav * ( 0.5f * dtSec * dtSec );
-			idMat3 nextAxis = axis;
-			const float angSpeed = angVel.Length();
-			if( angSpeed > 1.0e-4f )
-			{
-				const idRotation rot( vec3_origin, angVel / angSpeed, RAD2DEG( angSpeed * dtSec ) );
-				nextAxis = axis * rot.ToMat3();
-				nextAxis.OrthoNormalizeSelf();
-			}
-			trace_t sTr;
-			gameLocal.clip.Translation( sTr, pos, endPos, shard.clip, axis, MASK_SOLID, NULL );
-			if( sTr.fraction < 1.0f )
-			{
-				const float vn = nextVel * sTr.c.normal;
-				idVec3 bounced = nextVel;
-				if( vn < 0.0f )
+				else
 				{
-					bounced -= 1.4f * vn * sTr.c.normal;
+					p.pos = tr.endpos + tr.c.normal * 4.0f;
+					p.vel *= 0.25f;
+					++liveParcels;
 				}
-				angVel *= 0.5f;
-				shard.phys->SetOriginAndAxis( sTr.endpos, nextAxis );
-				shard.phys->SetLinearVelocity( bounced * 0.7f );
-				shard.phys->SetWorldAngularVelocity( angVel );
+				continue;
 			}
-			else
+
+			sjFluidSample_t fluidSample;
+			const bool hitFluidSurface = clipActive &&
+				SJ_FluidSamplePoint( tr.endpos, fluidSample ) &&
+				fluidSample.hasSpan &&
+				fluidSample.submersionDepth > 0.5f;
+
+			if( tr.fraction < 1.0f || hitFluidSurface || p.ageMs >= SJ_CONTAINER_SPILL_MAX_AGE_MS )
 			{
-				shard.phys->SetOriginAndAxis( endPos, nextAxis );
-				shard.phys->SetLinearVelocity( nextVel );
+				const idVec3 hitPos = tr.endpos;
+				const idVec3 hitNormal = ( tr.fraction < 1.0f ) ? tr.c.normal : idVec3( 0.0f, 0.0f, 1.0f );
+				const int64_t depositedQ = DepositParcelToFluidGrid( hitPos, hitNormal, p );
+				if( p.burning || p.element == SJ_ELEM_LAVA )
+				{
+					SJ_FluidTriggerStimulus( hitPos, 24.0f, SJ_STIM_FIRE );
+				}
+				if( tr.fraction < 1.0f )
+				{
+					SJ_FluidNotifyWorldScorchOrWet( hitPos, hitNormal, 18.0f, p.burning || p.element == SJ_ELEM_LAVA, 0.7f );
+				}
+				if( gameRenderWorld != NULL )
+				{
+					gameRenderWorld->AddFieldEvent( FIELD_EVENT_WAKE, hitPos, 16.0f, 0.6f );
+				}
+				p.volumeQ -= depositedQ;
+				if( p.volumeQ <= 0 || p.ageMs >= SJ_CONTAINER_SPILL_MAX_AGE_MS )
+				{
+					p = sjSpillParcel_t{};
+				}
+				else
+				{
+					p.pos = hitPos + hitNormal * 4.0f;
+					p.vel *= 0.25f;
+					++liveParcels;
+				}
+				continue;
 			}
+
+			p.pos = newPos;
+			++liveParcels;
 		}
+		g_activeSpillParcelCount = liveParcels;
 	}
 
-	if( anyShardActive )
+	if( g_activeGlassShardCount > 0 )
 	{
-		UpdateGlassShardRenderModel();
+		bool anyShardActive = false;
+		const bool lightDebris = SJ_LightDebrisActive();
+		for( int i = 0; i < SJ_CONTAINER_MAX_GLASS_SHARDS; ++i )
+		{
+			sjContainerGlassShard_t& shard = g_glassShards[i];
+			if( !shard.active )
+			{
+				continue;
+			}
+			anyShardActive = true;
+			if( ( gameLocal.time - shard.spawnTimeMs ) >= SJ_CONTAINER_SHARD_LIFETIME_MS || shard.phys == NULL )
+			{
+				RetireGlassShard( shard );
+				continue;
+			}
+
+			if( lightDebris && gameLocal.world != NULL )
+			{
+				SJ_StepLightRigidBody( gameLocal.world, shard.phys, dtMs, false );
+			}
+			else if( clipActive )
+			{
+				const idVec3 pos = shard.phys->GetOrigin();
+				const idMat3 axis = shard.phys->GetAxis();
+				const idVec3 vel = shard.phys->GetLinearVelocity();
+				idVec3 angVel = shard.phys->GetAngularVelocity();
+				const idVec3 nextVel = vel + grav * dtSec;
+				const idVec3 endPos = pos + vel * dtSec + grav * ( 0.5f * dtSec * dtSec );
+				idMat3 nextAxis = axis;
+				const float angSpeed = angVel.Length();
+				if( angSpeed > 1.0e-4f )
+				{
+					const idRotation rot( vec3_origin, angVel / angSpeed, RAD2DEG( angSpeed * dtSec ) );
+					nextAxis = axis * rot.ToMat3();
+					nextAxis.OrthoNormalizeSelf();
+				}
+				trace_t sTr;
+				gameLocal.clip.Translation( sTr, pos, endPos, shard.clip, axis, MASK_SOLID, NULL );
+				if( sTr.fraction < 1.0f )
+				{
+					const float vn = nextVel * sTr.c.normal;
+					idVec3 bounced = nextVel;
+					if( vn < 0.0f )
+					{
+						bounced -= 1.4f * vn * sTr.c.normal;
+					}
+					angVel *= 0.5f;
+					shard.phys->SetOriginAndAxis( sTr.endpos, nextAxis );
+					shard.phys->SetLinearVelocity( bounced * 0.7f );
+					shard.phys->SetWorldAngularVelocity( angVel );
+				}
+				else
+				{
+					shard.phys->SetOriginAndAxis( endPos, nextAxis );
+					shard.phys->SetLinearVelocity( nextVel );
+				}
+			}
+		}
+
+		if( anyShardActive )
+		{
+			UpdateGlassShardRenderModel();
+		}
 	}
 }
 
@@ -3584,10 +3934,13 @@ int64_t SJ_ContainerInterceptOverheadFluid(
 	bool isBurning,
 	int ignoreEntityNum )
 {
-	if( volumeQ <= 0 || elem < 0 || elem >= SJ_NUM_LIQUID_ELEMS )
+	if( volumeQ <= 0 || elem < 0 || elem >= SJ_NUM_LIQUID_ELEMS || g_liveContainers.Num() == 0 )
 	{
 		return 0;
 	}
+
+	idBounds segBounds( oldPos );
+	segBounds.AddPoint( newPos );
 
 	int64_t totalInterceptedQ = 0;
 	int64_t remainingQ = volumeQ;
@@ -3610,6 +3963,10 @@ int64_t SJ_ContainerInterceptOverheadFluid(
 		{
 			continue;
 		}
+		if( !phys->GetAbsBounds().Expand( 6.0f ).IntersectsBounds( segBounds ) )
+		{
+			continue;
+		}
 		const idMat3& cAxis = phys->GetAxis();
 		if( cAxis[2].z <= 0.25f )
 		{
@@ -3621,15 +3978,7 @@ int64_t SJ_ContainerInterceptOverheadFluid(
 		const idVec3 oldLocal = ( oldPos - cOrigin ) * cAxisT;
 		const idVec3 newLocal = ( newPos - cOrigin ) * cAxisT;
 
-		float botZ = 0.0f;
-		if( c->spawnArgs.FindKey( "local_bottom_z" ) != NULL )
-		{
-			botZ = c->spawnArgs.GetFloat( "local_bottom_z", "0" );
-		}
-		else if( !phys->GetBounds().IsCleared() )
-		{
-			botZ = phys->GetBounds()[0].z;
-		}
+		const float botZ = c->GetLocalBottomZ();
 
 		const float wallT = Min( SJ_CONTAINER_WALL_THICKNESS_U, 0.25f * c->GetRimRadiusU() );
 		const float innerR = Max( 1.0f, c->GetRimRadiusU() - wallT );
@@ -3732,6 +4081,18 @@ void SJ_ContainerRegisterLive( idFluidContainer* container )
 	RegisterLiveContainer( container );
 }
 
+void SJ_ContainerWakeRestingForFluid()
+{
+	for( int i = 0; i < g_liveContainers.Num(); ++i )
+	{
+		idFluidContainer* c = g_liveContainers[i];
+		if( c != NULL && !c->IsShattered() && !c->IsHidden() && c->IsOpenTop() && c->GetVolumeQ() < c->GetCapacityQ() )
+		{
+			c->BecomeActive( TH_THINK );
+		}
+	}
+}
+
 int64_t SJ_ContainerGetInFlightSpillQ( int elemFilter )
 {
 	int64_t sumQ = 0;
@@ -3775,6 +4136,7 @@ void SJ_ContainerFlushAllSpillParcelsToGrid()
 		}
 		p = sjSpillParcel_t{};
 	}
+	g_activeSpillParcelCount = 0;
 }
 
 void SJ_ContainerClearMap()
@@ -3783,9 +4145,15 @@ void SJ_ContainerClearMap()
 	{
 		g_spillParcels[i] = sjSpillParcel_t{};
 	}
+	g_activeSpillParcelCount = 0;
 	for( int i = 0; i < SJ_CONTAINER_MAX_GLASS_SHARDS; ++i )
 	{
 		RetireGlassShard( g_glassShards[i] );
+	}
+	g_activeGlassShardCount = 0;
+	for( int i = 0; i < SJ_NUM_LIQUID_ELEMS; ++i )
+	{
+		g_containerLiquidMats[i] = NULL;
 	}
 	FreeGlassShardRenderDef();
 	g_liveContainers.Clear();
@@ -3833,6 +4201,7 @@ void SJ_ContainerRestore( idRestoreGame* savefile )
 		return;
 	}
 
+	int restoredActive = 0;
 	for( int i = 0; i < activeCount; ++i )
 	{
 		sjSpillParcel_t& p = g_spillParcels[i];
@@ -3849,7 +4218,12 @@ void SJ_ContainerRestore( idRestoreGame* savefile )
 		p.element = ( elemInt >= 0 && elemInt < SJ_NUM_LIQUID_ELEMS ) ? static_cast<sjFluidElement_t>( elemInt ) : SJ_ELEM_WATER;
 		p.sourceSpawnId = static_cast<uint32_t>( spawnIdInt );
 		p.active = ( p.volumeQ > 0 );
+		if( p.active )
+		{
+			++restoredActive;
+		}
 	}
+	g_activeSpillParcelCount = restoredActive;
 }
 
 bool SJ_ContainerRunGateTests( idStr& outReport )
@@ -3988,9 +4362,45 @@ bool SJ_ContainerRunGateTests( idStr& outReport )
 
 		const int64_t inFlightQ = SJ_ContainerGetInFlightSpillQ( SJ_ELEM_WATER );
 		const int64_t driftQ = ( volQ + inFlightQ ) - initialQ;
-		const bool ok = ( walkSpilledQ == 0 ) && ( inFlightQ > 0 ) && ( driftQ == 0 );
-		recordGate( "CG2", ok, va( "walkSpill=%lld tiltInFlight=%lld remain=%lld drift=%lld",
-			( long long )walkSpilledQ, ( long long )inFlightQ, ( long long )volQ, ( long long )driftQ ) );
+
+		// NM-4: Static 78 deg vs 135 deg vs 180 deg monotonic inversion-pour assertion + downward mouth ejection.
+		auto sampleStaticTiltSpill = [&]( float deg, idVec3& outEjectVel ) -> int64_t
+		{
+			const float rad = DEG2RAD( deg );
+			const float cA = std::cos( rad );
+			const float sA = std::sin( rad );
+			idMat3 ax;
+			ax[0].Set( cA, 0.0f, -sA );
+			ax[1].Set( 0.0f, 1.0f, 0.0f );
+			ax[2].Set( sA, 0.0f, cA );
+
+			float eqX = 0.0f, eqY = 0.0f;
+			ComputeHydrostaticEquilibrium( ax, testGrav, eqX, eqY );
+			float tX = eqX, tY = eqY, wX = 0.0f, wY = 0.0f;
+			int64_t testVol = initialQ;
+			bool testBurn = false;
+			idVec3 pLin = vec3_zero, pAng = vec3_zero;
+			bool hValid = true;
+			sjSloshStepOutput_t stepOut;
+			StepContainerSloshODE( p, idVec3( 0.0f, 0.0f, 64.0f ), ax, vec3_zero, vec3_zero, testGrav, dtSec, pLin, pAng, hValid, tX, tY, wX, wY, testVol, testBurn, stepOut );
+			outEjectVel = stepOut.spillVel;
+			return stepOut.spillQ;
+		};
+
+		idVec3 vel78 = vec3_zero, vel135 = vec3_zero, vel180 = vec3_zero;
+		const int64_t spill78Q = sampleStaticTiltSpill( 78.0f, vel78 );
+		const int64_t spill135Q = sampleStaticTiltSpill( 135.0f, vel135 );
+		const int64_t spill180Q = sampleStaticTiltSpill( 180.0f, vel180 );
+		const bool monotonicInvertOk = ( spill78Q > 0 ) &&
+			( spill135Q >= spill78Q ) &&
+			( spill180Q >= spill135Q ) &&
+			( spill180Q > spill78Q ) &&
+			( vel180.z < -20.0f );
+
+		const bool ok = ( walkSpilledQ == 0 ) && ( inFlightQ > 0 ) && ( driftQ == 0 ) && monotonicInvertOk;
+		recordGate( "CG2", ok, va( "walkSpill=%lld tiltInFlight=%lld remain=%lld drift=%lld inv78=%lld inv135=%lld inv180=%lld v180z=%.1f",
+			( long long )walkSpilledQ, ( long long )inFlightQ, ( long long )volQ, ( long long )driftQ,
+			( long long )spill78Q, ( long long )spill135Q, ( long long )spill180Q, vel180.z ) );
 	}
 
 	// CG3: Dynamic Mass, Hysteresis & Velocity-Preserving SetMassAndCenterOfMass
@@ -4094,10 +4504,16 @@ bool SJ_ContainerRunGateTests( idStr& outReport )
 	}
 
 	// Restore live spill parcels and live container registrations cleanly.
+	int restoredParcelCount = 0;
 	for( int i = 0; i < SJ_CONTAINER_MAX_SPILL_PARCELS; ++i )
 	{
 		g_spillParcels[i] = savedParcels[i];
+		if( g_spillParcels[i].active )
+		{
+			++restoredParcelCount;
+		}
 	}
+	g_activeSpillParcelCount = restoredParcelCount;
 	g_liveContainers = savedContainers;
 
 	outReport = va( "SJ_ContainerRunGateTests: %d/%d PASSED\n", passed, total ) + outReport;

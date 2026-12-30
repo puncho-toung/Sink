@@ -87,6 +87,7 @@ struct sjFluidSpan_t
 	uint8_t		staticFaceMidBlockedMask	= 0;	// bits 0..3 (+X, -X, +Y, -Y) solid at mid Z
 	uint8_t		staticFaceHighBlockedMask	= 0;	// bits 0..3 (+X, -X, +Y, -Y) solid at high Z
 	uint8_t		staticFaceSampledMask		= 0;	// bits 0..3 (+X, -X, +Y, -Y) lazily sampled
+	uint8_t		lastBlockedFaceMask			= 0;	// bits 0..3 (+X, -X, +Y, -Y) cached dynamic/aperture/static block
 	float		staticFaceSillZ[4]			= { -1e30f, -1e30f, -1e30f, -1e30f }; // transient static curb/sill top Z per face
 
 	int64_t		TotalLiquidQ() const
@@ -107,6 +108,11 @@ struct sjFluidSpan_t
 			return 0;
 		}
 		return Max<int64_t>( 0, int64_t( headRoomU * double( SJ_FLUID_Q_PER_CELL_UNIT ) ) );
+	}
+
+	int64_t		RemainingCapQ() const
+	{
+		return Max<int64_t>( 0, MaxLiquidQ() - TotalLiquidQ() );
 	}
 
 	float		TotalDepthU() const
@@ -143,7 +149,7 @@ struct sjFluidSpan_t
 		const bool scaldActive = scaldingSteam && ( simTimeMs < 0 || scaldExpireMs <= 0 || simTimeMs < scaldExpireMs );
 		const bool shockActive = electricShocked && ( simTimeMs < 0 || shockExpireMs <= 0 || simTimeMs < shockExpireMs );
 		return TotalLiquidQ() > 0 || crustHeightQ > 0 || burning || scorchActive ||
-			   scaldActive || shockActive || HasAnyGas() || wetActive;
+			   spentSurfaceFuel || scaldActive || shockActive || HasAnyGas() || wetActive;
 	}
 };
 
@@ -195,6 +201,17 @@ struct sjFluidSnapSpan_t
 	uint32_t			layerBodyId[SJ_NUM_LIQUID_ELEMS]{};
 	float				layerBottomZ[SJ_NUM_LIQUID_ELEMS]{};
 	float				layerTopZ[SJ_NUM_LIQUID_ELEMS]{};
+	uint8_t				faceOpenMask		= 0x0Fu;	// bits 0..3 (+X, -X, +Y, -Y) open face mask for barrier-aware queries
+};
+
+struct sjTileBodyVolEntry_t
+{
+	uint32_t			bodyId				= 0u;
+	uint8_t				elem				= 0u;
+	int					cellCount			= 0;
+	int64_t				volQ				= 0;
+	double				sumSurfZ			= 0.0;
+	idBounds			bounds;
 };
 
 struct sjFluidTile_t
@@ -225,7 +242,17 @@ struct sjFluidTile_t
 	bool			cachedSnapValid			= false;
 	bool			cachedHasDecayingWet	= false;
 	bool			cachedAnyLiveActive		= false;
+	bool			cachedHasWetLiquid		= false;
+	bool			cachedHasSmoke			= false;
+	uint8_t			presentElemMask			= 0u;
+	uint32_t		damSliceStart			= 0u;
+	uint32_t		damSliceCount			= 0u;
+	uint32_t		damSpatialStamp			= 0u;
+	uint32_t		cachedTileBodyVolStamp	= 0u;
+	bool			cachedTileBodyVolValid	= false;
+	std::vector<sjTileBodyVolEntry_t> cachedTileBodyVols;
 	idBounds		cachedSnapBounds;
+	idBounds		cachedSmokeBounds;
 	uint32_t		cachedSnapColStart[SJ_FLUID_TILE_COLS]{};
 	uint8_t			cachedSnapColCount[SJ_FLUID_TILE_COLS]{};
 	std::vector<sjFluidSnapSpan_t> cachedSnapSpans;
@@ -254,8 +281,12 @@ struct sjFluidSnapTile_t
 
 struct sjFluidSnapshot_t
 {
-	int32_t								hashMask	= 0;
+	int32_t								hashMask		= 0;
+	bool								hasWetLiquid	= false;
+	bool								hasSmoke		= false;
 	idBounds							worldBounds;
+	idBounds							smokeBounds;
+	idBounds							lastSteppedBounds;
 	idList<sjFluidSnapTileHashSlot_t>	hashSlots;
 	idList<sjFluidSnapTile_t>			tiles;
 	idList<sjFluidSnapSpan_t>			spans;
@@ -275,16 +306,40 @@ struct sjFluidFluxTransfer_t
 	sjFluidSpan_t*	dst			= NULL;
 	int				srcCx		= 0;
 	int				srcCy		= 0;
+	int				srcSpanIdx	= 0;
 	int				dstCx		= 0;
 	int				dstCy		= 0;
 	int				dstTileX	= 0;
 	int				dstTileY	= 0;
 	int				dir			= 0;
+	uint8_t			srcBloodDist = 255;
 	float			dtSec		= 0.016f;
 	int64_t			q[SJ_NUM_LIQUID_ELEMS]{};
 	bool			isWeir		= false;
 	idVec3			weirPos		= vec3_origin;
 	idVec3			weirVel		= vec3_origin;
+};
+
+struct sjFluidConfinedSpanRef_t
+{
+	int				ai			= 0;
+	int				colIdx		= 0;
+	int				si			= 0;
+};
+
+struct sjBodyNode_t
+{
+	uint64_t		canonKey;
+	sjFluidTile_t*	tile;
+	int				cx;
+	int				cy;
+	int				colIdx;
+	int				spanIdx;
+	sjFluidSpan_t*	span;
+	int64_t			volQ;
+	uint32_t		oldBodyId;
+	uint32_t		oldBodyGen;
+	int				compIdx;
 };
 
 struct sjFluidGasTransfer_t
@@ -318,7 +373,9 @@ struct sjFluidSimState_t
 	bool						hasSteppedTick		= false;
 	int							lastSteppedActiveCells = 0;
 	uint32_t					visualChangeStamp	= 0u;
+	uint32_t					simChangeStamp		= 0u;
 	uint64_t					snapshotPublishCount = 0ull;
+	idBounds					pendingSteppedBounds;
 	idVec3						activeCenter		= vec3_origin;
 	sjFluidMapConfig_t			mapConfig;
 
@@ -330,6 +387,9 @@ struct sjFluidSimState_t
 	idList<sjFluidBodyInfo_t>	bodies;
 	idList<sjFluidDamBox_t>		dynamicDams;
 	idBounds					dynamicDamsUnion;
+	idList<int>					tileDamIndices;
+	uint32_t					damSpatialStamp		= 1u;
+	uint32_t					builtDamSpatialStamp = 0u;
 
 	sjFluidStats_t				stats;
 
@@ -340,6 +400,10 @@ struct sjFluidSimState_t
 	std::vector<uint8_t>					scratchTileDirty;
 	std::vector<float>						scratchTileMaxGrad;
 	std::vector<sjFluidSpan_t*>				scratchInflowSpans;
+	std::vector<sjFluidConfinedSpanRef_t>	scratchConfinedSpans;
+	std::vector<sjBodyNode_t>				scratchElemNodes[SJ_NUM_LIQUID_ELEMS];
+	std::vector<int>						scratchBodyHashSlots;
+	std::vector<int>						scratchBfsQueue;
 
 	// Synthetic geometry override for isolated FS1-FS14 unit tests
 	bool						useSyntheticGeom	= false;
