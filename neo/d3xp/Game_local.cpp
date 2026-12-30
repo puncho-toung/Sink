@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Game_local_priv.h"
+#include "FluidContainer.h"
 #include "physics/Physics_SJWorld.h"
 
 #ifdef GAME_DLL
@@ -299,6 +300,15 @@ void idGameLocal::Clear()
 	editEntities = NULL;
 	dynamicBounce.Clear();
 	clothBrushes.Clear();
+	SJ_ClearCapturedDestructBrushes();
+	SJ_FluidAperturesClear();
+	SJ_FluidClearVisuals();
+	SJ_FluidShutdownMap();
+	SJ_FluidClearCapturedBrushes();
+	SJ_ContainerClearMap();
+	SJ_ResetPlayerFluidDamageTimestamps();
+	SJ_ResetAIFluidDamageTimestamps();
+	SJ_ResetProjectileFluidCache();
 	entityHash.Clear( 1024, MAX_GENTITIES );
 	cinematicSkipTime = 0;
 	cinematicStopTime = 0;
@@ -424,6 +434,9 @@ void idGameLocal::Init()
 	declManager->RegisterDeclFolder( "af",				".af",				DECL_AF );
 	declManager->RegisterDeclFolder( "newpdas",			".pda",				DECL_PDA );
 	declManager->FinishDeclRegistration();	//puncho - MP-A5 (K23, K44): the save header, then the decl conflict report
+	SJ_RegisterDestructEntityDefs();
+	SJ_FluidRegisterImplicitEntityDefs();
+	SJ_ContainerRegisterImplicitEntityDefs();
 
 	cmdSystem->AddCommand( "listModelDefs", idListDecls_f<DECL_MODELDEF>, CMD_FL_SYSTEM | CMD_FL_GAME, "lists model defs" );
 	cmdSystem->AddCommand( "printModelDefs", idPrintDecls_f<DECL_MODELDEF>, CMD_FL_SYSTEM | CMD_FL_GAME, "prints a model def", idCmdSystem::ArgCompletion_Decl<DECL_MODELDEF> );
@@ -881,6 +894,9 @@ bool idGameLocal::SaveGame( idFile* f, idFile* strings, int& storeBytes, int& ob
 
 	savegame.BeginTraceScope( "<sunkjolt>" );
 	SJ_SaveGame( &savegame );
+	SJ_SaveFluidApertures( &savegame );
+	SJ_FluidSave( &savegame );
+	SJ_ContainerSave( &savegame );
 	savegame.EndTraceScope();
 
 	//puncho start - P2b.1.10k: past a limit the save is refused, not fatal; common tests the stream again once flushed
@@ -1287,14 +1303,35 @@ void idGameLocal::LoadMap( const char* mapName, int randseed, bool allowStaticPr
 				}
 			}
 		}
-		else if( mapEnt->GetNumPrimitives() > 0 && idDeclEntityDef::IsMapOnlyClass( classname ) )
-		{
-			mapEnt->RemovePrimitiveData();
-		}
 	}
 	if( gameRenderWorld != NULL )
 	{
 		gameRenderWorld->FinishEmissivePanelDials();
+	}
+	SJ_CaptureDestructBrushes( mapFile );
+	SJ_FluidInitDecls();
+	SJ_ContainerRegisterImplicitEntityDefs();
+	SJ_FluidCaptureMapBrushes( mapFile );
+	for( int i = 1; i < mapFile->GetNumEntities(); i++ )
+	{
+		idMapEntity* mapEnt = mapFile->GetEntity( i );
+		const char* classname = mapEnt->epairs.GetString( "classname" );
+		if( idStr::Icmp( classname, "func_emissive" ) != 0 && mapEnt->GetNumPrimitives() > 0 )
+		{
+			if( idDeclEntityDef::IsMapOnlyClass( classname ) )
+			{
+				mapEnt->RemovePrimitiveData();
+			}
+			else
+			{
+				const idDeclEntityDef* edef = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, classname, false ) );
+				if( idStr::Icmp( classname, "func_destruct" ) == 0 ||
+					( edef != NULL && idStr::Icmp( edef->dict.GetString( "spawnclass" ), "idFuncDestruct" ) == 0 ) )
+				{
+					mapEnt->RemovePrimitiveData();
+				}
+			}
+		}
 	}
 
 	//puncho - SB3 (R-SB3-2): the map's baked acoustics; the render world is loaded, the sound world cleared, nothing
@@ -1570,6 +1607,8 @@ void idGameLocal::LocalMapRestart()
 	MapClear( false );
 	SJ_ClearSleepEvents();
 	SJ_ResetPlayerBridgeState();
+	SJ_FluidAperturesClear();
+	SJ_ContainerClearMap();
 	SJ_FlushClips();	// retire old bodies before repopulating the same map
 	prevSJSleepEventsDropped = 0;
 
@@ -1614,6 +1653,14 @@ void idGameLocal::LocalMapRestart()
 	tacticalNgram.Clear();
 
 	MapPopulate( slotGenBeforeRestart );	//puncho - identity (P1-A2)
+	SJ_FluidInitMap( vec3_origin );
+	for( i = 0; i < aasList.Num(); ++i )
+	{
+		if( aasList[i] != NULL )
+		{
+			aasList[i]->ServiceFluidAreaVetoes( time, true );
+		}
+	}
 
 	// setup the client entities again
 	for( i = 0; i < MAX_CLIENTS; i++ )
@@ -1877,6 +1924,14 @@ void idGameLocal::InitFromNewMap( const char* mapName, idRenderWorld* renderWorl
 
 	common->LoadPhase( LOAD_SPAWN );
 	MapPopulate( NULL );	//puncho - identity (P1-A2)
+	SJ_FluidInitMap( vec3_origin );
+	for( int i = 0; i < aasList.Num(); ++i )
+	{
+		if( aasList[i] != NULL )
+		{
+			aasList[i]->ServiceFluidAreaVetoes( time, true );
+		}
+	}
 	common->LoadPhase( LOAD_POST_SPAWN );
 
 	// RB
@@ -2272,7 +2327,44 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	{
 		savegame.BeginTraceScope( "<sunkjolt>" );
 		SJ_ReadSaveBlob( &savegame );
+		if( savegame.GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_DESTRUCT )
+		{
+			SJ_RestoreFluidApertures( &savegame );
+		}
+		else
+		{
+			SJ_FluidAperturesClear();
+		}
+		if( savegame.GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_FLUID )
+		{
+			SJ_FluidRestore( &savegame );
+			for( int j = 0; j < aasList.Num(); ++j )
+			{
+				if( aasList[j] != NULL )
+				{
+					aasList[j]->ServiceFluidAreaVetoes( time, true );
+				}
+			}
+		}
+		else
+		{
+			SJ_FluidShutdownMap();
+		}
+		if( savegame.GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_CONTAINER )
+		{
+			SJ_ContainerRestore( &savegame );
+		}
+		else
+		{
+			SJ_ContainerClearMap();
+		}
 		savegame.EndTraceScope();
+	}
+	else
+	{
+		SJ_FluidAperturesClear();
+		SJ_FluidShutdownMap();
+		SJ_ContainerClearMap();
 	}
 
 	savegame.RestoreObjects();
@@ -2335,6 +2427,7 @@ void idGameLocal::MapClear( bool clearClients )
 	idScopedLoadSpan freeSpan( SPAN_FREE_ENTS );
 	// WP-AD8: unlink static prop rows before entities[ENTITYNUM_WORLD] is deleted
 	staticProps.UnlinkAll();
+	SJ_ContainerClearMap();
 	int i;
 
 	for( i = ( clearClients ? 0 : MAX_CLIENTS ); i < MAX_GENTITIES; i++ )
@@ -2379,6 +2472,12 @@ void idGameLocal::MapClear( bool clearClients )
 	aasObstacleFreeSlots.Clear();
 	aasObstacleCapWarned = false;
 	ClearObstacleOverlay();
+	SJ_FluidClearVisuals();
+	SJ_FluidShutdownMap();
+	SJ_ContainerClearMap();
+	SJ_ResetPlayerFluidDamageTimestamps();
+	SJ_ResetAIFluidDamageTimestamps();
+	SJ_ResetProjectileFluidCache();
 }
 
 /*
@@ -2418,6 +2517,15 @@ void idGameLocal::MapShutdown()
 	worldStore.CommitCurrentMap();
 	idProjectile::ClearSimulationQueue();
 	clothBrushes.Clear();
+	SJ_ClearCapturedDestructBrushes();
+	SJ_FluidAperturesClear();
+	SJ_FluidClearVisuals();
+	SJ_FluidShutdownMap();
+	SJ_FluidClearCapturedBrushes();
+	SJ_ContainerClearMap();
+	SJ_ResetPlayerFluidDamageTimestamps();
+	SJ_ResetAIFluidDamageTimestamps();
+	SJ_ResetProjectileFluidCache();
 	R_ClothClearAllPanels();
 	Printf( "--------- Game Map Shutdown ----------\n" );
 

@@ -12,6 +12,16 @@ struct sjShapeRef_t
 	unsigned map, index;
 };
 
+struct sjCompoundPart_t
+{
+	sjShapeRef_t shape;      // Solid child trace shape in the same map (index >= 1)
+	float        origin[3];  // Part-local origin in Doom units relative to compound model origin
+	float        axis[3][3]; // Part-local basis vectors
+	unsigned     partId;     // Stable piece ID [0..127], stored in SubShape::mUserData
+	unsigned     contents;   // Optional per-part contents mask (0 = inherit edit.contents)
+	int          material;   // Optional per-part material ID (-1 = inherit edit.material)
+};
+
 enum sjMotion_t { SJ_FIXED, SJ_MOVER, SJ_PROXY, SJ_RIGID };
 
 // Low bits name the registry slot. Upper bits increase on replacement,
@@ -58,6 +68,8 @@ struct sjRigidContact_t
 	unsigned order; // Canonical source order for equal-approach witnesses.
 	bool touching; // Final-substep witness, pair still in the contact cache.
 	bool fresh, ccd; // New manifold or CCD strike, and CCD strike respectively.
+	int selfPartId = -1;
+	int otherPartId = -1;
 };
 
 struct sjSleepEvent_t
@@ -136,6 +148,8 @@ struct sjColliderEdit_t
 	float origin[3], axis[3][3];
 	bool continuous;
 	const sjRigidInput_t* rigid = nullptr; // Required for live SJ_RIGID edits only.
+	std::uint64_t compoundMaskLo = ~std::uint64_t( 0 );
+	std::uint64_t compoundMaskHi = ~std::uint64_t( 0 );
 };
 
 struct sjColliderQuery_t
@@ -151,6 +165,7 @@ struct sjColliderHit_t
 	std::uint64_t serial;
 	unsigned spawn, slot, map;
 	int clipId;
+	int partId = -1;
 };
 
 struct sjColliderStats_t
@@ -167,6 +182,7 @@ struct sjColliderStats_t
 // when no rigids are present, otherwise it synchronizes without advancing.
 bool SJ_TraceCollider( unsigned map, const sjTraceInput_t& input, sjShapeRef_t& shape, const char*& error );
 bool SJ_ModelCollider( unsigned map, const sjMapInput_t& input, sjShapeRef_t& shape, const char*& error );
+bool SJ_CompoundCollider( unsigned map, const sjCompoundPart_t* parts, unsigned numParts, sjShapeRef_t& shape, const char*& error );
 sjUpdateResult_t SJ_UpdateColliders( unsigned map, const sjColliderEdit_t* edits, unsigned count, float hz, const char*& error );
 sjUpdateResult_t SJ_StepColliders( unsigned map, const sjColliderEdit_t* edits, unsigned count, float hz, sjRigidFrame_t& frame, const char*& error );
 // When provided, mass checks only the mass, center and inertia fields.
@@ -186,6 +202,24 @@ void SJ_ClearActorActions( unsigned map );
 bool SJ_SetCarryDrive( unsigned map, const sjCarryDrive_t& drive );
 void SJ_ClearCarryDrive( unsigned map, std::uint64_t rigidSerial );
 bool SJ_CanLiftRigid( std::uint64_t rigidSerial, float carrierMass, float strengthMod );
+
+// SJ4-B Jolt polyhedral buoyancy & current drag probe (POD, Doom units & seconds).
+struct sjFluidProbe_t
+{
+	float surfaceZ = -1.0e30f;
+	float floorZ = -1.0e30f;
+	float relDensity = 1.0f;      // 1.0 = water (0.0361273 lb/u^3 = 1000 kg/m^3)
+	float velocity[3]{ 0.0f, 0.0f, 0.0f };
+	float linearDrag = 0.8f;
+	float angularDrag = 0.4f;
+	bool hasFluid = false;
+	bool hasActiveBounds = false;
+	float activeBoundsMin[3]{ 0.0f, 0.0f, 0.0f };
+	float activeBoundsMax[3]{ 0.0f, 0.0f, 0.0f };
+};
+typedef bool ( *sjFluidQueryFn_t )( const float worldBoundsMin[3], const float worldBoundsMax[3], sjFluidProbe_t& outProbe, void* user );
+void SJ_SetFluidQueryCallback( unsigned map, sjFluidQueryFn_t fn, void* user );
+void SJ_SeedFluidSleepState( unsigned map );
 
 // SJ2 deterministic state snapshot / restore. Pass buffer == nullptr to query outSize.
 bool SJ_SaveStateBlob( unsigned map, std::uint8_t* buffer, std::size_t capacity, std::size_t& outSize );

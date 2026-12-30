@@ -60,6 +60,7 @@ public:
 	CLASS_PROTOTYPE( idMover );
 
 	idMover();
+	~idMover();
 
 	void					Spawn();
 
@@ -68,6 +69,7 @@ public:
 
 	virtual void			Killed( idEntity* inflictor, idEntity* attacker, int damage, const idVec3& dir, int location );
 	virtual void			ClientThink( const int curTime, const float fraction, const bool predict );
+	virtual void			Think();
 	virtual void			WriteToSnapshot( idBitMsg& msg ) const;
 	virtual void			ReadFromSnapshot( const idBitMsg& msg );
 
@@ -148,6 +150,11 @@ protected:
 	virtual void			BeginMove( idThread* thread = NULL );
 	virtual void			BeginRotation( idThread* thread, bool stopwhendone );
 	moveState_t				move;
+	uint32_t				fluidApertureHandle;
+
+	void					RegisterFluidAperture();
+	void					UpdateFluidAperture();
+	void					UnregisterFluidAperture();
 
 private:
 	rotationState_t			rot;
@@ -393,6 +400,9 @@ public:
 
 	virtual void			PreBind();
 	virtual void			PostBind();
+	virtual void			Think();
+	virtual void			Hide();
+	virtual void			Show();
 
 	void					Enable( bool b );
 	void					InitSpeed( idVec3& mpos1, idVec3& mpos2, float mspeed, float maccelTime, float mdecelTime );
@@ -445,9 +455,14 @@ protected:
 	idStrList				buddies;
 	idPhysics_Parametric	physicsObj;
 	qhandle_t				areaPortal;			// 0 = no portal
+	uint32_t				fluidApertureHandle;
 	bool					blocked;
 	bool					playerOnly;
 	idList< idEntityPtr<idEntity>, TAG_MOVER >	guiTargets;
+
+	void					RegisterFluidAperture();
+	void					UpdateFluidAperture();
+	void					UnregisterFluidAperture();
 
 	void					MatchActivateTeam( moverState_t newstate, int time );
 	void					JoinActivateTeam( idMover_Binary* master );

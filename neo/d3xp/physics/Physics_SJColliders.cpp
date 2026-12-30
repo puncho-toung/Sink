@@ -2,6 +2,8 @@
 #pragma hdrstop
 
 #include "../Game_local.h"
+#include "../FluidSystem.h"
+#include "../FluidContainer.h"
 #include "../../cm/CollisionModel_world.h"
 #include "../../sunkjolt/SJ_Collider.h"
 #include "../../sunkjolt/SJ_Ragdoll.h"
@@ -14,8 +16,51 @@
 #include <cmath>
 #include <cstring>
 
-static idCVar sj_rigidBodies( "sj_rigidBodies", "0", CVAR_GAME | CVAR_BOOL,
-	"simulate eligible props in sunkJolt on the next new single-player map" );
+struct sjFluidBridgeCtx_t
+{
+	bool		hasFluidBounds = false;
+	idBounds	activeFluidBounds;
+};
+
+static bool SJ_BridgeFluidQuery( const float worldBoundsMin[3], const float worldBoundsMax[3], sjFluidProbe_t& outProbe, void* user )
+{
+	outProbe = sjFluidProbe_t{};
+	idBounds bounds;
+	bounds[0].Set( worldBoundsMin[0], worldBoundsMin[1], worldBoundsMin[2] );
+	bounds[1].Set( worldBoundsMax[0], worldBoundsMax[1], worldBoundsMax[2] );
+	const sjFluidBridgeCtx_t* ctx = static_cast<const sjFluidBridgeCtx_t*>( user );
+	if( ctx != NULL && ctx->hasFluidBounds )
+	{
+		outProbe.hasActiveBounds = true;
+		for( int k = 0; k < 3; ++k )
+		{
+			outProbe.activeBoundsMin[k] = ctx->activeFluidBounds[0][k];
+			outProbe.activeBoundsMax[k] = ctx->activeFluidBounds[1][k];
+		}
+		if( !bounds.IntersectsBounds( ctx->activeFluidBounds ) )
+		{
+			return false;
+		}
+	}
+	sjFluidSample_t sample;
+	if( !SJ_FluidSampleColumnBounds( bounds, sample ) || !sample.hasSpan || sample.totalLiquidDepth <= 0.25f )
+	{
+		return false;
+	}
+	outProbe.hasFluid = true;
+	outProbe.surfaceZ = sample.surfaceZ;
+	outProbe.floorZ = sample.crustTopZ;
+	outProbe.relDensity = sample.effectiveDensity;
+	outProbe.velocity[0] = sample.velocity.x;
+	outProbe.velocity[1] = sample.velocity.y;
+	outProbe.velocity[2] = sample.velocity.z;
+	outProbe.linearDrag = idMath::ClampFloat( 0.5f, 4.0f, 0.75f * std::sqrt( Max( 1.0f, sample.effectiveViscosity ) ) );
+	outProbe.angularDrag = 0.5f * outProbe.linearDrag;
+	return true;
+}
+
+static idCVar sj_rigidBodies( "sj_rigidBodies", "1", CVAR_GAME | CVAR_BOOL,
+	"simulate eligible props in sunkJolt on single-player and authoritative multiplayer hosts (0 rolls back to legacy idPhysics_RigidBody)" );
 
 // Game thread only. A link can be temporary (push/rollback, collision
 // exclusion, etc.). Sample the final state once, after native physics.
@@ -34,6 +79,13 @@ class idSJClipRegistry
 		int next;
 		int dynamicIndex = -1;
 		bool dirty, snap, failed, held;
+		bool isCompound = false;
+		bool wasFluidSubmerged = false;
+		bool wasFluidBuoyant = false;
+		float lastFluidSurfaceZ = -1.0e30f;
+		idVec3 lastFluidVel = vec3_zero;
+		bool isDamming = false;
+		idVec3 damRestOrigin = vec3_zero;
 	};
 	struct movedProp_t
 	{
@@ -49,6 +101,10 @@ class idSJClipRegistry
 		int entityNum;
 		idVec3 curAngMom;
 		idVec3 savedAngMom;
+		bool wasFluidSubmerged = false;
+		bool wasFluidBuoyant = false;
+		float lastFluidSurfaceZ = -1.0e30f;
+		idVec3 lastFluidVel = vec3_zero;
 	};
 	idList<record_t> records;
 	idList<int> dirty;
@@ -58,6 +114,12 @@ class idSJClipRegistry
 	idList<movedProp_t> movedProps;
 	idList<int> dynamics;
 	idList<uint64> activeCarrySerials;
+	idList<sjFluidDamBox_t> fluidDams;
+	idList<sjFluidDamBox_t> lastSubmittedFluidDams;
+	sjFluidBridgeCtx_t fluidBridgeCtx;
+	bool fluidCallbackInstalled = false;
+	bool hadAnyFluidSubmergedRecords = false;
+	bool pendingHasFluidSubmergence = false;
 	bool grant = true, mixed = false;
 	bool hasPendingActorActions = false;
 	bool hasPendingSleepFlush = false;
@@ -117,9 +179,182 @@ class idSJClipRegistry
 		}
 	}
 
+	int FindCompoundIndex( const idEntity* ent ) const
+	{
+		if( ent == NULL ) return -1;
+		for( int i = members.First( Key( ent ) ); i != -1; i = members.Next( i ) )
+		{
+			if( records[i].isCompound && records[i].entity == ent ) return i;
+		}
+		return -1;
+	}
+
+	int RecordIndexForEntity( const idEntity* ent, const idClipModel* clip ) const
+	{
+		if( ent != NULL && ent->IsType( idFuncDestruct::Type ) )
+		{
+			return FindCompoundIndex( ent );
+		}
+		return ( clip != NULL ) ? clip->sjIndex : -1;
+	}
+
+	int EnsureCompoundRecord( idEntity* ent )
+	{
+		if( !generation || ent == NULL || !ent->IsType( idFuncDestruct::Type ) ) return -1;
+		int idx = FindCompoundIndex( ent );
+		if( idx < 0 )
+		{
+			int index = freeHead;
+			if( index < 0 ) index = records.Append( record_t{} );
+			else freeHead = records[index].next;
+			record_t& r = records[index];
+			r = {};
+			r.clip = NULL;
+			r.entity = ent;
+			r.isCompound = true;
+			r.serial = ++serial * SJ_CLIP_SLOTS + index;
+			members.Add( Key( r.entity ), index );
+			idx = index;
+		}
+		records[idx].snap = true;
+		Mark( idx );
+		return idx;
+	}
+
+	bool ResolveCompound( record_t& r, const char*& error )
+	{
+		if( r.shape.map == generation ) return true;
+		if( !r.entity || !r.entity->IsType( idFuncDestruct::Type ) )
+		{
+			error = "missing idFuncDestruct";
+			return false;
+		}
+		const idFuncDestruct* dest = static_cast<const idFuncDestruct*>( r.entity );
+		idList<sjCompoundPart_t> parts;
+		if( !dest->BuildCompoundParts( generation, parts, error ) )
+		{
+			r.shape = {};
+			return false;
+		}
+		sjShapeRef_t shape = {};
+		if( !SJ_CompoundCollider( generation, parts.Ptr(), unsigned( parts.Num() ), shape, error ) )
+		{
+			r.shape = {};
+			return false;
+		}
+		r.shape = shape;
+		return true;
+	}
+
+	void EmitCompound( int index, sjColliderEdit_t& e, sjRigidInput_t* input, bool advance )
+	{
+		record_t& r = records[index];
+		e = {};
+		e.slot = index;
+		e.serial = r.serial;
+		e.shape.map = generation;
+		idEntity* ent = r.entity;
+		if( !ent || !ent->IsType( idFuncDestruct::Type ) ||
+			ent->entityNumber < 0 || ent->entityNumber >= ENTITYNUM_WORLD ||
+			gameLocal.entities[ent->entityNumber] != ent ) return;
+		idFuncDestruct* dest = static_cast<idFuncDestruct*>( ent );
+		uint64_t maskLo = 0ull, maskHi = 0ull;
+		dest->GetAttachedMask( maskLo, maskHi );
+		idPhysics* physics = ent->GetPhysics();
+		if( !physics ) return;
+		const bool isDyn = dest->IsDynamicVessel() && physics->IsType( idPhysics_RigidBody::Type );
+		idPhysics_RigidBody* body = ( enabled && isDyn ) ? static_cast<idPhysics_RigidBody*>( physics ) : NULL;
+		const bool simulate = body && body->sjBody && !body->hasMaster && !body->dropToFloor &&
+			!( body->noImpact && body->IsAtRest() );
+		const int physContents = physics->GetContents();
+		const bool visible = !ent->IsHidden() && ( physContents & mask ) != 0;
+		const bool hasAttached = ( maskLo | maskHi ) != 0ull;
+		if( r.failed && !simulate ) return;
+		const char* error = NULL;
+		if( !ResolveCompound( r, error ) )
+		{
+			if( simulate ) gameLocal.Error( "sunkJolt lost compound rigid shape for %s (%s)", ent->name.c_str(), error ? error : "unknown" );
+			r.failed = true;
+			++failures;
+			common->Warning( "sunkJolt compound %s rejected (%s)", ent->name.c_str(), error ? error : "unknown" );
+			return;
+		}
+		if( !r.shape.index )
+		{
+			if( simulate ) gameLocal.Error( "sunkJolt lost compound rigid shape for %s", ent->name.c_str() );
+			return;
+		}
+		e.shape = r.shape;
+		e.spawn = gameLocal.GetSpawnId( ent );
+		e.owner = 0;
+		e.clipId = 0;
+		e.group = 0;
+		e.material = -1;
+		e.continuous = !r.snap;
+		if( !hasAttached || ( !visible && !( input && simulate ) ) )
+		{
+			e.contents = 0u;
+			e.compoundMaskLo = 0ull;
+			e.compoundMaskHi = 0ull;
+			const bool isBoundRigid = body && body->sjBody && body->hasMaster;
+			const bool isMover = isBoundRigid || ( ent->GetBindMaster() != NULL ) || physics->IsType( idPhysics_Parametric::Type );
+			e.motion = isMover ? SJ_MOVER : SJ_FIXED;
+		}
+		else
+		{
+			e.contents = visible ? unsigned( physContents ) : 0u;
+			e.compoundMaskLo = maskLo;
+			e.compoundMaskHi = maskHi;
+			if( simulate )
+			{
+				e.motion = SJ_RIGID;
+				if( input )
+				{
+					input->held = mixed && Held( *ent );
+					Input( *body, *input, advance && !input->held );
+					e.rigid = input;
+				}
+			}
+			else
+			{
+				const bool isBoundRigid = body && body->sjBody && body->hasMaster;
+				const bool isMover = isBoundRigid || ( ent->GetBindMaster() != NULL ) || physics->IsType( idPhysics_Parametric::Type );
+				e.motion = isMover ? SJ_MOVER : SJ_FIXED;
+			}
+		}
+		const idVec3 origin = physics->GetOrigin();
+		const idMat3& axis = physics->GetAxis();
+		for( int i = 0; i < 3; ++i )
+		{
+			e.origin[i] = origin[i];
+			for( int j = 0; j < 3; ++j ) e.axis[i][j] = axis[i][j];
+		}
+	}
+
 	bool Resolve( record_t& r, const char*& error )
 	{
 		if( r.shape.map == generation ) return true;
+		if( r.entity != NULL && r.entity->IsType( idFluidContainer::Type ) )
+		{
+			const idFluidContainer* container = static_cast<const idFluidContainer*>( r.entity );
+			if( container->UsesHollowCompound() )
+			{
+				idList<sjCompoundPart_t> parts;
+				if( !container->BuildCompoundParts( generation, parts, error ) )
+				{
+					r.shape = {};
+					return false;
+				}
+				sjShapeRef_t shape = {};
+				if( !SJ_CompoundCollider( generation, parts.Ptr(), unsigned( parts.Num() ), shape, error ) )
+				{
+					r.shape = {};
+					return false;
+				}
+				r.shape = shape;
+				return true;
+			}
+		}
 		const idClipModel& clip = *r.clip;
 		if( const idTraceModel* trm = clip.GetTraceModel() )
 		{
@@ -190,6 +425,11 @@ class idSJClipRegistry
 	void Emit( int index, sjColliderEdit_t& e, sjRigidInput_t* input = NULL, bool advance = false )
 	{
 		record_t& r = records[index];
+		if( r.isCompound )
+		{
+			EmitCompound( index, e, input, advance );
+			return;
+		}
 		e = {};
 		e.slot = index;
 		e.serial = r.serial;
@@ -199,6 +439,7 @@ class idSJClipRegistry
 		if( !c || !ent || ( c->entity == gameLocal.world && c->id > 0 ) || c->IsRenderModel() ||
 			ent->entityNumber < 0 || ent->entityNumber >= ENTITYNUM_WORLD ||
 			gameLocal.entities[ent->entityNumber] != ent || ent->IsType( idProjectile::Type ) || ent->IsType( idDebris::Type ) ) return;
+		if( ent->IsType( idFluidContainer::Type ) && static_cast<const idFluidContainer*>( ent )->IsShattered() ) return;
 		idPhysics* physics = ent->GetPhysics();
 		if( !physics ) return;
 		// Do not keep dead, noclip, spectator, or ragdolled actor bounding boxes as solid actor proxies.
@@ -251,6 +492,15 @@ class idSJClipRegistry
 		e.group = c->group;
 		e.contents = visible ? c->contents : 0;
 		e.material = c->material ? c->material->Index() : -1;
+		if( ent->IsType( idFluidContainer::Type ) )
+		{
+			const idFluidContainer* container = static_cast<const idFluidContainer*>( ent );
+			if( container->UsesHollowCompound() )
+			{
+				e.compoundMaskLo = container->GetCompoundPartMaskLo();
+				e.compoundMaskHi = 0ull;
+			}
+		}
 		const bool stationary = physics->IsType( idPhysics_Static::Type ) || physics->IsType( idPhysics_StaticMulti::Type );
 		e.motion = stationary ? ( ent->GetBindMaster() ? SJ_MOVER : SJ_FIXED ) :
 			( physics->IsType( idPhysics_Parametric::Type ) ? SJ_MOVER : SJ_PROXY );
@@ -360,6 +610,20 @@ class idSJClipRegistry
 		const unsigned index = unsigned( key % SJ_CLIP_SLOTS );
 		if( index >= unsigned( records.Num() ) ) return NULL;
 		record_t& r = records[index];
+		if( r.isCompound )
+		{
+			if( key != r.serial || !r.entity || !r.entity->IsType( idFuncDestruct::Type ) ||
+				gameLocal.entities[spawn & ( MAX_GENTITIES - 1 )] != r.entity ||
+				unsigned( gameLocal.GetSpawnId( r.entity ) ) != spawn ) return NULL;
+			if( asTarget )
+			{
+				uint64_t lo = 0ull, hi = 0ull;
+				static_cast<const idFuncDestruct*>( r.entity )->GetAttachedMask( lo, hi );
+				if( ( lo | hi ) == 0ull || r.entity->IsHidden() || !r.entity->GetPhysics() ||
+					!( r.entity->GetPhysics()->GetContents() & mask ) ) return NULL;
+			}
+			return &r;
+		}
 		if( key != r.serial || !r.clip || !r.entity ||
 			( asTarget && ( !r.clip->IsLinked() || !( r.clip->GetContents() & mask ) || !r.clip->IsEnabled() ) ) ||
 			gameLocal.entities[spawn & ( MAX_GENTITIES - 1 )] != r.entity ||
@@ -372,6 +636,12 @@ class idSJClipRegistry
 		record_t* r = Live( key, spawn, false );
 		if( !r ) return NULL;
 		idPhysics* physics = r->entity->GetPhysics();
+		if( r->isCompound )
+		{
+			if( !physics || !physics->IsType( idPhysics_RigidBody::Type ) ) return NULL;
+			idPhysics_RigidBody* b = static_cast<idPhysics_RigidBody*>( physics );
+			return b->sjBody && !b->hasMaster && !b->dropToFloor ? b : NULL;
+		}
 		if( !physics || !physics->IsType( idPhysics_RigidBody::Type ) || physics->GetClipModel() != r->clip ) return NULL;
 		idPhysics_RigidBody* b = static_cast<idPhysics_RigidBody*>( physics );
 		return b->sjBody && !b->hasMaster && !b->dropToFloor ? b : NULL;
@@ -384,13 +654,22 @@ class idSJClipRegistry
 		int clipId = 0;
 		if( c.otherSerial )
 		{
-			if( !r || r->clip->GetId() != c.otherClipId ) return false;
-			idPhysics* p = r->entity->GetPhysics();
-			int part = 0;
-			while( part < p->GetNumClipModels() && p->GetClipModel( part ) != r->clip ) ++part;
-			if( part == p->GetNumClipModels() ) return false;
-			entityNum = r->entity->entityNumber;
-			clipId = c.otherClipId;
+			if( !r ) return false;
+			if( r->isCompound )
+			{
+				entityNum = r->entity->entityNumber;
+				clipId = ( c.otherPartId >= 0 ) ? c.otherPartId : c.otherClipId;
+			}
+			else
+			{
+				if( r->clip->GetId() != c.otherClipId ) return false;
+				idPhysics* p = r->entity->GetPhysics();
+				int part = 0;
+				while( part < p->GetNumClipModels() && p->GetClipModel( part ) != r->clip ) ++part;
+				if( part == p->GetNumClipModels() ) return false;
+				entityNum = r->entity->entityNumber;
+				clipId = c.otherClipId;
+			}
 		}
 		else if( c.otherSpawn != 0 )
 		{
@@ -774,8 +1053,23 @@ public:
 		SJ_DestroyAllRagdolls();
 		if( generation != 0 )
 		{
+			if( fluidCallbackInstalled )
+			{
+				SJ_SetFluidQueryCallback( generation, NULL, NULL );
+			}
 			SJ_ClearActorActions( generation );
 		}
+		if( lastSubmittedFluidDams.Num() > 0 )
+		{
+			SJ_FluidSetDynamicDams( NULL, 0 );
+		}
+		fluidDams.Clear();
+		lastSubmittedFluidDams.Clear();
+		fluidBridgeCtx.hasFluidBounds = false;
+		fluidBridgeCtx.activeFluidBounds.Clear();
+		fluidCallbackInstalled = false;
+		hadAnyFluidSubmergedRecords = false;
+		pendingHasFluidSubmergence = false;
 		for( int i = 0; i < records.Num(); ++i )
 		{
 			if( records[i].clip ) records[i].clip->sjIndex = -1;
@@ -854,6 +1148,14 @@ public:
 	{
 		if( !generation || &clip == publishing ) return;
 		if( clip.entity != NULL && clip.entity == gameLocal.world && clip.id > 0 ) return;
+		if( clip.entity != NULL && clip.entity->IsType( idFuncDestruct::Type ) )
+		{
+			if( !static_cast<const idFuncDestruct*>( clip.entity )->OwnsLightShardClip( &clip ) )
+			{
+				EnsureCompoundRecord( clip.entity );
+			}
+			return;
+		}
 		if( clip.sjIndex < 0 && clip.IsRenderModel() ) return;
 		if( clip.sjIndex < 0 )
 		{
@@ -909,8 +1211,35 @@ public:
 			const int next = members.Next( i );
 			if( records[i].entity == ent )
 			{
-				if( removing ) Retire( *records[i].clip );
-				else Mark( i );
+				if( removing )
+				{
+					if( records[i].isCompound )
+					{
+						record_t& r = records[i];
+						if( r.serial != 0 )
+						{
+							const int carryIdx = activeCarrySerials.FindIndex( r.serial );
+							if( carryIdx >= 0 )
+							{
+								activeCarrySerials.RemoveIndexFast( carryIdx );
+								SJ_ClearCarryDrive( generation, r.serial );
+							}
+						}
+						members.Remove( Key( ent ), i );
+						r.clip = NULL;
+						r.entity = NULL;
+						r.isCompound = false;
+						Mark( i );
+					}
+					else
+					{
+						Retire( *records[i].clip );
+					}
+				}
+				else
+				{
+					Mark( i );
+				}
 			}
 			i = next;
 		}
@@ -939,9 +1268,53 @@ public:
 		return true;
 	}
 
+	bool PrepareDestructRigid( idEntity* ent, idPhysics_RigidBody& body, float mass, const idVec3& comLocal, const idMat3& inertiaLocal )
+	{
+		const float safeMass = Max( 0.25f, mass );
+		body.mass = safeMass;
+		body.centerOfMass = comLocal;
+		body.inertiaTensor = inertiaLocal;
+		body.inverseMass = 1.0f / safeMass;
+		body.inverseInertiaTensor = inertiaLocal.Inverse() * ( 1.0f / 6.0f );
+
+		if( !enabled || !generation || ent == NULL || !ent->IsType( idFuncDestruct::Type ) )
+		{
+			body.sjBody = false;
+			return false;
+		}
+
+		const int idx = EnsureCompoundRecord( ent );
+		if( idx < 0 )
+		{
+			body.sjBody = false;
+			return false;
+		}
+
+		record_t& r = records[idx];
+		const char* error = NULL;
+		sjRigidInput_t props = {};
+		props.mass = body.mass;
+		for( int i = 0; i < 3; ++i )
+		{
+			props.center[i] = body.centerOfMass[i];
+			for( int j = 0; j < 3; ++j ) props.inertia[i][j] = body.inertiaTensor[i][j];
+		}
+		if( !ResolveCompound( r, error ) || !SJ_CanSimulate( r.shape, &props ) )
+		{
+			++nativeShapes;
+			body.sjBody = false;
+			return false;
+		}
+
+		body.sjBody = true;
+		body.sjChanges = idPhysics_RigidBody::SJ_POSE | idPhysics_RigidBody::SJ_VELOCITY | idPhysics_RigidBody::SJ_SLEEP;
+		Mark( idx );
+		return true;
+	}
+
 	void Select()
 	{
-		enabled = generation && !common->IsMultiplayer() && sj_rigidBodies.GetBool();
+		enabled = generation && !common->IsClient() && sj_rigidBodies.GetBool();
 	}
 
 	bool IsActive() const
@@ -959,9 +1332,10 @@ public:
 		outSerial = 0;
 		if( !generation || ent == NULL || ent->GetPhysics() == NULL ) return false;
 		const idClipModel* clip = ent->GetPhysics()->GetClipModel( 0 );
-		if( clip == NULL || clip->sjIndex < 0 || clip->sjIndex >= records.Num() ) return false;
-		const record_t& r = records[clip->sjIndex];
-		if( r.clip != clip || r.entity != ent ) return false;
+		const int idx = RecordIndexForEntity( ent, clip );
+		if( idx < 0 || idx >= records.Num() ) return false;
+		const record_t& r = records[idx];
+		if( r.entity != ent || ( !r.isCompound && r.clip != clip ) ) return false;
 		outSerial = r.serial;
 		return outSerial != 0;
 	}
@@ -1072,10 +1446,11 @@ public:
 		const float clampedStrength = Max( 0.0f, strengthMod );
 		const idPhysics_RigidBody* body = static_cast<const idPhysics_RigidBody*>( ent->GetPhysics() );
 		const idClipModel* clip = body->GetClipModel( 0 );
-		if( clip != NULL && clip->sjIndex >= 0 && clip->sjIndex < records.Num() )
+		const int recIdx = RecordIndexForEntity( ent, clip );
+		if( recIdx >= 0 && recIdx < records.Num() )
 		{
-			const record_t& r = records[clip->sjIndex];
-			if( r.clip == clip && r.entity == ent && r.dirty )
+			const record_t& r = records[recIdx];
+			if( r.entity == ent && ( r.isCompound || r.clip == clip ) && r.dirty )
 			{
 				if( body->hasMaster || body->noImpact )
 				{
@@ -1089,13 +1464,18 @@ public:
 		return SJ_CanLiftRigid( rigidSerial, clampedCarrier, clampedStrength );
 	}
 
-	void SaveGame( idSaveGame* savefile ) const
+	void SaveGame( idSaveGame* savefile )
 	{
 		const bool active = IsActive();
 		savefile->WriteBool( active );
 		if( !active )
 		{
 			return;
+		}
+
+		if( dirty.Num() > 0 )
+		{
+			Flush( false, false, true );
 		}
 
 		savefile->WriteInt( int( credit ) );
@@ -1107,6 +1487,7 @@ public:
 		{
 			const idEntity* ent = gameLocal.entities[entNum];
 			if( ent == NULL ) continue;
+			if( ent->IsType( idFluidContainer::Type ) && static_cast<const idFluidContainer*>( ent )->IsShattered() ) continue;
 			const idPhysics* phys = ent->GetPhysics();
 			if( phys != NULL && phys->IsType( idPhysics_RigidBody::Type ) &&
 				static_cast<const idPhysics_RigidBody*>( phys )->UsesSunkJolt() )
@@ -1123,6 +1504,15 @@ public:
 			savefile->WriteInt( rigidEnts[i] );
 			savefile->WriteVec3( body->current.i.angularMomentum );
 			savefile->WriteVec3( body->saved.i.angularMomentum );
+			const int recIdx = RecordIndexForEntity( ent, body->GetClipModel( 0 ) );
+			const bool wasSub = ( recIdx >= 0 ) ? records[recIdx].wasFluidSubmerged : false;
+			const bool wasBuoy = ( recIdx >= 0 ) ? records[recIdx].wasFluidBuoyant : false;
+			const float lastSurfZ = ( recIdx >= 0 ) ? records[recIdx].lastFluidSurfaceZ : -1.0e30f;
+			const idVec3 lastVel = ( recIdx >= 0 ) ? records[recIdx].lastFluidVel : vec3_zero;
+			savefile->WriteBool( wasSub );
+			savefile->WriteBool( wasBuoy );
+			savefile->WriteFloat( lastSurfZ );
+			savefile->WriteVec3( lastVel );
 		}
 
 		struct sjBlobSinkCtx_t
@@ -1193,11 +1583,19 @@ public:
 			savefile->Error( "SJ_ReadSaveBlob: invalid rigid count %d", numRigids );
 		}
 		pendingRigids.SetNum( numRigids );
+		pendingHasFluidSubmergence = ( savefile->GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V5 );
 		for( int i = 0; i < numRigids; ++i )
 		{
 			savefile->ReadInt( pendingRigids[i].entityNum );
 			savefile->ReadVec3( pendingRigids[i].curAngMom );
 			savefile->ReadVec3( pendingRigids[i].savedAngMom );
+			if( pendingHasFluidSubmergence )
+			{
+				savefile->ReadBool( pendingRigids[i].wasFluidSubmerged );
+				savefile->ReadBool( pendingRigids[i].wasFluidBuoyant );
+				savefile->ReadFloat( pendingRigids[i].lastFluidSurfaceZ );
+				savefile->ReadVec3( pendingRigids[i].lastFluidVel );
+			}
 		}
 
 		int blobSize = 0;
@@ -1217,7 +1615,7 @@ public:
 
 	void FinishRestore()
 	{
-		if( !hasPendingRestore || !pendingEnabled || !generation || common->IsMultiplayer() )
+		if( !hasPendingRestore || !pendingEnabled || !generation || common->IsClient() )
 		{
 			enabled = false;
 			hasPendingRestore = false;
@@ -1261,28 +1659,43 @@ public:
 			body->current.i.angularMomentum = pendingRigids[i].curAngMom;
 			body->saved.i.angularMomentum = pendingRigids[i].savedAngMom;
 
-			idClipModel* clip = body->clipModel;
-			if( clip != NULL )
+			if( ent->IsType( idFuncDestruct::Type ) )
 			{
-				if( clip->sjIndex < 0 )
+				EnsureCompoundRecord( ent );
+			}
+			else
+			{
+				idClipModel* clip = body->clipModel;
+				if( clip != NULL )
 				{
-					Linked( *clip );
-				}
-				else
-				{
-					Mark( clip->sjIndex );
+					if( clip->sjIndex < 0 )
+					{
+						Linked( *clip );
+					}
+					else
+					{
+						Mark( clip->sjIndex );
+					}
 				}
 			}
 		}
 
 		SyncRagdollWorldParams();
 
-		// Withdraw native AF clips for eligible active AFs before initial Flush so temporary
-		// SJ_PROXY bodies are never inserted and retired across SJ_RestoreStateBlob.
+		// Ensure all static/bound idFuncDestruct compounds are registered and AF clips withdrawn before initial Flush.
 		for( int entNum = 0; entNum < ENTITYNUM_WORLD; ++entNum )
 		{
 			idEntity* ent = gameLocal.entities[entNum];
-			if( ent == NULL || !ent->IsType( idAFEntity_Base::Type ) )
+			if( ent == NULL )
+			{
+				continue;
+			}
+			if( ent->IsType( idFuncDestruct::Type ) )
+			{
+				EnsureCompoundRecord( ent );
+				continue;
+			}
+			if( !ent->IsType( idAFEntity_Base::Type ) )
 			{
 				continue;
 			}
@@ -1304,9 +1717,10 @@ public:
 			idPhysics* phys = ent->GetPhysics();
 			if( phys == NULL || !phys->IsType( idPhysics_RigidBody::Type ) ) continue;
 			idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( phys );
-			if( body->clipModel != NULL && body->clipModel->sjIndex >= 0 )
+			const int recIdx = RecordIndexForEntity( ent, body->clipModel );
+			if( recIdx >= 0 )
 			{
-				records[body->clipModel->sjIndex].held = ( mixed && Held( *ent ) );
+				records[recIdx].held = ( mixed && Held( *ent ) );
 			}
 		}
 
@@ -1320,7 +1734,7 @@ public:
 				for( int idx = 0; idx < records.Num(); ++idx )
 				{
 					record_t& r = records[idx];
-					if( r.clip == NULL ) continue;
+					if( r.clip == NULL && !r.isCompound ) continue;
 					r.snap = true;
 					Mark( idx );
 					if( r.entity != NULL && r.entity->GetPhysics() != NULL &&
@@ -1343,10 +1757,11 @@ public:
 					if( phys == NULL || !phys->IsType( idPhysics_RigidBody::Type ) ) continue;
 					idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( phys );
 					body->sjChanges = idPhysics_RigidBody::SJ_POSE | idPhysics_RigidBody::SJ_VELOCITY | idPhysics_RigidBody::SJ_SLEEP;
-					if( body->clipModel != NULL && body->clipModel->sjIndex >= 0 )
+					const int recIdx = RecordIndexForEntity( ent, body->clipModel );
+					if( recIdx >= 0 )
 					{
-						records[body->clipModel->sjIndex].snap = true;
-						Mark( body->clipModel->sjIndex );
+						records[recIdx].snap = true;
+						Mark( recIdx );
 					}
 				}
 				Flush( false, false, true );
@@ -1359,15 +1774,76 @@ public:
 					idPhysics* phys = ent->GetPhysics();
 					if( phys == NULL || !phys->IsType( idPhysics_RigidBody::Type ) ) continue;
 					idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( phys );
-					if( body->clipModel != NULL && body->clipModel->sjIndex >= 0 )
+					const int recIdx = RecordIndexForEntity( ent, body->clipModel );
+					if( recIdx >= 0 )
 					{
-						records[body->clipModel->sjIndex].held = ( mixed && Held( *ent ) );
+						records[recIdx].held = ( mixed && Held( *ent ) );
 					}
 				}
 			}
 			else
 			{
 				restoredStateBlob = true;
+			}
+		}
+
+		bool blobIsV5 = false;
+		if( restoredStateBlob && pendingBlob.Num() >= 8 )
+		{
+			const uint32 blobVer = uint32( pendingBlob[4] ) |
+				( uint32( pendingBlob[5] ) << 8 ) |
+				( uint32( pendingBlob[6] ) << 16 ) |
+				( uint32( pendingBlob[7] ) << 24 );
+			blobIsV5 = ( blobVer >= 5u );
+		}
+
+		if( restoredStateBlob )
+		{
+			// Reconcile live compound records and SJ_RIGID mass/COM/inertia so entity-side state is authoritative.
+			for( int idx = 0; idx < records.Num(); ++idx )
+			{
+				const record_t& r = records[idx];
+				if( r.entity == NULL ) continue;
+				if( r.isCompound )
+				{
+					Mark( idx );
+				}
+				else if( r.clip != NULL && r.entity->GetPhysics() != NULL &&
+					r.entity->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
+					static_cast<const idPhysics_RigidBody*>( r.entity->GetPhysics() )->UsesSunkJolt() )
+				{
+					Mark( idx );
+				}
+			}
+			if( dirty.Num() > 0 )
+			{
+				Flush( false, false, true );
+			}
+		}
+
+		if( pendingHasFluidSubmergence && restoredStateBlob )
+		{
+			for( int i = 0; i < pendingRigids.Num(); ++i )
+			{
+				const int entNum = pendingRigids[i].entityNum;
+				if( entNum < 0 || entNum >= ENTITYNUM_WORLD ) continue;
+				idEntity* ent = gameLocal.entities[entNum];
+				if( ent == NULL ) continue;
+				idPhysics* phys = ent->GetPhysics();
+				if( phys == NULL || !phys->IsType( idPhysics_RigidBody::Type ) ) continue;
+				idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( phys );
+				const int recIdx = RecordIndexForEntity( ent, body->clipModel );
+				if( recIdx >= 0 )
+				{
+					records[recIdx].wasFluidSubmerged = pendingRigids[i].wasFluidSubmerged;
+					records[recIdx].wasFluidBuoyant = pendingRigids[i].wasFluidBuoyant;
+					records[recIdx].lastFluidSurfaceZ = pendingRigids[i].lastFluidSurfaceZ;
+					records[recIdx].lastFluidVel = pendingRigids[i].lastFluidVel;
+					if( pendingRigids[i].wasFluidSubmerged )
+					{
+						hadAnyFluidSubmergedRecords = true;
+					}
+				}
 			}
 		}
 
@@ -1430,12 +1906,18 @@ public:
 		{
 			Flush( false, false, true );
 		}
+		UpdateFluidDamsAndCoating( true, pendingHasFluidSubmergence && restoredStateBlob );
+		if( fluidCallbackInstalled && ( !restoredStateBlob || !blobIsV5 ) )
+		{
+			SJ_SeedFluidSleepState( generation );
+		}
 
 		hasPendingSleepFlush = restoredStateBlob;
 		pendingRigids.Clear();
 		pendingBlob.Clear();
 		hasPendingRestore = false;
 		pendingEnabled = false;
+		pendingHasFluidSubmergence = false;
 	}
 
 	void BeginTick( float scale )
@@ -1456,6 +1938,123 @@ public:
 	bool Held( const idEntity& ent ) const
 	{
 		return !grant && ent.GetTimeGroup() == TIME_GROUP1;
+	}
+
+	void SyncFluidCallbackState( bool fluidActive, bool hasFluidBounds = false, const idBounds& activeFluidBounds = idBounds() )
+	{
+		fluidBridgeCtx.hasFluidBounds = fluidActive && hasFluidBounds;
+		if( fluidBridgeCtx.hasFluidBounds )
+		{
+			fluidBridgeCtx.activeFluidBounds = activeFluidBounds;
+		}
+		if( fluidActive != fluidCallbackInstalled )
+		{
+			if( generation != 0 )
+			{
+				SJ_SetFluidQueryCallback( generation, fluidActive ? &SJ_BridgeFluidQuery : NULL, fluidActive ? &fluidBridgeCtx : NULL );
+			}
+			fluidCallbackInstalled = fluidActive;
+		}
+	}
+
+	void SyncFluidPropSubmergence( bool seedRestoreOnly, bool fluidActive, bool hasFluidBounds, const idBounds& activeFluidBounds )
+	{
+		if( !fluidActive )
+		{
+			if( hadAnyFluidSubmergedRecords )
+			{
+				for( int i = 0; i < dynamics.Num(); ++i )
+				{
+					record_t& r = records[dynamics[i]];
+					if( !seedRestoreOnly && r.wasFluidSubmerged && r.entity != NULL && r.entity->GetPhysics() != NULL &&
+						r.entity->GetPhysics()->IsType( idPhysics_RigidBody::Type ) )
+					{
+						idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( r.entity->GetPhysics() );
+						if( body->IsAtRest() && ( body->GetMass() < SJ_FLUID_DAM_MIN_MASS_LB || r.wasFluidBuoyant ) )
+						{
+							body->Activate();
+						}
+					}
+					r.wasFluidSubmerged = false;
+					r.wasFluidBuoyant = false;
+					r.lastFluidSurfaceZ = -1.0e30f;
+					r.lastFluidVel.Zero();
+				}
+				hadAnyFluidSubmergedRecords = false;
+			}
+			return;
+		}
+
+		bool anySubmerged = false;
+		for( int i = 0; i < dynamics.Num(); ++i )
+		{
+			record_t& r = records[dynamics[i]];
+			if( r.entity == NULL || r.entity->GetPhysics() == NULL ||
+				!r.entity->GetPhysics()->IsType( idPhysics_RigidBody::Type ) )
+			{
+				continue;
+			}
+			idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( r.entity->GetPhysics() );
+			if( body->clipModel == NULL )
+			{
+				continue;
+			}
+			const idBounds& worldBounds = body->clipModel->GetAbsBounds();
+			sjFluidSample_t s;
+			bool sub = false;
+			if( hasFluidBounds && worldBounds.IntersectsBounds( activeFluidBounds ) && SJ_FluidSampleColumnBounds( worldBounds, s ) )
+			{
+				sub = s.hasSpan && s.totalLiquidDepth > 0.25f && s.surfaceZ > worldBounds[0].z + 0.1f;
+			}
+			const idBounds& localBounds = body->clipModel->GetBounds();
+			const idVec3 localSize = localBounds[1] - localBounds[0];
+			const float fullBoxVol = Max( 0.0f, localSize.x ) * Max( 0.0f, localSize.y ) * Max( 0.0f, localSize.z );
+			const float worldHeight = worldBounds[1].z - worldBounds[0].z;
+			const float subFrac = ( sub && worldHeight > 1.0e-4f )
+				? idMath::ClampFloat( 0.0f, 1.0f, ( s.surfaceZ - worldBounds[0].z ) / worldHeight )
+				: 0.0f;
+			const float rhoLbPerU3 = ( sub ? s.effectiveDensity : 1.0f ) * 0.0361273f;
+			const float displacedMass = fullBoxVol * subFrac * rhoLbPerU3;
+			const float fullBoxDisplacedMass = fullBoxVol * rhoLbPerU3;
+			const float bodyMass = body->GetMass();
+			const bool isLight = ( bodyMass < SJ_FLUID_DAM_MIN_MASS_LB );
+			const bool isBuoyant = sub && ( displacedMass > 0.5f * bodyMass || fullBoxDisplacedMass >= 0.85f * bodyMass );
+			const bool isFastCurrent = sub && ( s.velocity.LengthSqr() > 32.0f * 32.0f );
+
+			bool shouldWake = false;
+			const bool atRest = body->IsAtRest();
+			if( !seedRestoreOnly && atRest )
+			{
+				const bool stateChanged = ( sub != r.wasFluidSubmerged );
+				const bool surfaceChanged = sub && ( idMath::Fabs( s.surfaceZ - r.lastFluidSurfaceZ ) > 0.25f );
+				const bool velChanged = sub && ( ( s.velocity - r.lastFluidVel ).LengthSqr() > 4.0f );
+				if( isLight || isBuoyant || ( !sub && r.wasFluidBuoyant ) )
+				{
+					shouldWake = stateChanged || surfaceChanged || velChanged;
+				}
+				else if( isFastCurrent )
+				{
+					shouldWake = stateChanged || surfaceChanged || velChanged;
+				}
+				if( shouldWake )
+				{
+					body->Activate();
+				}
+			}
+
+			if( seedRestoreOnly || !atRest || shouldWake )
+			{
+				r.wasFluidSubmerged = sub;
+				r.wasFluidBuoyant = isBuoyant;
+				r.lastFluidSurfaceZ = sub ? s.surfaceZ : -1.0e30f;
+				r.lastFluidVel = sub ? s.velocity : vec3_zero;
+			}
+			if( r.wasFluidSubmerged )
+			{
+				anySubmerged = true;
+			}
+		}
+		hadAnyFluidSubmergedRecords = anySubmerged;
 	}
 
 	void Tick()
@@ -1503,8 +2102,145 @@ public:
 		{
 			SJ_RefreshSkippedAIStandingWeights();
 		}
+		const bool fluidActive = ( generation != 0 ) && SJ_FluidHasAnyActiveOrWetState();
+		idBounds activeFluidBounds;
+		const bool hasFluidBounds = fluidActive && SJ_FluidGetActiveWorldBounds( activeFluidBounds );
+		SyncFluidCallbackState( fluidActive, hasFluidBounds, activeFluidBounds );
+		if( fluidActive || hadAnyFluidSubmergedRecords )
+		{
+			SyncFluidPropSubmergence( false, fluidActive, hasFluidBounds, activeFluidBounds );
+		}
 		Flush( grant || mixed, true );
 		nativeAF.SetNum( 0 );
+		UpdateFluidDamsAndCoating( false );
+	}
+
+	void UpdateFluidDamsAndCoating( bool seedRestoreOnly = false, bool keepSavedFluidSubmergence = false )
+	{
+		const bool fluidActive = ( generation != 0 ) && SJ_FluidHasAnyActiveOrWetState();
+		idBounds activeFluidBounds;
+		const bool hasFluidBounds = fluidActive && SJ_FluidGetActiveWorldBounds( activeFluidBounds );
+		SyncFluidCallbackState( fluidActive, hasFluidBounds, activeFluidBounds );
+		if( !fluidActive )
+		{
+			for( int i = 0; i < dynamics.Num(); ++i )
+			{
+				records[dynamics[i]].isDamming = false;
+			}
+			if( lastSubmittedFluidDams.Num() > 0 )
+			{
+				SJ_FluidSetDynamicDams( NULL, 0 );
+				lastSubmittedFluidDams.SetNum( 0 );
+			}
+			if( hadAnyFluidSubmergedRecords && !keepSavedFluidSubmergence )
+			{
+				SyncFluidPropSubmergence( seedRestoreOnly, false, false, idBounds() );
+			}
+			return;
+		}
+
+		if( seedRestoreOnly && !keepSavedFluidSubmergence )
+		{
+			SyncFluidPropSubmergence( true, true, hasFluidBounds, activeFluidBounds );
+		}
+
+		idBounds damBounds = activeFluidBounds;
+		if( hasFluidBounds )
+		{
+			damBounds.ExpandSelf( 32.0f );
+		}
+
+		fluidDams.SetNum( 0 );
+		for( int i = 0; i < dynamics.Num(); ++i )
+		{
+			record_t& r = records[dynamics[i]];
+			if( r.entity == NULL || r.entity->GetPhysics() == NULL ||
+				!r.entity->GetPhysics()->IsType( idPhysics_RigidBody::Type ) )
+			{
+				r.isDamming = false;
+				continue;
+			}
+			idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( r.entity->GetPhysics() );
+			const bool atRest = body->IsAtRest();
+			if( body->GetMass() >= SJ_FLUID_DAM_MIN_MASS_LB && body->clipModel != NULL && hasFluidBounds )
+			{
+				const idBounds& b = body->clipModel->GetAbsBounds();
+				const bool eligible = ( b[1].x - b[0].x ) > SJ_FLUID_DAM_MIN_EXTENT_U &&
+					( b[1].y - b[0].y ) > SJ_FLUID_DAM_MIN_EXTENT_U &&
+					b.IntersectsBounds( damBounds );
+				const idVec3 curOrigin = body->GetOrigin();
+				const float speedSq = body->GetLinearVelocity().LengthSqr();
+				if( atRest && eligible )
+				{
+					r.isDamming = true;
+					r.damRestOrigin = curOrigin;
+				}
+				else if( r.isDamming && eligible &&
+					( curOrigin - r.damRestOrigin ).LengthSqr() < ( 1.0f * 1.0f ) &&
+					speedSq < ( 4.0f * 4.0f ) )
+				{
+					// Keep dam active across brief Jolt island wakes without real displacement.
+				}
+				else
+				{
+					r.isDamming = false;
+				}
+				if( r.isDamming )
+				{
+					sjFluidDamBox_t dam;
+					dam.worldBounds = b;
+					dam.serial = r.serial;
+					fluidDams.Append( dam );
+				}
+			}
+			else
+			{
+				r.isDamming = false;
+			}
+			if( !seedRestoreOnly && ( !atRest || ( ( gameLocal.framenum & 3 ) == ( r.entity->entityNumber & 3 ) ) ) )
+			{
+				const bool nearFluid = !hasFluidBounds ||
+					( ( body->clipModel != NULL ) ? body->clipModel->GetAbsBounds().IntersectsBounds( damBounds ) : damBounds.ContainsPoint( body->GetOrigin() ) );
+				if( nearFluid )
+				{
+					sjFluidSample_t sample;
+					if( SJ_FluidSamplePoint( body->GetOrigin(), sample ) && ( sample.submersionDepth > 0.0f || sample.isBurning ) )
+					{
+						SJ_FluidApplyEntityCoat( body->self, sample, gameLocal.time );
+					}
+				}
+			}
+		}
+
+		if( fluidDams.Num() > 1 )
+		{
+			std::sort( fluidDams.Ptr(), fluidDams.Ptr() + fluidDams.Num(),
+				[]( const sjFluidDamBox_t& a, const sjFluidDamBox_t& b ) { return a.serial < b.serial; } );
+		}
+
+		bool damsChanged = ( fluidDams.Num() != lastSubmittedFluidDams.Num() );
+		if( !damsChanged )
+		{
+			for( int i = 0; i < fluidDams.Num(); ++i )
+			{
+				if( fluidDams[i].serial != lastSubmittedFluidDams[i].serial ||
+					!fluidDams[i].worldBounds.Compare( lastSubmittedFluidDams[i].worldBounds, 0.05f ) )
+				{
+					damsChanged = true;
+					break;
+				}
+			}
+		}
+
+		if( seedRestoreOnly )
+		{
+			lastSubmittedFluidDams = fluidDams;
+		}
+		else if( damsChanged )
+		{
+			SJ_FluidSetDynamicDams( fluidDams.Ptr(), fluidDams.Num() );
+			lastSubmittedFluidDams = fluidDams;
+		}
 	}
 
 	void Flush( bool advance, bool tick = false, bool preserveClock = false )
@@ -1659,10 +2395,18 @@ public:
 			r.placed = edits[i].shape.index && edits[i].motion == SJ_MOVER;
 			if( r.placed )
 			{
-				r.lastOrigin = r.clip->origin;
-				r.lastAxis = r.clip->axis;
+				if( r.isCompound && r.entity != NULL && r.entity->GetPhysics() != NULL )
+				{
+					r.lastOrigin = r.entity->GetPhysics()->GetOrigin();
+					r.lastAxis = r.entity->GetPhysics()->GetAxis();
+				}
+				else if( r.clip != NULL )
+				{
+					r.lastOrigin = r.clip->origin;
+					r.lastAxis = r.clip->axis;
+				}
 			}
-			if( !r.clip )
+			if( !r.clip && !r.isCompound )
 			{
 				r.next = freeHead;
 				freeHead = index;
@@ -1736,8 +2480,26 @@ public:
 	{
 		if( !enabled || !af || af->sjIndex < 0 || !ent->GetPhysics()->IsType( idPhysics_RigidBody::Type ) ) return;
 		idClipModel* c = ent->GetPhysics()->GetClipModel();
-		if( c && c->sjIndex >= 0 && static_cast<idPhysics_RigidBody*>( ent->GetPhysics() )->sjBody )
-			nativeAF.Append( { records[c->sjIndex].serial, records[af->sjIndex].serial } );
+		const int recIdx = RecordIndexForEntity( ent, c );
+		if( recIdx >= 0 && static_cast<idPhysics_RigidBody*>( ent->GetPhysics() )->sjBody )
+			nativeAF.Append( { records[recIdx].serial, records[af->sjIndex].serial } );
+	}
+
+	void MarkClipMove( idClipModel& clip, const idVec3& previousOrigin, const idMat3& previousAxis )
+	{
+		const int idx = ( clip.sjIndex >= 0 ) ? clip.sjIndex : RecordIndexForEntity( clip.entity, &clip );
+		if( idx >= 0 ) AcceptedMove( idx, previousOrigin, previousAxis );
+	}
+
+	void ClipChanged( idClipModel& clip, bool geometry )
+	{
+		if( clip.sjIndex >= 0 )
+		{
+			Changed( clip, geometry );
+			return;
+		}
+		const int idx = RecordIndexForEntity( clip.entity, &clip );
+		if( idx >= 0 ) Mark( idx );
 	}
 
 	void Test();
@@ -1747,7 +2509,7 @@ static idSJClipRegistry sjClips;
 
 void idClipModel::MarkKinematicMove( const idVec3& previousOrigin, const idMat3& previousAxis )
 {
-	if( sjIndex >= 0 ) sjClips.AcceptedMove( sjIndex, previousOrigin, previousAxis );
+	sjClips.MarkClipMove( *this, previousOrigin, previousAxis );
 }
 void idClipModel::SJLinked( bool gameClip )
 {
@@ -1763,14 +2525,22 @@ void idClipModel::SetOwner( idEntity* newOwner )
 		gameLocal.entities[newOwner->entityNumber] == newOwner ? unsigned( gameLocal.GetSpawnId( newOwner ) ) : 0;
 	if( sjIndex >= 0 ) SJChanged();
 }
-void idClipModel::SJChanged( bool geometry ) { sjClips.Changed( *this, geometry ); }
+void idClipModel::SJChanged( bool geometry ) { sjClips.ClipChanged( *this, geometry ); }
 void idClipModel::SJRetire() { sjClips.Retire( *this ); }
 void SJ_StartClips( unsigned generation, int mask ) { sjClips.Start( generation, mask ); }
 void SJ_ClearClips() { sjClips.Clear(); }
 void SJ_FlushClips() { sjClips.Flush( false ); }
+void SJ_InvalidateClipGeometry( idClipModel* clip )
+{
+	if( clip != NULL )
+	{
+		sjClips.ClipChanged( *clip, true );
+	}
+}
 void SJ_SelectRigidBackend() { sjClips.Select(); }
 bool SJ_RigidBackendActive() { return sjClips.IsActive(); }
 bool SJ_PrepareRigid( idPhysics_RigidBody& body ) { return sjClips.Prepare( body ); }
+bool SJ_PrepareDestructRigid( idEntity* ent, idPhysics_RigidBody& body, float mass, const idVec3& comLocal, const idMat3& inertiaLocal ) { return sjClips.PrepareDestructRigid( ent, body, mass, comLocal, inertiaLocal ); }
 void SJ_BeginRigidTick( float timeScale ) { sjClips.BeginTick( timeScale ); }
 bool SJ_RigidHeld( const idEntity& entity ) { return sjClips.Held( entity ); }
 void SJ_RunRigidTick() { sjClips.Tick(); }
@@ -1851,16 +2621,60 @@ void idSJClipRegistry::Test()
 	for( int i = 0; loaded && i < records.Num(); ++i )
 	{
 		const record_t& r = records[i];
-		if( !r.clip || r.dirty || !r.shape.index ) continue;
+		if( ( !r.clip && !r.isCompound ) || r.dirty || !r.shape.index ) continue;
 		sjColliderEdit_t e;
 		Emit( i, e );
-		if( !e.shape.index ) continue;
+		if( !e.shape.index || ( r.isCompound && ( !e.contents || ( e.compoundMaskLo | e.compoundMaskHi ) == 0ull ) ) ) continue;
 		++tested;
+		if( r.isCompound )
+		{
+			idFuncDestruct* dest = static_cast<idFuncDestruct*>( r.entity );
+			const idPhysics* phys = dest->GetPhysics();
+			const idBounds& b = phys->GetBounds();
+			const idVec3 orig = phys->GetOrigin();
+			const idMat3 ax = phys->GetAxis();
+			const idVec3 center = b.GetCenter();
+			const idVec3 extent = b[1] - center;
+			const sjColliderQuery_t query = { unsigned( mask ), 0, 0, 0, r.serial };
+			bool any = false;
+			for( int k = 0; k < 6; ++k )
+			{
+				const int axis = k % 3;
+				idVec3 point = center;
+				point[( axis + 1 ) % 3] += .03125f * extent[( axis + 1 ) % 3];
+				point[( axis + 2 ) % 3] += .046875f * extent[( axis + 2 ) % 3];
+				point = orig + point * ax;
+				const idVec3 delta = ax[axis] * ( extent[axis] + 8 ) * ( k < 3 ? 1 : -1 );
+				const idVec3 start = point + delta, end = point - delta;
+				trace_t bestTr = {};
+				dest->TraceAttachedPieces( bestTr, start, end, mask );
+				sjColliderHit_t hit = {};
+				const bool found = SJ_ColliderRay( start.ToFloatPtr(), end.ToFloatPtr(), query, hit );
+				const bool native = bestTr.fraction < 1.0f;
+				if( !native && !found ) continue;
+				++rays;
+				any = true;
+				const idVec3 normal( hit.hit.normal[0], hit.hit.normal[1], hit.hit.normal[2] );
+				const idVec3 hp( hit.hit.point[0], hit.hit.point[1], hit.hit.point[2] );
+				const bool identity = found && hit.serial == r.serial && hit.slot == unsigned( i ) &&
+					hit.spawn == e.spawn && hit.map == generation;
+				if( native && identity && normal * bestTr.c.normal >= .999f && idMath::Fabs( hp * bestTr.c.normal - bestTr.c.dist ) <= .125f ) continue;
+				if( !native || !identity )
+				{
+					if( mismatch < 8 ) common->Printf( "sunkJolt mismatch compound %s ray %d CM %d SJ %d\n", dest->name.c_str(), k, native, found );
+					++mismatch;
+				}
+			}
+			if( any ) ++modelsHit;
+			continue;
+		}
 		const idClipModel& c = *r.clip;
 		const idBounds& b = c.GetBounds();
 		const idVec3 center = b.GetCenter();
 		const idVec3 extent = b[1] - center;
 		const sjColliderQuery_t query = { unsigned( mask ), 0, 0, 0, r.serial };
+		const bool isHollowContainer = ( r.entity != NULL && r.entity->IsType( idFluidContainer::Type ) &&
+			static_cast<const idFluidContainer*>( r.entity )->UsesHollowCompound() );
 		bool any = false, transverse = false;
 		const int before = grazing;
 		for( int k = 0; k < 6; ++k )
@@ -1872,8 +2686,15 @@ void idSJClipRegistry::Test()
 			point = c.origin + point * c.axis;
 			const idVec3 delta = c.axis[axis] * ( extent[axis] + 8 ) * ( k < 3 ? 1 : -1 );
 			const idVec3 start = point + delta, end = point - delta;
-			trace_t tr;
-			collisionModelManager->Translation( &tr, start, end, NULL, mat3_identity, mask, c.Handle(), c.origin, c.axis );
+			trace_t tr = {};
+			if( isHollowContainer )
+			{
+				static_cast<const idFluidContainer*>( r.entity )->TraceCompoundParts( tr, start, end, mask );
+			}
+			else
+			{
+				collisionModelManager->Translation( &tr, start, end, NULL, mat3_identity, mask, c.Handle(), c.origin, c.axis );
+			}
 			sjColliderHit_t hit = {};
 			const bool found = SJ_ColliderRay( start.ToFloatPtr(), end.ToFloatPtr(), query, hit );
 			const bool native = tr.fraction < 1.0f;
@@ -1882,11 +2703,11 @@ void idSJClipRegistry::Test()
 			const idVec3 normal( hit.hit.normal[0], hit.hit.normal[1], hit.hit.normal[2] );
 			const idVec3 p( hit.hit.point[0], hit.hit.point[1], hit.hit.point[2] );
 			const bool identity = found && hit.serial == r.serial && hit.slot == unsigned( i ) &&
-				hit.spawn == e.spawn && hit.clipId == e.clipId && hit.map == generation;
+				hit.spawn == e.spawn && hit.map == generation && ( isHollowContainer || hit.clipId == e.clipId );
 			// A ray travelling less than one native clip epsilon along
 			// the normal cannot distinguish a miss from a coplanar hit.
 			// Report those separately and require a transverse hit too.
-			if( native != found && ( !found || identity ) && !c.IsTraceModel() &&
+			if( !isHollowContainer && native != found && ( !found || identity ) && !c.IsTraceModel() &&
 				idMath::Fabs( ( end - start ) * ( native ? tr.c.normal : normal ) ) < CM_CLIP_EPSILON )
 			{
 				++grazing;
@@ -1896,7 +2717,7 @@ void idSJClipRegistry::Test()
 			if( native && identity && idMath::Fabs( ( end - start ) * normal ) >= CM_CLIP_EPSILON &&
 				idMath::Fabs( ( end - start ) * tr.c.normal ) >= CM_CLIP_EPSILON ) transverse = true;
 			if( native && identity && normal * tr.c.normal >= .999f && idMath::Fabs( p * tr.c.normal - tr.c.dist ) <= .125f ) continue;
-			if( native && identity && SJ_SourceVariation( c, tr, hit.hit, p, normal * tr.c.normal ) )
+			if( !isHollowContainer && native && identity && SJ_SourceVariation( c, tr, hit.hit, p, normal * tr.c.normal ) )
 			{
 				++variations;
 				continue;

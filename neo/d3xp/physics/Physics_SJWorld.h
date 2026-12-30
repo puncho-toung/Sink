@@ -32,6 +32,7 @@ struct sjStepTiming_t
 void SJ_SelectRigidBackend();
 bool SJ_RigidBackendActive();
 bool SJ_PrepareRigid( idPhysics_RigidBody& body );
+bool SJ_PrepareDestructRigid( idEntity* ent, idPhysics_RigidBody& body, float mass, const idVec3& comLocal, const idMat3& inertiaLocal );
 void SJ_BeginRigidTick( float timeScale );
 bool SJ_RigidHeld( const idEntity& entity );
 void SJ_RunRigidTick();
@@ -60,6 +61,7 @@ void SJ_PlayDissipatedImpactSound( idMoveable* moveable, float dissipatedEnergyL
 void SJ_StartClips( unsigned generation, int mask );
 void SJ_ClearClips();
 void SJ_FlushClips();
+void SJ_InvalidateClipGeometry( idClipModel* clip );
 void SJ_EntityClipsChanged( idEntity* entity, bool removing = false );
 unsigned SJ_GetCurrentMapGeneration();
 void SJ_CommitPublishedRagdollPoses( unsigned generation );

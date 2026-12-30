@@ -478,6 +478,10 @@ void idPlayerView::SingleView( const renderView_t* view, idMenuHandler_HUD* hudM
 	// only the player's own view is the main view, never the portal sky view copied above; the renderer
 	// keeps the previous-frame state for motion vectors and TAA history from this view alone
 	hackedView.rdflags |= RDF_MAINVIEW;
+	if( SJ_FluidIsCameraUnderwater( hackedView.vieworg ) )
+	{
+		hackedView.rdflags |= RDF_UNDERWATER;
+	}
 
 	// WP-J1: the exposure offset of the effects that run this frame, in stops; the sum of their terms, written every
 	// frame, so an effect that stops adding its term is gone from the next. Nothing that reads the picture may add one.

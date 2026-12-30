@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "Game_local.h"
+#include <cmath>
 
 
 /*
@@ -602,6 +603,7 @@ idAFEntity_Base::idAFEntity_Base()
 	combatModel = NULL;
 	combatModelContents = 0;
 	nextSoundTime = 0;
+	clientAFPoseDirty = false;
 	spawnOrigin.Zero();
 	spawnAxis.Identity();
 }
@@ -646,6 +648,7 @@ void idAFEntity_Base::Restore( idRestoreGame* savefile )
 	savefile->ReadInt( nextSoundTime );
 
 	af.Restore( savefile );
+	clientAFPoseDirty = false;
 
 	if( af.IsActive() && animator.ModelHandle() )
 	{
@@ -674,6 +677,10 @@ void idAFEntity_Base::Spawn()
 	spawnOrigin = GetPhysics()->GetOrigin();
 	spawnAxis = GetPhysics()->GetAxis();
 	nextSoundTime = 0;
+	if( !IsType( idActor::Type ) && !spawnArgs.FindKey( "networkSync" ) )
+	{
+		fl.networkSync = true;
+	}
 }
 
 /*
@@ -788,6 +795,178 @@ void idAFEntity_Base::Think()
 	{
 		Present();
 		LinkCombat();
+	}
+}
+
+/*
+================
+idAFEntity_Base::ClientThink
+================
+*/
+void idAFEntity_Base::ClientThink( const int curTime, const float fraction, const bool predict )
+{
+	if( af.IsActive() )
+	{
+		if( clientAFPoseDirty || af.UsesSJRagdoll() )
+		{
+			af.InvalidatePoseCache();
+			if( af.UpdateAnimation() )
+			{
+				animator.CreateFrame( curTime, true );
+				UpdateVisuals();
+			}
+			clientAFPoseDirty = false;
+		}
+		Present();
+		LinkCombat();
+		return;
+	}
+	idAnimatedEntity::ClientThink( curTime, fraction, predict );
+}
+
+/*
+================
+idAFEntity_Base::WriteToSnapshot
+================
+*/
+void idAFEntity_Base::WriteToSnapshot( idBitMsg& msg ) const
+{
+	msg.WriteBits( fl.hidden ? 1 : 0, 1 );
+	const bool activeAF = af.IsActive();
+	msg.WriteBits( activeAF ? 1 : 0, 1 );
+	if( activeAF )
+	{
+		const bool afClipSolid = ( GetPhysics() != NULL && GetPhysics()->GetContents( -1 ) != 0 );
+		msg.WriteBits( afClipSolid ? 1 : 0, 1 );
+		if( af.UsesSJRagdoll() && af.GetSJPhysics() != NULL )
+		{
+			af.GetSJPhysics()->WriteToSnapshot( msg );
+		}
+		else
+		{
+			af.GetPhysics()->WriteToSnapshot( msg );
+		}
+	}
+	else
+	{
+		const idVec3 org = GetPhysics()->GetOrigin();
+		const idCQuat quat = GetPhysics()->GetAxis().ToCQuat();
+		msg.WriteFloat( org.x );
+		msg.WriteFloat( org.y );
+		msg.WriteFloat( org.z );
+		msg.WriteFloat( quat.x );
+		msg.WriteFloat( quat.y );
+		msg.WriteFloat( quat.z );
+	}
+}
+
+/*
+================
+idAFEntity_Base::ReadFromSnapshot
+================
+*/
+void idAFEntity_Base::ReadFromSnapshot( const idBitMsg& msg )
+{
+	const bool newHidden = ( msg.ReadBits( 1 ) != 0 );
+	if( newHidden != fl.hidden )
+	{
+		if( newHidden )
+		{
+			Hide();
+		}
+		else
+		{
+			Show();
+		}
+	}
+
+	const bool activeAF = ( msg.ReadBits( 1 ) != 0 );
+	if( activeAF )
+	{
+		if( !af.IsLoaded() )
+		{
+			const char* afName = spawnArgs.GetString( "articulatedFigure", "" );
+			if( afName != NULL && afName[0] != '\0' )
+			{
+				af.SetAnimator( GetAnimator() );
+				af.Load( this, afName );
+			}
+		}
+
+		const bool afClipSolid = ( msg.ReadBits( 1 ) != 0 );
+		const bool clientPoseReady = af.EnsureClientPoseActive();
+		if( af.UsesSJRagdoll() && af.GetSJPhysics() != NULL )
+		{
+			af.GetSJPhysics()->ReadFromSnapshot( msg );
+		}
+		else
+		{
+			af.GetPhysics()->ReadFromSnapshot( msg );
+		}
+
+		if( !afClipSolid )
+		{
+			if( af.UsesSJRagdoll() && af.GetSJPhysics() != NULL )
+			{
+				af.GetSJPhysics()->UnlinkClip();
+			}
+			else
+			{
+				af.GetPhysics()->UnlinkClip();
+			}
+		}
+
+		clientAFPoseDirty = true;
+
+		if( clientPoseReady )
+		{
+			af.InvalidatePoseCache();
+			if( af.UpdateAnimation() )
+			{
+				animator.CreateFrame( gameLocal.time, true );
+			}
+			UpdateVisuals();
+			LinkCombat();
+			Present();
+		}
+	}
+	else
+	{
+		if( af.IsActive() )
+		{
+			af.Stop();
+		}
+		clientAFPoseDirty = false;
+
+		idVec3 org;
+		idCQuat quat;
+		org.x = msg.ReadFloat();
+		org.y = msg.ReadFloat();
+		org.z = msg.ReadFloat();
+		quat.x = msg.ReadFloat();
+		quat.y = msg.ReadFloat();
+		quat.z = msg.ReadFloat();
+
+		idPhysics* phys = GetPhysics();
+		if( phys != NULL )
+		{
+			if( phys->IsType( idPhysics_AF::Type ) )
+			{
+				SetPhysics( NULL );
+				phys = GetPhysics();
+			}
+			if( phys != NULL && std::isfinite( org.x ) && std::isfinite( org.y ) && std::isfinite( org.z ) &&
+				std::isfinite( quat.x ) && std::isfinite( quat.y ) && std::isfinite( quat.z ) )
+			{
+				idMat3 axis = quat.ToMat3();
+				axis.OrthoNormalizeSelf();
+				phys->SetOrigin( org );
+				phys->SetAxis( axis );
+			}
+		}
+		UpdateVisuals();
+		LinkCombat();
+		Present();
 	}
 }
 
@@ -1369,6 +1548,59 @@ void idAFEntity_Gibbable::Present()
 
 /*
 ================
+idAFEntity_Gibbable::LinkCombat
+================
+*/
+void idAFEntity_Gibbable::LinkCombat()
+{
+	if( gibbed )
+	{
+		UnlinkCombat();
+		return;
+	}
+	idAFEntity_Base::LinkCombat();
+}
+
+/*
+================
+idAFEntity_Gibbable::WriteToSnapshot
+================
+*/
+void idAFEntity_Gibbable::WriteToSnapshot( idBitMsg& msg ) const
+{
+	idAFEntity_Base::WriteToSnapshot( msg );
+	msg.WriteBits( gibbed ? 1 : 0, 1 );
+}
+
+/*
+================
+idAFEntity_Gibbable::ReadFromSnapshot
+================
+*/
+void idAFEntity_Gibbable::ReadFromSnapshot( const idBitMsg& msg )
+{
+	idAFEntity_Base::ReadFromSnapshot( msg );
+	const bool newGibbed = ( msg.ReadBits( 1 ) != 0 );
+	if( newGibbed != gibbed )
+	{
+		gibbed = newGibbed;
+		if( gibbed )
+		{
+			noGrab = true;
+			renderEntity.noShadow = true;
+			renderEntity.shaderParms[ SHADERPARM_TIME_OF_DEATH ] = gameLocal.time * 0.001f;
+			UnlinkCombat();
+		}
+		UpdateVisuals();
+	}
+	if( gibbed )
+	{
+		OnClientGibbed();
+	}
+}
+
+/*
+================
 idAFEntity_Gibbable::Damage
 ================
 */
@@ -1825,11 +2057,12 @@ void idAFEntity_WithAttachedHead::SetupHead()
 		}
 
 		idDict headArgs;
+		headArgs.SetBool( "net_skip_replication", true );
 		if( HasModelScale() )
 		{
 			headArgs.SetVector( "modelscale_vec", GetModelScale() );
 		}
-		headEnt = static_cast<idAFAttachment*>( gameLocal.SpawnEntityType( idAFAttachment::Type, HasModelScale() ? &headArgs : NULL ) );
+		headEnt = static_cast<idAFAttachment*>( gameLocal.SpawnEntityType( idAFAttachment::Type, &headArgs ) );
 		headEnt->SetName( va( "%s_head", name.c_str() ) );
 		headEnt->SetBody( this, headModel, joint );
 		headEnt->SetCombatModel();
@@ -1867,6 +2100,12 @@ idAFEntity_WithAttachedHead::LinkCombat
 void idAFEntity_WithAttachedHead::LinkCombat()
 {
 	idAFAttachment* headEnt;
+
+	if( gibbed )
+	{
+		UnlinkCombat();
+		return;
+	}
 
 	if( fl.hidden )
 	{
@@ -1975,6 +2214,21 @@ void idAFEntity_WithAttachedHead::Gib( const idVec3& dir, const char* damageDefN
 	if( head.GetEntity() )
 	{
 		head.GetEntity()->Hide();
+	}
+}
+
+/*
+============
+idAFEntity_WithAttachedHead::OnClientGibbed
+============
+*/
+void idAFEntity_WithAttachedHead::OnClientGibbed()
+{
+	idAFAttachment* headEnt = head.GetEntity();
+	if( headEnt != NULL )
+	{
+		headEnt->UnlinkCombat();
+		headEnt->Hide();
 	}
 }
 

@@ -689,7 +689,10 @@ static bool	ProcessMapEntity( idMapEntity* mapEnt )
 	dmapGlobals.numEntities++;
 
 	// a map-only helper (idDeclEntityDef::IsMapOnlyClass) keeps mapEntity but gets no primitives, so nothing of it reaches the .proc
-	if( idDeclEntityDef::IsMapOnlyClass( mapEnt->epairs.GetString( "classname" ) ) )
+	// SJ4-A (C1-MINOR-4): func_destruct cooks its own DSTR fracture geometry from dmapFile in Destruct_CookMap and builds its own runtime models,
+	// so skip parsing its brushes into uEntity and strip its mapEntity primitives before CM_CompileMap.
+	const char* classname = mapEnt->epairs.GetString( "classname" );
+	if( idDeclEntityDef::IsMapOnlyClass( classname ) || idStr::Icmp( classname, "func_destruct" ) == 0 )
 	{
 		uEntity->dmapOnly = true;
 		c_dmapOnlyEntities++;
@@ -1127,6 +1130,7 @@ bool LoadDMapFile( const char* filename )
 	c_dmapOnlyEntities = 0;
 	dmapGlobals.emissivePanels.Clear();
 	dmapGlobals.decalProjs.Clear();
+	dmapGlobals.destructObjects.Clear();
 
 	size = dmapGlobals.dmapFile->GetNumEntities() * sizeof( dmapGlobals.uEntities[0] );
 	dmapGlobals.uEntities = ( uEntity_t* )Mem_Alloc( size, TAG_TOOLS );
@@ -1286,6 +1290,12 @@ bool LoadDMapFile( const char* filename )
 	}
 
 	CreateMapLights( dmapGlobals.dmapFile );
+
+	Destruct_CookMap( dmapGlobals.dmapFile, dmapGlobals.destructObjects );
+	if( dmapGlobals.destructObjects.Num() > 0 )
+	{
+		common->Printf( "%5i func_destruct objects cooked\n", dmapGlobals.destructObjects.Num() );
+	}
 
 	brushes = 0;
 	triSurfs = 0;
@@ -1463,4 +1473,5 @@ void FreeDMapFile()
 
 	dmapGlobals.emissivePanels.Clear();
 	dmapGlobals.decalProjs.Clear();
+	dmapGlobals.destructObjects.Clear();
 }

@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Game_local_priv.h"
+#include "FluidContainer.h"
 #include "physics/Physics_SJWorld.h"
 #include "../idlib/MapInline.h"	//puncho - P2b.1.10b: dmap's inline rule, shared
 
@@ -560,7 +561,7 @@ entityBudget_t idGameLocal::GetEntityBudgetClass( const idTypeInfo& type, const 
 		}
 		return BUDGET_NONE;
 	}
-	if( type.IsType( idDebris::Type ) )
+	if( type.IsType( idDebris::Type ) || type.IsType( idDestructPiece::Type ) )
 	{
 		return BUDGET_DEBRIS;
 	}
@@ -1165,7 +1166,18 @@ idEntity* idGameLocal::SpawnEntityType( const idTypeInfo& classdef, const idDict
 			}
 		}
 		obj = classdef.CreateInstance();
-		obj->CallSpawn();
+		if( classdef.IsType( idDestructPiece::Type ) )
+		{
+			static_cast<idDestructPiece*>( obj )->SpawnPiece();
+		}
+		else if( classdef.IsType( idFluidContainer::Type ) )
+		{
+			static_cast<idFluidContainer*>( obj )->SpawnContainer();
+		}
+		else
+		{
+			obj->CallSpawn();
+		}
 		entityHot.SyncRow( static_cast<idEntity*>( obj ) );	//puncho - P2b.2.1a: the row as Spawn left the members
 		JoinEntityBudget( static_cast<idEntity*>( obj ), budget );
 	}
@@ -1266,7 +1278,18 @@ bool idGameLocal::SpawnEntityDef( const idDict& args, idEntity** ent, bool setDe
 			return false;
 		}
 
-		obj->CallSpawn();
+		if( obj->IsType( idDestructPiece::Type ) )
+		{
+			static_cast<idDestructPiece*>( obj )->SpawnPiece();
+		}
+		else if( obj->IsType( idFluidContainer::Type ) )
+		{
+			static_cast<idFluidContainer*>( obj )->SpawnContainer();
+		}
+		else
+		{
+			obj->CallSpawn();
+		}
 
 		if( obj->IsType( idEntity::Type ) )
 		{

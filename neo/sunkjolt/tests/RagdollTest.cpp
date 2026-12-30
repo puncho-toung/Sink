@@ -2,9 +2,11 @@
 #include "../SJ_Collider.h"
 #include "../SJ_Map.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -425,6 +427,33 @@ sjTraceInput_t MakeBoxTrace()
 		  { { 0, 1, 0 }, 4, { 3, 12, -7, -11 } }, { { -1, 0, 0 }, 4, { 4, 9, -8, -12 } } } };
 }
 
+sjTraceInput_t MakeBoxTrace12()
+{
+	return { 1, 8, 12, 6, true,
+		{ { -6, -6, 0 }, { 6, -6, 0 }, { 6, 6, 0 }, { -6, 6, 0 },
+		  { -6, -6, 12 }, { 6, -6, 12 }, { 6, 6, 12 }, { -6, 6, 12 } },
+		{ {}, { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 }, { 4, 5 }, { 5, 6 }, { 6, 7 }, { 7, 4 },
+		  { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 } },
+		{ { { 0, 0, -1 }, 4, { -4, -3, -2, -1 } }, { { 0, 0, 1 }, 4, { 5, 6, 7, 8 } },
+		  { { 0, -1, 0 }, 4, { 1, 10, -5, -9 } }, { { 1, 0, 0 }, 4, { 2, 11, -6, -10 } },
+		  { { 0, 1, 0 }, 4, { 3, 12, -7, -11 } }, { { -1, 0, 0 }, 4, { 4, 9, -8, -12 } } } };
+}
+
+sjRigidInput_t MakeRigidBoxInput12( float massLb, bool startSleeping )
+{
+	sjRigidInput_t r{};
+	r.mass = massLb;
+	r.center[2] = 6.0f;
+	const float inertia = massLb * ( 144.0f + 144.0f ) / 12.0f;
+	r.inertia[0][0] = inertia;
+	r.inertia[1][1] = inertia;
+	r.inertia[2][2] = inertia;
+	r.gravity[2] = -1066.0f;
+	r.mask = 1;
+	r.sleeping = startSleeping;
+	return r;
+}
+
 sjRigidInput_t MakeRigidBoxInput( float massLb, bool startSleeping )
 {
 	sjRigidInput_t r{};
@@ -484,7 +513,6 @@ bool TestHumanoidSettleAndImpulse()
 	create.contents = 1u;
 	create.toneDurationSec = 0.30f;
 	create.jointDampingScale = 1.0f;
-	create.settleTimeSec = 5.0f;
 	create.startSleeping = false;
 	create.numParts = def.numParts;
 	create.initialPoses = initPoses;
@@ -684,8 +712,8 @@ bool TestMixedRigidAndHaloNonRegression()
 			std::vector<std::uint8_t> blob( blobSize );
 			std::size_t written = 0;
 			REQUIRE( SJ_SaveStateBlob( map, blob.data(), blob.size(), written ) && written == blobSize );
-			// CORR-2: state blob version must be 3.
-			REQUIRE( blob[4] == 3u && blob[5] == 0u && blob[6] == 0u && blob[7] == 0u );
+			// SJ4-R: state blob version must be 5.
+			REQUIRE( blob[4] == 5u && blob[5] == 0u && blob[6] == 0u && blob[7] == 0u );
 			savedBlobOk = true;
 		}
 	}
@@ -1937,13 +1965,371 @@ bool TestCarbonRemediationRegressions()
 		SJ_DestroyRagdoll( map, h );
 	}
 
+	// 9e (3A MINOR-4): Ragdoll dropping onto an SJ_CompoundCollider decodes per-part contents and populates impact metadata.
+	{
+		sjCompoundPart_t compParts[2]{};
+		compParts[0].shape = boxShape;
+		SetVec3( compParts[0].origin, 0.0f, 0.0f, 0.0f );
+		SetIdentityAxis( compParts[0].axis );
+		compParts[0].partId = 0u;
+		compParts[0].contents = 4u;
+		compParts[0].material = 77;
+
+		compParts[1].shape = boxShape;
+		SetVec3( compParts[1].origin, 0.0f, 0.0f, -20.0f );
+		SetIdentityAxis( compParts[1].axis );
+		compParts[1].partId = 1u;
+		compParts[1].contents = 2u;
+		compParts[1].material = 88;
+
+		sjShapeRef_t compShape{};
+		REQUIRE( SJ_CompoundCollider( map, compParts, 2u, compShape, error ) && error == nullptr );
+
+		sjColliderEdit_t compEdit{};
+		compEdit.serial = 1ULL * SJ_CLIP_SLOTS + 6u;
+		compEdit.slot = 6u;
+		compEdit.spawn = 9200u;
+		compEdit.contents = 1u; // Part 0 overrides with contents = 4u, material = 77.
+		compEdit.material = 19u;
+		compEdit.clipId = 3;
+		compEdit.motion = SJ_FIXED;
+		compEdit.shape = compShape;
+		SetVec3( compEdit.origin, -250.0f, 0.0f, 0.0f );
+		SetIdentityAxis( compEdit.axis );
+		REQUIRE( SJ_StepColliders( map, &compEdit, 1u, 60.0f, rigidFrame, error ) );
+
+		sjRagdollPartPose_t pose{};
+		SetVec3( pose.origin, -250.0f, 0.0f, 22.0f );
+		SetIdentityAxis( pose.axis );
+		sjRagdollCreate_t create{};
+		create.defIndex = padDefIdx;
+		create.entityTag = 9109ULL;
+		create.clipMask = 4u;
+		create.contents = 1u;
+		create.toneDurationSec = 0.0f;
+		create.numParts = 1;
+		create.initialPoses = &pose;
+		unsigned h = 0;
+		REQUIRE( SJ_CreateRagdoll( map, create, h, error ) && h != 0 );
+
+		bool sawCompoundImpact = false;
+		unsigned impactContents = 0u;
+		unsigned impactMaterial = 0u;
+		unsigned impactPoly = 0u;
+		float ragZ = 0.0f;
+		for ( int step = 0; step < 45; ++step )
+		{
+			REQUIRE( SJ_StepColliders( map, nullptr, 0, 60.0f, rigidFrame, error ) );
+			REQUIRE( SJ_QueryRagdollFrame( map, ragFrame ) && ragFrame.numRagdolls == 1 );
+			const auto& pub = ragFrame.ragdolls[0];
+			ragZ = pub.parts[0].origin[2];
+			if ( pub.impact.valid && pub.impact.otherSpawn == 9200u )
+			{
+				sawCompoundImpact = true;
+				impactContents = pub.impact.hit.contents;
+				impactMaterial = pub.impact.hit.materialID;
+				impactPoly = pub.impact.hit.polygonID;
+			}
+		}
+		REQUIRE( sawCompoundImpact );
+		REQUIRE( impactContents == 4u );
+		REQUIRE( impactMaterial == 77u );
+		REQUIRE( impactPoly == 1u );
+		REQUIRE( ragZ > 10.0f );
+
+		sjColliderEdit_t remComp = compEdit;
+		remComp.shape.index = 0;
+		REQUIRE( SJ_StepColliders( map, &remComp, 1u, 60.0f, rigidFrame, error ) );
+		SJ_DestroyRagdoll( map, h );
+	}
+
+	REQUIRE( SJ_FreeMap() );
+	return true;
+}
+
+// Test 10 (SJ5 mandatory stress gate, 00-PLAN.md:334):
+// 50 humanoid 10-part ragdolls (500 parts) crashing onto and settling across a 500-box rigid pile (1,001 total bodies)
+// on 4 threads: zero errors/NaNs, steady-state joint stretch <= 1.0 u, clean sleep, median step time < 2.0 ms (--performance).
+bool Test50RagdollsOn500BoxPileStress( bool performance )
+{
+	unsigned map = 0;
+	REQUIRE( LoadFloorMap( 4, 8192, map ) );
+
+	const char* error = nullptr;
+	sjShapeRef_t boxShape{};
+	REQUIRE( SJ_TraceCollider( map, MakeBoxTrace12(), boxShape, error ) && SJ_CanSimulate( boxShape ) );
+
+	const sjRagdollDef_t def = BuildHumanoidDef( 0x534A353530524147ULL );
+	unsigned defIdx = 0;
+	REQUIRE( SJ_RegisterRagdollDef( map, def, defIdx, error ) && error == nullptr );
+
+	// Build 10 genuinely contacting 3-layer staggered brick pyramids (25 + 16 + 9 = 50 boxes each, 500 total)
+	// of 12x12x12 u dynamic boxes (25..40 lb) arranged across the floor with tight 12.02 u lateral spacing.
+	constexpr unsigned kNumPiles = 10u;
+	constexpr unsigned kBoxesPerPile = 50u;
+	constexpr unsigned kNumBoxes = kNumPiles * kBoxesPerPile;
+	float pileCenters[kNumPiles][2]{};
+	for ( unsigned p = 0; p < kNumPiles; ++p )
+	{
+		const unsigned px = p % 5u;
+		const unsigned py = p / 5u;
+		pileCenters[p][0] = ( float( px ) - 2.0f ) * 190.0f;
+		pileCenters[p][1] = ( float( py ) - 0.5f ) * 220.0f;
+	}
+	std::vector<sjRigidInput_t> boxInputs( kNumBoxes );
+	std::vector<sjColliderEdit_t> boxEdits( kNumBoxes );
+	for ( unsigned p = 0; p < kNumPiles; ++p )
+	{
+		unsigned bi = 0;
+		const unsigned layerDim[3] = { 5u, 4u, 3u };
+		for ( unsigned iz = 0; iz < 3u; ++iz )
+		{
+			const unsigned dim = layerDim[iz];
+			const float halfDim = 0.5f * float( dim - 1u );
+			for ( unsigned iy = 0; iy < dim; ++iy )
+			{
+				for ( unsigned ix = 0; ix < dim; ++ix )
+				{
+					const unsigned i = p * kBoxesPerPile + bi++;
+					const float massLb = 25.0f + float( ( ix + iy + iz ) % 4u ) * 5.0f;
+					boxInputs[i] = MakeRigidBoxInput12( massLb, false );
+					const float x = pileCenters[p][0] + ( float( ix ) - halfDim ) * 12.02f;
+					const float y = pileCenters[p][1] + ( float( iy ) - halfDim ) * 12.02f;
+					const float z = 0.05f + float( iz ) * 12.02f;
+					boxEdits[i] = MakeRigidEdit( boxShape, 1u + i, &boxInputs[i], x, y, z );
+				}
+			}
+		}
+	}
+
+	constexpr int kHz = 60;
+	sjRigidFrame_t rigidFrame{};
+	sjRagdollFrame_t ragFrame{};
+	std::vector<bool> boxSleeping( kNumBoxes, false );
+	std::vector<float> preImpactBoxPos( kNumBoxes * 3u, 0.0f );
+	for ( unsigned i = 0; i < kNumBoxes; ++i )
+	{
+		preImpactBoxPos[i * 3u + 0u] = boxEdits[i].origin[0];
+		preImpactBoxPos[i * 3u + 1u] = boxEdits[i].origin[1];
+		preImpactBoxPos[i * 3u + 2u] = boxEdits[i].origin[2];
+	}
+
+	// Let the 500-box pyramids settle before the ragdoll wave hits.
+	constexpr int kPreSettleSteps = 75;
+	for ( int step = 0; step < kPreSettleSteps; ++step )
+	{
+		const sjColliderEdit_t* editsPtr = ( step == 0 ) ? boxEdits.data() : nullptr;
+		const unsigned editCount = ( step == 0 ) ? kNumBoxes : 0u;
+		REQUIRE( SJ_StepColliders( map, editsPtr, editCount, float( kHz ), rigidFrame, error ) );
+		for ( unsigned p = 0; p < rigidFrame.numPoses; ++p )
+		{
+			const auto& pose = rigidFrame.poses[p];
+			REQUIRE( IsFiniteVec3( pose.origin ) && IsFiniteVec3( pose.linear ) && IsFiniteVec3( pose.angular ) );
+			REQUIRE( std::abs( pose.origin[0] ) < 10000.0f && std::abs( pose.origin[1] ) < 10000.0f && std::abs( pose.origin[2] ) < 10000.0f );
+			if ( pose.slot >= 1u && pose.slot <= kNumBoxes )
+			{
+				const unsigned idx = pose.slot - 1u;
+				boxSleeping[idx] = pose.sleeping;
+				preImpactBoxPos[idx * 3u + 0u] = pose.origin[0];
+				preImpactBoxPos[idx * 3u + 1u] = pose.origin[1];
+				preImpactBoxPos[idx * 3u + 2u] = pose.origin[2];
+			}
+		}
+	}
+
+	// Spawn 50 humanoid 10-part ragdolls (5 per pyramid arranged around the perimeter, launching inward).
+	// Total Jolt bodies: 50 * 10 (ragdoll parts) + 500 (boxes) + 1 (static floor) = 1,001 bodies.
+	constexpr unsigned kNumRagdolls = 50u;
+	unsigned handles[kNumRagdolls]{};
+	for ( unsigned i = 0; i < kNumRagdolls; ++i )
+	{
+		const unsigned pileIdx = i / 5u;
+		const unsigned localIdx = i % 5u;
+		const float angle = float( localIdx ) * ( 2.0f * 3.14159265f / 5.0f );
+		const float ca = std::cos( angle );
+		const float sa = std::sin( angle );
+		const float radius = 56.0f;
+		const float ox = pileCenters[pileIdx][0] + ca * radius;
+		const float oy = pileCenters[pileIdx][1] + sa * radius;
+		const float oz = -14.0f;
+		const float pitch = 0.75f + 0.04f * float( localIdx );
+		const float initLin[3] = { -ca * 260.0f, -sa * 260.0f, -10.0f };
+		const float initAng[3] = { 0.15f * float( int( i % 3u ) - 1 ), 0.35f, 0.1f * float( int( ( i + 1u ) % 3u ) - 1 ) };
+
+		sjRagdollPartPose_t initPoses[SJ_RAGDOLL_MAX_PARTS]{};
+		BuildInitialPoses( def, ox, oy, oz, pitch, initLin, initAng, initPoses );
+
+		sjRagdollCreate_t create{};
+		create.defIndex = defIdx;
+		create.entityTag = 5000ULL + i;
+		create.clipMask = 1u;
+		create.contents = 1u;
+		create.toneDurationSec = 0.30f;
+		create.numParts = def.numParts;
+		create.initialPoses = initPoses;
+
+		REQUIRE( SJ_CreateRagdoll( map, create, handles[i], error ) && handles[i] != 0 && error == nullptr );
+	}
+	SJ_SetRagdollSettleTime( map, 3.5f );
+
+	constexpr int kSteps = 420; // 7.0 s at 60 Hz across impact + settle window
+	std::vector<double> activeStepMs;
+	activeStepMs.reserve( kSteps );
+	std::vector<float> boxMaxDisp( kNumBoxes, 0.0f );
+	float maxBoxPostImpactDisp = 0.0f;
+	double peakPileupStepMs = 0.0;
+	double settledTotalMs = 0.0;
+	int settledSamples = 0;
+	float maxSteadyStretchU = 0.0f;
+
+	for ( int step = 0; step < kSteps; ++step )
+	{
+		const auto t0 = std::chrono::steady_clock::now();
+		REQUIRE( SJ_StepColliders( map, nullptr, 0u, float( kHz ), rigidFrame, error ) );
+		REQUIRE( SJ_QueryRagdollFrame( map, ragFrame ) );
+		const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
+
+		for ( unsigned p = 0; p < rigidFrame.numPoses; ++p )
+		{
+			const auto& pose = rigidFrame.poses[p];
+			REQUIRE( IsFiniteVec3( pose.origin ) && IsFiniteVec3( pose.linear ) && IsFiniteVec3( pose.angular ) );
+			REQUIRE( std::abs( pose.origin[0] ) < 10000.0f && std::abs( pose.origin[1] ) < 10000.0f && std::abs( pose.origin[2] ) < 10000.0f );
+			if ( pose.slot >= 1u && pose.slot <= kNumBoxes )
+			{
+				const unsigned idx = pose.slot - 1u;
+				boxSleeping[idx] = pose.sleeping;
+				const float dx = pose.origin[0] - preImpactBoxPos[idx * 3u + 0u];
+				const float dy = pose.origin[1] - preImpactBoxPos[idx * 3u + 1u];
+				const float dz = pose.origin[2] - preImpactBoxPos[idx * 3u + 2u];
+				const float disp = std::sqrt( dx * dx + dy * dy + dz * dz );
+				if ( disp > boxMaxDisp[idx] )
+				{
+					boxMaxDisp[idx] = disp;
+				}
+				if ( disp > maxBoxPostImpactDisp )
+				{
+					maxBoxPostImpactDisp = disp;
+				}
+			}
+		}
+
+		bool allBoxesAsleep = true;
+		for ( unsigned i = 0; i < kNumBoxes; ++i )
+		{
+			if ( !boxSleeping[i] )
+			{
+				allBoxesAsleep = false;
+				break;
+			}
+		}
+
+		if ( ragFrame.activeCount >= 5u )
+		{
+			activeStepMs.push_back( ms );
+		}
+		if ( step < 180 && ms > peakPileupStepMs )
+		{
+			peakPileupStepMs = ms;
+		}
+		if ( ragFrame.activeCount == 0u && allBoxesAsleep )
+		{
+			settledTotalMs += ms;
+			++settledSamples;
+		}
+
+		REQUIRE( ragFrame.numRagdolls == kNumRagdolls && ragFrame.totalCount == kNumRagdolls );
+		for ( unsigned r = 0; r < ragFrame.numRagdolls; ++r )
+		{
+			const auto& pub = ragFrame.ragdolls[r];
+			REQUIRE( pub.numParts == def.numParts && pub.parts != nullptr );
+			for ( unsigned p = 0; p < pub.numParts; ++p )
+			{
+				REQUIRE( IsValidPose( pub.parts[p] ) );
+			}
+			if ( step >= kSteps - 60 )
+			{
+				const float stretch = MaxJointSeparation( def, pub.parts );
+				if ( stretch > maxSteadyStretchU )
+				{
+					maxSteadyStretchU = stretch;
+				}
+			}
+		}
+	}
+
+	unsigned sleepingRagdolls = 0u;
+	for ( unsigned r = 0; r < ragFrame.numRagdolls; ++r )
+	{
+		if ( ragFrame.ragdolls[r].sleeping )
+		{
+			++sleepingRagdolls;
+		}
+	}
+	unsigned sleepingBoxes = 0u;
+	unsigned displacedBoxes = 0u;
+	for ( unsigned i = 0; i < kNumBoxes; ++i )
+	{
+		if ( boxSleeping[i] )
+		{
+			++sleepingBoxes;
+		}
+		if ( boxMaxDisp[i] > 0.5f )
+		{
+			++displacedBoxes;
+		}
+	}
+
+	REQUIRE( !activeStepMs.empty() && activeStepMs.size() >= 100u );
+	std::sort( activeStepMs.begin(), activeStepMs.end() );
+	const size_t nActive = activeStepMs.size();
+	const double activeMedianMs = ( nActive % 2u == 1u )
+		? activeStepMs[nActive / 2u]
+		: 0.5 * ( activeStepMs[nActive / 2u - 1u] + activeStepMs[nActive / 2u] );
+	const double p95ActiveMs = activeStepMs[std::min( nActive - 1u, size_t( double( nActive ) * 0.95 ) )];
+	const double settledStepMs = settledSamples > 0 ? ( settledTotalMs / double( settledSamples ) ) : 0.0;
+
+	std::printf( "Test50RagdollsOn500BoxPileStress: activeSteps=%zu activeMedianMs=%.3f p95ActiveMs=%.3f peakPileupStepMs=%.3f settledStepMs=%.3f displacedBoxes=%u/500 maxBoxDisp=%.3f maxSteadyStretchU=%.4f sleepingRagdolls=%u/50 sleepingBoxes=%u/500\n",
+		nActive, activeMedianMs, p95ActiveMs, peakPileupStepMs, settledStepMs, displacedBoxes, maxBoxPostImpactDisp, maxSteadyStretchU, sleepingRagdolls, sleepingBoxes );
+	std::fflush( stdout );
+
+	REQUIRE( maxSteadyStretchU <= 1.0f );
+	REQUIRE( sleepingRagdolls == kNumRagdolls );
+	REQUIRE( sleepingBoxes == kNumBoxes );
+	REQUIRE( SJ_GetActiveRagdollCount( map ) == 0u );
+	REQUIRE( displacedBoxes >= 150u && maxBoxPostImpactDisp > 0.5f );
+	if ( performance )
+	{
+		REQUIRE( activeMedianMs < 2.0 );
+	}
+
+	for ( unsigned i = 0; i < kNumRagdolls; ++i )
+	{
+		SJ_DestroyRagdoll( map, handles[i] );
+	}
+	REQUIRE( SJ_QueryRagdollFrame( map, ragFrame ) && ragFrame.numRagdolls == 0 && ragFrame.totalCount == 0 && ragFrame.activeCount == 0 );
+	REQUIRE( SJ_GetActiveRagdollCount( map ) == 0u );
 	REQUIRE( SJ_FreeMap() );
 	return true;
 }
 } // anonymous namespace
 
-int main()
+int main( int argc, char** argv )
 {
+	bool performance = false;
+	for ( int i = 1; i < argc; ++i )
+	{
+		if ( std::strcmp( argv[i], "--performance" ) == 0 )
+		{
+			performance = true;
+		}
+	}
+	if ( const char* env = std::getenv( "SJ_PERFORMANCE_GATES" ) )
+	{
+		if ( std::strcmp( env, "1" ) == 0 )
+		{
+			performance = true;
+		}
+	}
 	if ( !TestHumanoidSettleAndImpulse() ) return 1;
 	if ( !TestMixedRigidAndHaloNonRegression() ) return 2;
 	if ( !Test25RagdollPileStress() ) return 3;
@@ -1952,5 +2338,6 @@ int main()
 	if ( !TestGravityAfterSoleRigidRemoval() ) return 6;
 	if ( !TestMasksWakeNeighborsAndLifecycle() ) return 7;
 	if ( !TestCarbonRemediationRegressions() ) return 8;
+	if ( !Test50RagdollsOn500BoxPileStress( performance ) ) return 9;
 	return 0;
 }

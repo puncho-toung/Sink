@@ -3,6 +3,7 @@
 
 #include "../Game_local.h"
 #include "../BrittleFracture.h"
+#include "../Destructible.h"
 #include "Physics_SJWorld.h"
 #include "Physics_SJLight.h"
 #include <algorithm>
@@ -180,6 +181,14 @@ void SJ_SaveLightDebris( idSaveGame* savefile )
 				continue;
 			}
 		}
+		else if( ent->IsType( idFuncDestruct::Type ) )
+		{
+			shardIndex = static_cast<const idFuncDestruct*>( ent )->FindShardIndex( rec.key );
+			if( shardIndex < 0 )
+			{
+				continue;
+			}
+		}
 		else
 		{
 			continue;
@@ -274,6 +283,10 @@ void SJ_FinishLightDebrisRestore()
 		else if( ent->IsType( idBrittleFracture::Type ) )
 		{
 			body = static_cast<const idBrittleFracture*>( ent )->GetDroppedShardPhysics( s.shardIndex );
+		}
+		else if( ent->IsType( idFuncDestruct::Type ) )
+		{
+			body = static_cast<const idFuncDestruct*>( ent )->GetDroppedShardPhysics( s.shardIndex );
 		}
 		if( body == NULL )
 		{
@@ -429,8 +442,9 @@ bool SJ_StepLightRigidBody( idEntity* owner, idPhysics_RigidBody* body, int time
 	}
 
 	// Single idClip::Translation sweep per tick.
+	const idEntity* passEntity = ( owner->entityNumber == ENTITYNUM_WORLD ) ? NULL : owner;
 	trace_t tr;
-	gameLocal.clip.Translation( tr, pos, endPos, clipModel, axis, clipMask, owner );
+	gameLocal.clip.Translation( tr, pos, endPos, clipModel, axis, clipMask, passEntity );
 
 	if( tr.fraction >= 1.0f )
 	{

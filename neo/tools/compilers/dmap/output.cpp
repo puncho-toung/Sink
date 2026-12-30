@@ -1771,6 +1771,11 @@ bool WriteOutputFile() //puncho - TC1: return through dmap cleanup before report
 		{
 			continue;
 		}
+		if( entity->mapEntity != NULL &&
+			idStr::Icmp( entity->mapEntity->epairs.GetString( "classname", "" ), "func_destruct" ) == 0 )
+		{
+			continue;
+		}
 
 		WriteOutputEntity( i, procFile, objFile, &cookInput );
 	}
@@ -1968,6 +1973,37 @@ bool WriteOutputFile() //puncho - TC1: return through dmap cleanup before report
 								sc.name.c_str(), sc.numPlaces, sc.numNoArea, sc.numSingleArea, sc.numStraddle, sc.numEmittedInWorld,
 								sc.numOutSurfaces, sc.numOutTris, sc.hasDrawnGeometry ? "" : " [nothing to draw]" );
 			}
+		}
+	}
+
+	if( dmapGlobals.destructObjects.Num() > 0 )
+	{
+		if( !Destruct_SerializeDstrSection( dmapGlobals.destructObjects, cookInput.dstrBytes ) )
+		{
+			common->Warning( "WriteOutputFile: Destruct_SerializeDstrSection failed for %s", qpath.c_str() );
+			cookInput.dstrBytes.clear();
+		}
+		else if( procFile != NULL && !cookInput.dstrBytes.empty() )
+		{
+			common->Printf( "writing %i destruct objects (%i bytes)\n",
+							dmapGlobals.destructObjects.Num(), static_cast<int>( cookInput.dstrBytes.size() ) );
+			procFile->WriteFloatString( "destructObject { 1 %i\n", static_cast<int>( cookInput.dstrBytes.size() ) );
+			static constexpr char kHex[] = "0123456789abcdef";
+			static constexpr size_t kChunkBytes = 64;
+			char hexBuf[ kChunkBytes * 2 + 1 ];
+			for( size_t offset = 0; offset < cookInput.dstrBytes.size(); offset += kChunkBytes )
+			{
+				const size_t n = Min( kChunkBytes, cookInput.dstrBytes.size() - offset );
+				for( size_t j = 0; j < n; ++j )
+				{
+					const uint8_t b = cookInput.dstrBytes[ offset + j ];
+					hexBuf[ j * 2 ]     = kHex[ ( b >> 4 ) & 0xF ];
+					hexBuf[ j * 2 + 1 ] = kHex[ b & 0xF ];
+				}
+				hexBuf[ n * 2 ] = '\0';
+				procFile->WriteFloatString( "\t\"%s\"\n", hexBuf );
+			}
+			procFile->WriteFloatString( "}\n\n" );
 		}
 	}
 

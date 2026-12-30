@@ -32,6 +32,18 @@ If you have questions concerning this license or the applicable additional terms
 #include "../Game_local.h"
 #include "../physics/Physics_SJWorld.h"
 
+static int s_aiFluidSpawnId[MAX_GENTITIES] = {};
+static int s_aiLastFluidHazardTic[MAX_GENTITIES] = {};
+
+void SJ_ResetAIFluidDamageTimestamps()
+{
+	for( int i = 0; i < MAX_GENTITIES; ++i )
+	{
+		s_aiFluidSpawnId[i] = -1;
+		s_aiLastFluidHazardTic[i] = -1;
+	}
+}
+
 /*
 =====================
 idMoveState::idMoveState
@@ -348,6 +360,8 @@ idAI::idAI()
 	shooterTokenGen		= -1;		//puncho - ai-combat (plans/ai-combat/08-PLAN-shooter-tokens.md): no token
 	shooterTokenTime	= -1;		//puncho - ai-combat (plans/ai-combat/08-PLAN-shooter-tokens.md): no hold
 	lastAttackTime		= 0;
+	fluidSubmergedSinceMs = -1;
+	lastFluidDmgMs		= 0;
 	melee_range			= 0.0f;
 	projectile_height_to_distance_ratio = 1.0f;
 	projectileDef		= NULL;
@@ -589,6 +603,8 @@ void idAI::Save( idSaveGame* savefile ) const
 	}
 
 	harvestEnt.Save( savefile );
+	savefile->WriteInt( fluidSubmergedSinceMs );
+	savefile->WriteInt( lastFluidDmgMs );
 }
 
 /*
@@ -805,6 +821,17 @@ void idAI::Restore( idRestoreGame* savefile )
 	//}
 
 	ResetLodClock( !fl.isDormant );
+
+	if( savefile->GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V5 )
+	{
+		savefile->ReadInt( fluidSubmergedSinceMs );
+		savefile->ReadInt( lastFluidDmgMs );
+	}
+	else
+	{
+		fluidSubmergedSinceMs = -1;
+		lastFluidDmgMs = 0;
+	}
 }
 
 /*
@@ -1407,7 +1434,20 @@ void idAI::ThinkSense( int previousTime, int time )
 	{
 		PROFILE_STATIC_DESC( descPerceive, "Minions::Decide::Perceive", ::Optick::Category::AI );
 		idAIProfileScope scopePerceive( gameLocal.aiStats.usPerceive, descPerceive );
+		const idVec3 prevVisPos = lastVisibleEnemyPos;
+		const idVec3 prevVisEye = lastVisibleEnemyEyeOffset;
+		const idVec3 prevVisReachPos = lastVisibleReachableEnemyPos;
 		UpdateEnemyPosition();
+		idActor* visEnemy = enemy.GetEntity();
+		if( visEnemy != NULL && AI_ENEMY_VISIBLE && SJ_FluidHasAnyActiveOrWetState() &&
+			SJ_FluidLineOccludedBySmoke( GetEyePosition(), visEnemy->GetEyePosition(), 32.0f ) )
+		{
+			AI_ENEMY_VISIBLE = false;
+			AI_ENEMY_IN_FOV = false;
+			lastVisibleEnemyPos = prevVisPos;
+			lastVisibleEnemyEyeOffset = prevVisEye;
+			lastVisibleReachableEnemyPos = prevVisReachPos;
+		}
 	}
 	//puncho end
 }
@@ -1559,6 +1599,237 @@ void idAI::ThinkMove( int previousTime, int time, bool phased )
 
 /*
 =====================
+idAI::ThinkFluidHazards
+
+SJ4-B: Monster fluid hazard DPS, drowning, PBR coating & trapped-walker shallow escape.
+Invoked from ThinkPresent so both ai_lod "1" phased and ai_lod "0" unphased AI run it once per think cycle.
+=====================
+*/
+void idAI::ThinkFluidHazards( int fromTime, int toTime )
+{
+	( void )fromTime;
+	( void )toTime;
+	if( health <= 0 || AI_DEAD || fl.hidden || !SJ_FluidHasAnyActiveOrWetState() || common->IsClient() ||
+		entityNumber < 0 || entityNumber >= MAX_GENTITIES )
+	{
+		return;
+	}
+
+	const int curSpawnId = gameLocal.GetSpawnId( this );
+	int& lastMs = lastFluidDmgMs;
+	int& subSinceMs = fluidSubmergedSinceMs;
+	if( s_aiFluidSpawnId[entityNumber] != curSpawnId )
+	{
+		s_aiLastFluidHazardTic[entityNumber] = -1;
+		s_aiFluidSpawnId[entityNumber] = curSpawnId;
+	}
+	if( s_aiLastFluidHazardTic[entityNumber] == gameLocal.framenum )
+	{
+		return;
+	}
+	s_aiLastFluidHazardTic[entityNumber] = gameLocal.framenum;
+
+	if( lastMs > gameLocal.time )
+	{
+		lastMs = 0;
+	}
+	if( subSinceMs > gameLocal.time )
+	{
+		subSinceMs = -1;
+	}
+	if( lastMs != 0 && ( gameLocal.time - lastMs ) < 250 )
+	{
+		return;
+	}
+
+	const idVec3 org = physicsObj.GetOrigin();
+	sjFluidSample_t feetSample;
+	sjFluidSample_t eyeSample;
+	if( !SJ_FluidSamplePoint( org + idVec3( 0.0f, 0.0f, 1.0f ), feetSample ) )
+	{
+		sjFluidSample_t colSample;
+		const idBounds feetBounds( org - idVec3( 2.0f, 2.0f, 1.0f ), org + idVec3( 2.0f, 2.0f, 9.0f ) );
+		if( SJ_FluidSampleColumnBounds( feetBounds, colSample ) && colSample.floorZ > org.z + 1.0f && org.z >= colSample.floorZ - 8.0f )
+		{
+			feetSample = colSample;
+		}
+	}
+	SJ_FluidSamplePoint( GetEyePosition(), eyeSample );
+
+	const bool feetSubmerged = feetSample.hasSpan &&
+							   feetSample.totalLiquidDepth >= 0.5f &&
+							   feetSample.surfaceZ > org.z + 0.5f &&
+							   org.z >= feetSample.crustTopZ - 8.0f;
+	const float effFeetSubmersion = feetSubmerged
+		? Max( feetSample.submersionDepth, feetSample.surfaceZ - org.z )
+		: 0.0f;
+
+	sjFluidSample_t coatSample = ( effFeetSubmersion > 0.0f || feetSample.isBurning ) ? feetSample : eyeSample;
+	if( effFeetSubmersion > 0.0f )
+	{
+		coatSample.submersionDepth = Max( coatSample.submersionDepth, effFeetSubmersion );
+	}
+	SJ_FluidApplyEntityCoat( this, coatSample, gameLocal.time );
+
+	const float h = Max( 32.0f, physicsObj.GetBounds()[1].z - physicsObj.GetBounds()[0].z );
+	const sjFluidElement_t feetElem = ( feetSample.elementAtPoint != SJ_ELEM_NONE )
+		? feetSample.elementAtPoint
+		: ( ( feetSample.dominantElement != SJ_ELEM_NONE ) ? feetSample.dominantElement : feetSample.topElement );
+	const sjFluidElement_t hazardElem = ( feetElem == SJ_ELEM_SLIME || feetElem == SJ_ELEM_LAVA )
+		? feetElem
+		: ( ( eyeSample.elementAtPoint == SJ_ELEM_SLIME || eyeSample.elementAtPoint == SJ_ELEM_LAVA ) ? eyeSample.elementAtPoint : SJ_ELEM_NONE );
+
+	float dps = 0.0f;
+	if( hazardElem == SJ_ELEM_SLIME || hazardElem == SJ_ELEM_LAVA )
+	{
+		const sjFluidElementSpec_t& spec = SJ_FluidGetElementSpec( hazardElem );
+		if( effFeetSubmersion >= 0.75f * h || eyeSample.submersionDepth > 2.0f )
+		{
+			dps += spec.dpsHead;
+		}
+		else if( effFeetSubmersion >= 0.45f * h )
+		{
+			dps += spec.dpsWaist;
+		}
+		else if( effFeetSubmersion > 0.0f )
+		{
+			dps += spec.dpsFeet;
+		}
+	}
+	if( feetSample.isBurning || eyeSample.isBurning )
+	{
+		dps += 18.0f;
+	}
+	if( feetSample.isScaldingSteam || eyeSample.isScaldingSteam )
+	{
+		dps += Min( 12.0f, Max( feetSample.scaldDps, eyeSample.scaldDps ) );
+	}
+	if( feetSample.toxicDensity >= 0.35f || eyeSample.toxicDensity >= 0.35f )
+	{
+		dps += 6.0f;
+	}
+	if( feetSample.isElectricShocked || eyeSample.isElectricShocked )
+	{
+		dps += 25.0f;
+	}
+
+	const bool eyeSubmerged = ( eyeSample.submersionDepth > 2.0f );
+	const bool eyeInThickGas = ( !eyeSubmerged && ( eyeSample.smokeDensity >= 0.5f || eyeSample.toxicDensity >= 0.5f ) );
+	if( eyeSubmerged || eyeInThickGas )
+	{
+		if( subSinceMs < 0 )
+		{
+			subSinceMs = gameLocal.time;
+		}
+		float drownMs = 20000.0f;
+		if( eyeSubmerged )
+		{
+			const sjFluidElement_t eyeElem = ( eyeSample.elementAtPoint != SJ_ELEM_NONE )
+				? eyeSample.elementAtPoint
+				: ( ( eyeSample.topElement != SJ_ELEM_NONE ) ? eyeSample.topElement : SJ_ELEM_WATER );
+			drownMs = Max( 1000.0f, SJ_FluidGetElementSpec( eyeElem ).drownSec * 1000.0f );
+		}
+		else if( eyeSample.toxicDensity >= 0.5f )
+		{
+			drownMs = 12000.0f;
+		}
+		if( float( gameLocal.time - subSinceMs ) >= drownMs )
+		{
+			dps += 15.0f;
+		}
+	}
+	else
+	{
+		subSinceMs = -1;
+	}
+
+	if( dps > 0.0f )
+	{
+		const char* hazardDmgDef = "damage_fluidHazard";
+		const idDict* dmgDef = gameLocal.FindEntityDefDict( hazardDmgDef, false );
+		if( dmgDef == NULL )
+		{
+			hazardDmgDef = "damage_noair";
+			dmgDef = gameLocal.FindEntityDefDict( hazardDmgDef, false );
+		}
+		if( dmgDef == NULL )
+		{
+			hazardDmgDef = "damage_generic";
+			dmgDef = gameLocal.FindEntityDefDict( hazardDmgDef, false );
+		}
+		const float baseDmg = ( dmgDef != NULL ) ? Max( 1.0f, dmgDef->GetFloat( "damage", "1" ) ) : 1.0f;
+		const float intervalSec = ( lastMs > 0 ) ? idMath::ClampFloat( 0.1f, 2.0f, MS2SEC( gameLocal.time - lastMs ) ) : 0.25f;
+		const float dmgScale = ( dps * intervalSec ) / baseDmg;
+		if( dmgScale > 0.0f )
+		{
+			Damage( NULL, NULL, vec3_origin, hazardDmgDef, dmgScale, INVALID_JOINT );
+		}
+		lastMs = gameLocal.time;
+	}
+
+	// Trapped-walker shallow escape
+	if( aas != NULL && health > 0 && !AI_DEAD && move.moveType != MOVETYPE_FLY )
+	{
+		const float depthLimit = Min( 36.0f, 0.5f * h );
+		const bool inHazard = feetSample.isBurning ||
+							  ( effFeetSubmersion > 0.0f && ( feetSample.dominantElement == SJ_ELEM_LAVA || feetSample.dominantElement == SJ_ELEM_SLIME ) ) ||
+							  effFeetSubmersion > depthLimit;
+		const bool canReroute = ( move.moveCommand == MOVE_NONE ||
+								  move.moveStatus == MOVE_STATUS_DEST_UNREACHABLE ||
+								  move.moveStatus == MOVE_STATUS_DEST_NOT_FOUND ||
+								  AI_DEST_UNREACHABLE );
+		if( inHazard && canReroute )
+		{
+			auto scoreSample = []( const sjFluidSample_t& s ) -> float
+			{
+				float sc = s.submersionDepth;
+				if( s.isBurning ) sc += 500.0f;
+				if( s.dominantElement == SJ_ELEM_LAVA ) sc += 400.0f;
+				if( s.dominantElement == SJ_ELEM_SLIME ) sc += 200.0f;
+				return sc;
+			};
+			const float curScore = scoreSample( feetSample );
+			float bestScore = curScore;
+			idVec3 bestPos = org;
+			bool foundEscape = false;
+			const idBounds& aasBounds = physicsObj.GetBounds();
+			for( int k = 0; k < 8; ++k )
+			{
+				const float ang = float( k ) * ( idMath::PI * 0.25f );
+				float sSin = 0.0f, sCos = 0.0f;
+				idMath::SinCos( ang, sSin, sCos );
+				const idVec3 probe = org + idVec3( sCos * 64.0f, sSin * 64.0f, 4.0f );
+				if( aas->PointReachableAreaNum( probe, aasBounds, AREA_REACHABLE_WALK ) <= 0 )
+				{
+					continue;
+				}
+				sjFluidSample_t ps;
+				SJ_FluidSamplePoint( probe, ps );
+				const float sc = scoreSample( ps );
+				if( sc + 1.0f < bestScore )
+				{
+					trace_t tr;
+					gameLocal.clip.TracePoint( tr, org + idVec3( 0.0f, 0.0f, 24.0f ), probe + idVec3( 0.0f, 0.0f, 24.0f ), MASK_MONSTERSOLID, this );
+					if( tr.fraction >= 0.95f )
+					{
+						bestScore = sc;
+						bestPos = probe - idVec3( 0.0f, 0.0f, 4.0f );
+						foundEscape = true;
+					}
+				}
+			}
+			if( foundEscape )
+			{
+				MoveToPosition( bestPos );
+			}
+		}
+	}
+
+	lastMs = gameLocal.time;
+}
+
+/*
+=====================
 idAI::ThinkPresent
 
 Service hidden animation, update effects and presentation, and draw the health display.
@@ -1566,6 +1837,7 @@ Service hidden animation, update effects and presentation, and draw the health d
 */
 void idAI::ThinkPresent( int previousTime, int time )
 {
+	ThinkFluidHazards( previousTime, time );
 	if( fl.hidden && allowHiddenMovement )
 	{
 		// UpdateAnimation won't call frame commands when hidden, so call them here when we allow hidden movement

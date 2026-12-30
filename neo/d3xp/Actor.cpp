@@ -1704,6 +1704,11 @@ bool idActor::CanSee( idEntity* ent, bool useFov ) const
 
 	eye = GetEyePosition();
 
+	if( SJ_FluidHasAnyActiveOrWetState() && SJ_FluidLineOccludedBySmoke( eye, toPos, 32.0f ) )
+	{
+		return false;
+	}
+
 	gameLocal.aiStats.losTraces++;	//puncho - ai-harness: one line-of-sight trace per CanSee that gets this far (00-PLAN.md §2.1)
 	//puncho start - ai-combat (plans/ai-combat/00-PLAN.md §2.4): the trace share of perception, timed with ai_profile only
 	{

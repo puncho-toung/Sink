@@ -88,6 +88,7 @@ endif()
 set(MC_RENDERER_INCLUDES 
 	../../renderer/BinaryImage.h
 	../../renderer/Color/ColorSpace.h
+	../../renderer/DestructCooker.h
 	../../renderer/Emitter.h
 	../../renderer/FxVolume.h
 	../../renderer/Image.h
@@ -108,6 +109,7 @@ set(MC_RENDERER_SOURCES
 	../../renderer/BinaryImage.cpp
 	../../renderer/BinaryImage_M1.cpp
 	../../renderer/Color/ColorSpace.cpp
+	../../renderer/DestructCooker.cpp
 	../../renderer/DXT/DXTEncoder.cpp
 	../../renderer/DXT/DXTEncoder_SSE2.cpp
 	# TRACK J ( WP-J12c ): the normal maps rbdmap converts are packed as the engine's are ( the bake and its decoder )

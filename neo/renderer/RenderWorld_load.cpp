@@ -34,11 +34,14 @@ If you have questions concerning this license or the applicable additional terms
 extern idCVar r_bakeStaleGuard;
 #include "Model_local.h"
 #include "ProcCooker.h"
+#include "DestructCooker.h"
+#include "../idlib/MapFile.h"
 #include "../framework/BinaryContainer.h"
 #include "../framework/Prefetch.h"
 #include "../sound/snd_acousticfile.h"	//puncho - SB1b (R-SB1b-31): the SndStructure* helpers
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
@@ -85,6 +88,13 @@ void idRenderWorldLocal::FreeWorld()
 #if !defined( DMAP )
 	backEnd.SsrRtInvalidateWorld( this );
 #endif
+	// SJ4-A (C1-MAJOR-3): clear loaded BPRC 'DSTR' cache when freeing a map world
+	// (skip empty/GUI preview worlds, external bridges, and non-primary verification worlds).
+	if( mapName.Length() > 0 && mapName != "<FREED>" && !isExternalBridge &&
+		( tr.primaryWorld == NULL || tr.primaryWorld == this ) )
+	{
+		Destruct_ClearLoadedBprocObjects();
+	}
 	// this will free all the lightDefs and entityDefs
 	FreeDefs();
 	tightSpotBoundsState = -1;
@@ -2645,6 +2655,92 @@ void idRenderWorldLocal::FreeDefs()
 
 /*
 =================
+R_ParseProcDestructObjects
+
+SJ4-A (R1-m11): parses an optional text .proc 'destructObject { <ver> <byteSize> "<hex>"... }'
+block into raw DSTR section bytes and validated destructObject_t records.
+=================
+*/
+static void R_ParseProcDestructObjects( idLexer* src, idList<destructObject_t>& outObjects, std::vector<uint8_t>& outDstrBytes )
+{
+	outObjects.Clear();
+	outDstrBytes.clear();
+
+	src->ExpectTokenString( "{" );
+	const int ver = src->ParseInt();
+	const int byteSize = src->ParseInt();
+	if( ver != 1 || byteSize < 0 || byteSize > ( 64 << 20 ) )
+	{
+		src->Error( "R_ParseProcDestructObjects: invalid version %d or size %d", ver, byteSize );
+		return;
+	}
+
+	auto hexVal = []( char c ) -> int
+	{
+		if( c >= '0' && c <= '9' ) { return c - '0'; }
+		if( c >= 'a' && c <= 'f' ) { return 10 + ( c - 'a' ); }
+		if( c >= 'A' && c <= 'F' ) { return 10 + ( c - 'A' ); }
+		return -1;
+	};
+
+	outDstrBytes.reserve( ( size_t )byteSize );
+	idToken tok;
+	while( true )
+	{
+		if( !src->ReadToken( &tok ) )
+		{
+			src->Error( "R_ParseProcDestructObjects: unexpected EOF before '}'" );
+			return;
+		}
+		if( tok == "}" )
+		{
+			break;
+		}
+		if( tok.type != TT_STRING )
+		{
+			src->Error( "R_ParseProcDestructObjects: expected hex string chunk or '}', got '%s'", tok.c_str() );
+			return;
+		}
+		const int len = tok.Length();
+		if( ( len & 1 ) != 0 )
+		{
+			src->Error( "R_ParseProcDestructObjects: odd hex chunk length %d", len );
+			return;
+		}
+		for( int i = 0; i < len; i += 2 )
+		{
+			const int hi = hexVal( tok[i] );
+			const int lo = hexVal( tok[i + 1] );
+			if( hi < 0 || lo < 0 )
+			{
+				src->Error( "R_ParseProcDestructObjects: invalid hex digit in chunk" );
+				return;
+			}
+			outDstrBytes.push_back( uint8_t( ( hi << 4 ) | lo ) );
+		}
+	}
+
+	if( outDstrBytes.size() != ( size_t )byteSize )
+	{
+		src->Error( "R_ParseProcDestructObjects: decoded size %zu != declared %d", outDstrBytes.size(), byteSize );
+		outDstrBytes.clear();
+		return;
+	}
+
+	if( !outDstrBytes.empty() )
+	{
+		idStr dstrErr;
+		if( !Destruct_DeserializeDstrSection( outDstrBytes.data(), outDstrBytes.size(), outObjects, dstrErr ) )
+		{
+			src->Error( "R_ParseProcDestructObjects: invalid DSTR payload (%s)", dstrErr.c_str() );
+			outObjects.Clear();
+			outDstrBytes.clear();
+		}
+	}
+}
+
+/*
+=================
 idRenderWorldLocal::InitFromMap
 
 A NULL or empty name will make a world without a map model, which
@@ -2705,6 +2801,7 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 		idScopedLoadSpan freeSpan( SPAN_FREE_RW );
 		FreeWorld();
 	}
+	Destruct_ClearLoadedBprocObjects();
 
 	// see if we have a generated version of this
 	// versions: 1 BFG, 2 MOC data, 3 vertex colour (opaque white for a surface without), 4 the same
@@ -3176,6 +3273,8 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 			// Parse the file, buffering raw models so world-area classification knows numPortalAreas
 			// and matches dmap bit-for-bit even in the presence of impostor "_area<N>" inline entities.
 			std::vector<procRawModelInput_t> rawModels;
+			idList<destructObject_t> textProcDestructObjects;
+			std::vector<uint8_t> textProcDstrBytes;
 			while( 1 )
 			{
 				if( !src->ReadToken( &token ) )
@@ -3229,10 +3328,82 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 					continue;
 				}
 
+				if( token == "destructObject" )
+				{
+					R_ParseProcDestructObjects( src, textProcDestructObjects, textProcDstrBytes );
+					continue;
+				}
+
 				src->Error( "idRenderWorldLocal::InitFromMap: bad token \"%s\"", token.c_str() );
 			}
 
 			delete src;
+
+			// SJ4-A (R1-m11): preserve DSTR across ASCII .proc -> .bproc regeneration even when text .proc omits destructObject.
+			if( textProcDstrBytes.empty() )
+			{
+				idStrStatic< MAX_OSPATH > mapFileName = name;
+				mapFileName.SetFileExtension( ".map" );
+				bool hasFuncDestruct = false;
+				{
+					idFileLocal mapRaw( fileSystem->OpenFileReadMemory( mapFileName ) );
+					if( mapRaw != NULL )
+					{
+						int64 mapLen = 0;
+						const byte* mapPtr = mapRaw->GetMemoryBuffer( &mapLen );
+						std::vector<char> mapCopy;
+						if( mapPtr == NULL )
+						{
+							mapLen = mapRaw->Length64();
+							if( mapLen > 0 && mapLen <= ( int64 )( 128 << 20 ) )
+							{
+								mapCopy.resize( ( size_t )mapLen );
+								if( mapRaw->Read( mapCopy.data(), ( int )mapLen ) == ( int )mapLen )
+								{
+									mapPtr = reinterpret_cast<const byte*>( mapCopy.data() );
+								}
+							}
+						}
+						if( mapPtr != NULL && mapLen >= 13 )
+						{
+							const char* p = reinterpret_cast<const char*>( mapPtr );
+							const char* end = p + mapLen;
+							static constexpr char kNeedle[] = "func_destruct";
+							hasFuncDestruct = ( std::search(
+								p, end, kNeedle, kNeedle + 13,
+								[]( char a, char b ) { return std::tolower( ( unsigned char )a ) == std::tolower( ( unsigned char )b ); } ) != end );
+						}
+					}
+				}
+				if( hasFuncDestruct )
+				{
+					idMapFile mapFile;
+					if( mapFile.Parse( mapFileName.c_str() ) )
+					{
+						if( mapFile.GetNumEntities() > 0 )
+						{
+							idMapEntity* worldEnt = mapFile.GetEntity( 0 );
+							for( int e = 1; e < mapFile.GetNumEntities(); ++e )
+							{
+								idMapEntity* mapEnt = mapFile.GetEntity( e );
+								if( mapEnt != NULL &&
+									idStr::Icmp( mapEnt->epairs.GetString( "classname", "" ), "func_emissive" ) == 0 &&
+									mapEnt->GetNumPrimitives() > 0 )
+								{
+									mapEnt->MovePrimitivesTo( worldEnt );
+								}
+							}
+						}
+						Destruct_CookMap( &mapFile, textProcDestructObjects );
+						if( textProcDestructObjects.Num() > 0 &&
+							!Destruct_SerializeDstrSection( textProcDestructObjects, textProcDstrBytes ) )
+						{
+							common->Warning( "idRenderWorldLocal::InitFromMap: Destruct_SerializeDstrSection failed for %s", name );
+							textProcDstrBytes.clear();
+						}
+					}
+				}
+			}
 
 			{
 				const int areaLimit = Min( Max( numPortalAreas, 1 ), PROC_MAX_AREA_CHUNKS );
@@ -3425,6 +3596,7 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 					sab.bounds  = shareAreaBounds[ i ].bounds;
 					cacheView.shareAreaBounds.push_back( sab );
 				}
+				cacheView.dstrBytes = std::move( textProcDstrBytes );
 
 				const ID_TIME_T srcTs = writeFresh.hasSource ? writeFresh.sourceTimestamp : procFile->Timestamp();
 				const uint64_t srcLen = writeFresh.hasSource ? writeFresh.sourceLength : ( uint64_t )lexLen;
@@ -3436,6 +3608,12 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 					common->Warning( "idRenderWorldLocal::InitFromMap: failed writing %s (%s)",
 									 generatedFileName.c_str(), writeErr.c_str() );
 				}
+			}
+
+			if( textProcDestructObjects.Num() > 0 && !isExternalBridge &&
+				( tr.primaryWorld == NULL || tr.primaryWorld == this ) )
+			{
+				Destruct_SetLoadedBprocObjects( std::move( textProcDestructObjects ) );
 			}
 
 			//puncho - TC0: includes parsing, model finishing, and cache write.

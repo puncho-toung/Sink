@@ -31,8 +31,11 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "../Game_local.h"
+#include "../FluidSystem.h"
 #include "Clip_local.h"
 #include <cmath>
+
+constexpr int SJ_FLUID_CLIP_MASK = CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA | CONTENTS_BLOOD;
 
 //puncho start - WP-U0
 /*
@@ -3062,6 +3065,11 @@ int idClip::ContentsWithContext( clipQueryContext_t& ctx, const idVec3& start,
 		}
 	}
 
+	if( ( contentMask & SJ_FLUID_CLIP_MASK ) != 0 && ( contents & contentMask & SJ_FLUID_CLIP_MASK ) != ( contentMask & SJ_FLUID_CLIP_MASK ) )
+	{
+		contents |= SJ_FluidContentsAtBounds( traceBounds, contentMask );
+	}
+
 	return contents;
 }
 
@@ -3587,6 +3595,11 @@ int idClip::Contents( const idVec3& start, const idClipModel* mdl, const idMat3&
 		{
 			contents |= ( touch->contents & contentMask );
 		}
+	}
+
+	if( ( contentMask & SJ_FLUID_CLIP_MASK ) != 0 && ( contents & contentMask & SJ_FLUID_CLIP_MASK ) != ( contentMask & SJ_FLUID_CLIP_MASK ) )
+	{
+		contents |= SJ_FluidContentsAtBounds( traceBounds, contentMask );
 	}
 
 	EndQuery( queryStart );

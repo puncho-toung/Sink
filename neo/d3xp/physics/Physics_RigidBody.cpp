@@ -763,6 +763,58 @@ float idPhysics_RigidBody::GetMass( int id ) const
 	return mass;
 }
 
+void idPhysics_RigidBody::SetMassAndCenterOfMass( float newMass, const idVec3& newCenterOfMass, bool wake )
+{
+	const float safeMass = Max( 0.001f, newMass );
+	const idVec3 linVel = GetLinearVelocity();
+	const idVec3 angVel = GetAngularVelocity();
+	const idVec3 oldCom = centerOfMass;
+	if( this->mass > 0.0f )
+	{
+		inertiaTensor *= ( safeMass / this->mass );
+	}
+	inverseInertiaTensor = inertiaTensor.Inverse() * ( 1.0f / 6.0f );
+	this->mass = safeMass;
+	inverseMass = 1.0f / safeMass;
+	centerOfMass = newCenterOfMass;
+	const idVec3 comShiftWorld = ( newCenterOfMass - oldCom ) * current.i.orientation;
+	const idVec3 newLinVel = linVel + angVel.Cross( comShiftWorld );
+	current.i.linearMomentum = newLinVel * safeMass;
+	current.i.angularMomentum = ( sjBody ? 1.0f : 6.0f ) * SJAngularMomentum( angVel );
+	if( wake )
+	{
+		Activate();
+	}
+	else
+	{
+		SJChanged( 0 );
+	}
+}
+
+void idPhysics_RigidBody::SyncMassPropertiesOnly( float newMass, const idVec3& newCenterOfMass )
+{
+	const float safeMass = Max( 0.001f, newMass );
+	if( this->mass > 0.0f )
+	{
+		inertiaTensor *= ( safeMass / this->mass );
+	}
+	inverseInertiaTensor = inertiaTensor.Inverse() * ( 1.0f / 6.0f );
+	this->mass = safeMass;
+	inverseMass = 1.0f / safeMass;
+	centerOfMass = newCenterOfMass;
+	SJChanged( 0 );
+}
+
+void idPhysics_RigidBody::AddPassiveTorque( const idVec3& worldTorque )
+{
+	if( worldTorque == vec3_zero || IsAtRest() )
+	{
+		return;
+	}
+	current.externalTorque += worldTorque;
+	SJChanged( 0 );
+}
+
 // The stock integrator stores one sixth of the physical inverse.
 idVec3 idPhysics_RigidBody::SJAngularMomentum( const idVec3& velocity ) const
 {
@@ -839,7 +891,10 @@ void idPhysics_RigidBody::Rest()
 	current.atRest = gameLocal.time;
 	current.i.linearMomentum.Zero();
 	current.i.angularMomentum.Zero();
-	self->BecomeInactive( TH_PHYSICS );
+	if( self != NULL && self != gameLocal.world )
+	{
+		self->BecomeInactive( TH_PHYSICS );
+	}
 	// WP-AD5 / WP-AD9: notify dynamic obstacle overlay on rest transitions (filtered to idMoveable)
 	if( self != NULL && self->IsType( idMoveable::Type ) )
 	{
@@ -888,7 +943,10 @@ void idPhysics_RigidBody::Activate()
 	const bool wasAtRest = ( current.atRest >= 0 );
 	SJChanged( SJ_SLEEP );
 	current.atRest = -1;
-	self->BecomeActive( TH_PHYSICS );
+	if( self != NULL && self != gameLocal.world )
+	{
+		self->BecomeActive( TH_PHYSICS );
+	}
 	// WP-AD5 / WP-AD9: notify dynamic obstacle overlay only on rest->awake transitions (filtered to idMoveable)
 	if( !sjBody && wasAtRest && self != NULL && self->IsType( idMoveable::Type ) )
 	{
@@ -1637,9 +1695,8 @@ idPhysics_RigidBody::GetLinearVelocity
 */
 const idVec3& idPhysics_RigidBody::GetLinearVelocity( int id ) const
 {
-	static idVec3 curLinearVelocity;
-	curLinearVelocity = current.i.linearMomentum * inverseMass;
-	return curLinearVelocity;
+	cachedLinearVelocity = current.i.linearMomentum * inverseMass;
+	return cachedLinearVelocity;
 }
 
 /*
@@ -1649,13 +1706,12 @@ idPhysics_RigidBody::GetAngularVelocity
 */
 const idVec3& idPhysics_RigidBody::GetAngularVelocity( int id ) const
 {
-	static idVec3 curAngularVelocity;
 	idMat3 inverseWorldInertiaTensor;
 
 	inverseWorldInertiaTensor = current.i.orientation.Transpose() * inverseInertiaTensor * current.i.orientation;
 	if( sjBody ) inverseWorldInertiaTensor *= 6.0f;
-	curAngularVelocity = inverseWorldInertiaTensor * current.i.angularMomentum;
-	return curAngularVelocity;
+	cachedAngularVelocity = inverseWorldInertiaTensor * current.i.angularMomentum;
+	return cachedAngularVelocity;
 }
 
 /*

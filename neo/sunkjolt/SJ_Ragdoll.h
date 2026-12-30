@@ -92,7 +92,6 @@ struct sjRagdollCreate_t
 	unsigned contents = 0;
 	float toneDurationSec = 0.30f;
 	float jointDampingScale = 1.0f;
-	float settleTimeSec = 5.0f;
 	bool startSleeping = false;
 	unsigned numParts = 0;
 	const sjRagdollPartPose_t* initialPoses = nullptr;

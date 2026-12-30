@@ -29,6 +29,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "RenderCommon.h"
 #include "Model_local.h"
 #include "ProcCooker.h"
+#include "DestructCooker.h"
 #include "../framework/BinaryContainer.h"
 
 #include <climits>
@@ -813,6 +814,11 @@ bool idRenderWorldLocal::LoadUbcProcFromFile( idFile* file,
 	outRecipeMismatch = false;
 	outWasZeroCopy    = false;
 
+	if( registerModels )
+	{
+		Destruct_ClearLoadedBprocObjects();
+	}
+
 	const char* label = ( debugPath != NULL ) ? debugPath : "<memory>";
 	if( file == NULL )
 	{
@@ -1018,7 +1024,7 @@ bool idRenderWorldLocal::LoadUbcProcFromFile( idFile* file,
 		matNames[ i ] = reinterpret_cast<const char*>( strtPtr + diskMats[ i ].nameOffset );
 	}
 
-	// 4b. Validate optional WP-SL5 'SHRL' section & verify container contentHash64
+	// 4b. Validate optional WP-SL5 'SHRL' & SJ4-A 'DSTR' sections & verify container contentHash64
 	const int shrlSecIdx = reader.FindSection( BPRC_SEC_SHRL );
 	const bool flagShrl  = ( hdr.assetFlags & BPRC_ASSET_FLAG_HAS_SHARELOCK ) != 0u;
 	if( ( shrlSecIdx >= 0 ) != flagShrl )
@@ -1028,15 +1034,26 @@ bool idRenderWorldLocal::LoadUbcProcFromFile( idFile* file,
 		return false;
 	}
 
+	const int dstrSecIdx = reader.FindSection( BPRC_SEC_DSTR );
+	const bool flagDstr  = ( hdr.assetFlags & BPRC_ASSET_FLAG_HAS_DESTRUCT ) != 0u;
+	if( ( dstrSecIdx >= 0 ) != flagDstr )
+	{
+		common->Warning( "LoadUbcProcFromFile(%s): DSTR section presence (%d) disagrees with BPRC_ASSET_FLAG_HAS_DESTRUCT (%d)",
+						 label, ( dstrSecIdx >= 0 ) ? 1 : 0, flagDstr ? 1 : 0 );
+		return false;
+	}
+
 	bprocShrlHead_t shrlHead;
 	std::memset( &shrlHead, 0, sizeof( shrlHead ) );
 	std::vector<procShareChunk_t>      parsedShareChunks;
 	std::vector<procSharePlace_t>      parsedSharePlaces;
 	std::vector<procShareAreaBounds_t> parsedShareAreaBounds;
+	std::vector<const char*>           chunkNamePtrs;
+	const bprocDiskSharePlace_t*       diskShrlPlaces = NULL;
+	const bprocDiskShareAreaBounds_t*  diskShrlBounds = NULL;
 
 	const uint64_t baseCompileId = Proc_ComputeStructureCompileId( head.numPortalAreas, diskPortals,
 																   head.numInterAreaPortals, diskNodes, head.numAreaNodes );
-	uint64_t expectedContentHash = baseCompileId;
 	if( shrlSecIdx >= 0 )
 	{
 		uint64_t shrlSize = 0;
@@ -1055,21 +1072,44 @@ bool idRenderWorldLocal::LoadUbcProcFromFile( idFile* file,
 							 label, ( unsigned int )reader.GetSection( shrlSecIdx ).elemCount, ( unsigned int )shrlHead.numPlaces );
 			return false;
 		}
-		std::vector<const char*> chunkNamePtrs( parsedShareChunks.size(), NULL );
+		chunkNamePtrs.resize( parsedShareChunks.size(), NULL );
 		for( size_t i = 0; i < parsedShareChunks.size(); ++i )
 		{
 			chunkNamePtrs[ i ] = parsedShareChunks[ i ].modelName.c_str();
 		}
 		const uint64_t placesOff = sizeof( bprocShrlHead_t ) + ( uint64_t )shrlHead.numChunks * sizeof( bprocStringRef_t );
 		const uint64_t boundsOff = placesOff + ( uint64_t )shrlHead.numPlaces * sizeof( bprocDiskSharePlace_t );
-		const bprocDiskSharePlace_t* diskShrlPlaces = reinterpret_cast<const bprocDiskSharePlace_t*>( shrlPtr + placesOff );
-		const bprocDiskShareAreaBounds_t* diskShrlBounds = ( shrlHead.numAreaBounds > 0u )
+		diskShrlPlaces = reinterpret_cast<const bprocDiskSharePlace_t*>( shrlPtr + placesOff );
+		diskShrlBounds = ( shrlHead.numAreaBounds > 0u )
 			? reinterpret_cast<const bprocDiskShareAreaBounds_t*>( shrlPtr + boundsOff )
 			: NULL;
-		expectedContentHash = Proc_ComputeBprocContentHash64( baseCompileId, true, &shrlHead,
-															  chunkNamePtrs.empty() ? NULL : chunkNamePtrs.data(),
-															  diskShrlPlaces, diskShrlBounds );
 	}
+
+	idList<destructObject_t> parsedDestructObjects;
+	uint64_t dstrSize = 0;
+	const byte* dstrPtr = NULL;
+	if( dstrSecIdx >= 0 )
+	{
+		dstrPtr = reader.GetSectionPtr( dstrSecIdx, &dstrSize );
+		idStr dstrErr;
+		if( !Destruct_DeserializeDstrSection( dstrPtr, ( size_t )dstrSize, parsedDestructObjects, dstrErr ) )
+		{
+			common->Warning( "LoadUbcProcFromFile(%s): %s", label, dstrErr.c_str() );
+			return false;
+		}
+		if( reader.GetSection( dstrSecIdx ).elemCount != ( uint32_t )parsedDestructObjects.Num() )
+		{
+			common->Warning( "LoadUbcProcFromFile(%s): DSTR elemCount %u != numObjects %d",
+							 label, ( unsigned int )reader.GetSection( dstrSecIdx ).elemCount, parsedDestructObjects.Num() );
+			return false;
+		}
+	}
+
+	const uint64_t expectedContentHash = Proc_ComputeBprocContentHash64( baseCompileId, shrlSecIdx >= 0,
+																		 ( shrlSecIdx >= 0 ) ? &shrlHead : NULL,
+																		 chunkNamePtrs.empty() ? NULL : chunkNamePtrs.data(),
+																		 diskShrlPlaces, diskShrlBounds,
+																		 dstrPtr, ( size_t )dstrSize );
 
 	if( ( hdr.containerFlags & UBC_FLAG_HAS_CONTENT_HASH ) == 0u || hdr.contentHash64 != expectedContentHash )
 	{
@@ -1884,6 +1924,11 @@ bool idRenderWorldLocal::LoadUbcProcFromFile( idFile* file,
 			shareAreaBounds[ ( int )i ].areaNum = parsedShareAreaBounds[ i ].areaNum;
 			shareAreaBounds[ ( int )i ].bounds  = parsedShareAreaBounds[ i ].bounds;
 		}
+	}
+
+	if( registerModels )
+	{
+		Destruct_SetLoadedBprocObjects( std::move( parsedDestructObjects ) );
 	}
 
 	mapName      = ( inMapName != NULL ) ? inMapName : "";

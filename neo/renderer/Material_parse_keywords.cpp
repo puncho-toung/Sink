@@ -2486,6 +2486,43 @@ void idMaterial::ParseMaterial( idLexer& src )
 			continue;
 		}
 		// ---- END WP-RR9 ----
+		// ---- SJ4-B (FL7-G): Dry surface fuel material classification (`fuel <kind>`) ----
+		else if( !token.Icmp( "fuel" ) )
+		{
+			idToken kindTok;
+			if( !src.ReadTokenOnLine( &kindTok ) )
+			{
+				surfaceFuelKind = SURF_FUEL_OIL;
+			}
+			else if( !kindTok.Icmp( "none" ) || !kindTok.Icmp( "0" ) )
+			{
+				surfaceFuelKind = SURF_FUEL_NONE;
+			}
+			else if( !kindTok.Icmp( "oil" ) || !kindTok.Icmp( "grease" ) || !kindTok.Icmp( "petrol" ) || !kindTok.Icmp( "gasoline" ) )
+			{
+				surfaceFuelKind = SURF_FUEL_OIL;
+			}
+			else if( !kindTok.Icmp( "chemical" ) || !kindTok.Icmp( "slime" ) || !kindTok.Icmp( "solvent" ) || !kindTok.Icmp( "alcohol" ) )
+			{
+				surfaceFuelKind = SURF_FUEL_CHEMICAL;
+			}
+			else if( !kindTok.Icmp( "tar" ) || !kindTok.Icmp( "pitch" ) || !kindTok.Icmp( "asphalt" ) )
+			{
+				surfaceFuelKind = SURF_FUEL_TAR;
+			}
+			else if( !kindTok.Icmp( "wood" ) || !kindTok.Icmp( "paper" ) || !kindTok.Icmp( "cloth" ) )
+			{
+				surfaceFuelKind = SURF_FUEL_WOOD;
+			}
+			else
+			{
+				common->Warning( "unknown fuel kind '%s' in material '%s', defaulting to oil", kindTok.c_str(), GetName() );
+				surfaceFuelKind = SURF_FUEL_OIL;
+			}
+			DrainMaterialLineWarnTrailing( src, GetName(), "fuel" );
+			continue;
+		}
+		// ---- END SJ4-B ----
 		else
 		{
 			common->Warning( "unknown general material parameter '%s' in '%s'", token.c_str(), GetName() );

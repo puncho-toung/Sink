@@ -217,6 +217,9 @@ public:
 	virtual int					GetNumPropHullVerts() const;
 	virtual const idVec2*		GetPropHullVerts() const;
 	virtual int					GatherPropObstaclesInBounds( const idBounds& bounds, int* outPropIds, int maxProps ) const;
+	// SJ4-B FL4-A2: Dynamic fluid depth/hazard veto overlay
+	virtual void				ServiceFluidAreaVetoes( int gameTimeMs, bool immediate = false );
+	virtual int					GetNumFluidVetoedAreas() const;
 
 	//puncho start - Phase 2C K5.3: the AAS visualizer ( AAS_vis.cpp; nothing of it in a retail build )
 	idAASFile*					GetFile() const { return file; }
@@ -261,6 +264,22 @@ private:	// routing data
 	idList<uint16, TAG_AAS>		reachDisableCount;
 	idList<uint64, TAG_AAS>		disabledReachBits;
 	int							activeBlockedReaches;
+	// SJ4-B FL4-A2: Per-area fluid veto hysteresis state
+	struct fluidScannedBody_t
+	{
+		uint32					bodyId;
+		uint32					generation;
+		idBounds				worldBounds;
+	};
+	idList<uint8, TAG_AAS>		fluidAreaVetoed;
+	idList<int, TAG_AAS>		fluidAreaLastToggleMs;
+	idList<int, TAG_AAS>		fluidCandidateAreas;
+	idList<int, TAG_AAS>		fluidActiveVetoList;
+	idList<fluidScannedBody_t, TAG_AAS> fluidScannedSleepingBodies;
+	int							fluidNextScanCursor = 1;
+	int							fluidProbeCursor = 0;
+	int							fluidLastServiceMs = -1000;
+	int							numFluidVetoedAreas = 0;
 	// WP-AD3: Legacy-mode (aas_flatReach 0) lookup tables (populated ONLY when !file->HasFlatReach())
 	idList<uint32, TAG_AAS>		legacyAreaReachOffset;
 	idList<idReachability*, TAG_AAS> legacyReachById;

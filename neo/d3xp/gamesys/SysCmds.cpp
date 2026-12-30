@@ -3961,6 +3961,10 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "sj_scaleTest",			Cmd_SJScaleTest_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"sj_scaleTest [count]: SinkX M5 scale/settle/blast/idle/cleanup benchmark for 16..500 sunkJolt moveables" );
 	cmdSystem->AddCommand( "sj_weaponImpulseTest",	Cmd_SJWeaponImpulseTest_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"self-test for unified weapon impulse resolution, rigid caps, ragdoll wake/distribution, live-AI guard, and RadiusPush dedup" );
 	cmdSystem->AddCommand( "sj_ragdollTest",		Cmd_SJRagdollTest_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"self-test for Phase R1 Jolt/AF ragdoll backend selection, velocity handoff, corpse pose capture, and weapon wake" );
+	cmdSystem->AddCommand( "sj_destructTest",		Cmd_SJDestructTest_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"SJ4-A breakable containment self-test (DQ5/DQ6/supported/apertures/dynamic vessel)" );
+	cmdSystem->AddCommand( "fluid_stats",			Cmd_SJFluidStats_f,			CMD_FL_GAME,				"SJ4-B live 16u fluid, body, fire, and gas telemetry" );
+	cmdSystem->AddCommand( "sj_fluidTest",			Cmd_SJFluidTest_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"SJ4-B fluid FS1-FS14 gate tests and live map breakable-dam + buoyancy + AAS integration test" );
+	cmdSystem->AddCommand( "sj_containerTest",		Cmd_SJContainerTest_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"SJ4-C container slosh/spill/fill/shatter/puzzle tests + M2-D snapshot parity" );
 	cmdSystem->AddCommand( "ad9MemReport",			Cmd_AD9MemReport_f,			CMD_FL_GAME,				"Gate AD9-3 / OD-8 memory, AAS, entity/AI, and sunkJolt step timing report" );
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );
 	cmdSystem->AddCommand( "weaponSplat",			Cmd_WeaponSplat_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"projects a blood splat on the player weapon" );

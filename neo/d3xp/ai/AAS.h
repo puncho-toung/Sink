@@ -260,6 +260,9 @@ public:
 	virtual int					GetNumPropHullVerts() const = 0;
 	virtual const idVec2*		GetPropHullVerts() const = 0;
 	virtual int					GatherPropObstaclesInBounds( const idBounds& bounds, int* outPropIds, int maxProps ) const = 0;
+	// SJ4-B FL4-A2: Dynamic fluid depth/hazard veto overlay (reachDisableCount, zero SwitchOff)
+	virtual void				ServiceFluidAreaVetoes( int gameTimeMs, bool immediate = false ) = 0;
+	virtual int					GetNumFluidVetoedAreas() const = 0;
 };
 
 #if !defined( ID_RETAIL )

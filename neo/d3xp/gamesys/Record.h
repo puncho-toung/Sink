@@ -31,7 +31,7 @@
 
 class idEntity;
 
-// section ids are never reused; 6 - 63 are reserved for MP-D1's conversions
+// section ids are never reused; 9 - 63 are reserved for MP-D1's conversions
 enum recordSectionId_t
 {
 	RECORD_SECTION_ENTITY			= 1,	// ENTITY_SCHEMA's R rows (Entity.h)
@@ -39,7 +39,10 @@ enum recordSectionId_t
 	RECORD_SECTION_DAMAGABLE		= 3,	// DAMAGABLE_RECORD_SCHEMA (Misc.h)
 	RECORD_SECTION_AI				= 4,	// AI_SCHEMA's R rows (ai/AI.h); an idCorpse writes it too
 	RECORD_SECTION_ELEVATOR			= 5,	// ELEVATOR_SCHEMA's R rows (Mover.h)
-	RECORD_SECTION_LAST				= RECORD_SECTION_ELEVATOR,	// the highest id in use; the ids up to it are all in use
+	RECORD_SECTION_FLUID_CONTAINER	= 6,	// FLUID_CONTAINER_RECORD_SCHEMA (FluidContainer.h)
+	RECORD_SECTION_FLUID_SCALE		= 7,	// FLUID_SCALE_RECORD_SCHEMA (FluidContainer.h)
+	RECORD_SECTION_FLUID_GOAL		= 8,	// FLUID_GOAL_RECORD_SCHEMA (FluidContainer.h)
+	RECORD_SECTION_LAST				= RECORD_SECTION_FLUID_GOAL,	// the highest id in use; the ids up to it are all in use
 	RECORD_SECTION_IDS				= 64
 };
 
@@ -49,6 +52,9 @@ static const int RECORD_VERSION_MOVER_BINARY	= 1;
 static const int RECORD_VERSION_DAMAGABLE		= 1;
 static const int RECORD_VERSION_AI				= 1;
 static const int RECORD_VERSION_ELEVATOR		= 1;
+static const int RECORD_VERSION_FLUID_CONTAINER	= 1;
+static const int RECORD_VERSION_FLUID_SCALE		= 1;
+static const int RECORD_VERSION_FLUID_GOAL		= 1;
 
 // an authored entry's flags; a created entry's are 0
 static const int RECORD_ENTRY_REMOVED			= BIT( 0 );

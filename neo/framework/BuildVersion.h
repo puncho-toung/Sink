@@ -69,7 +69,11 @@ const int BUILD_NUMBER_SAVE_VERSION_EMIT_TEXTURE = 1435; // TRACK J ( WP-J26 ): 
 const int BUILD_NUMBER_SAVE_VERSION_MEDIA_FX_VOLUMES = 1436; // MD13: idMediaVolume snapshot keys widened (shape 2b, edgeType 3b, +3 bools) and idFxVolume class added (snapshot + save); saves from 1433..1435 still load
 const int BUILD_NUMBER_SAVE_VERSION_SUNKJOLT = 1437; // SJ2: sunkJolt rigid-body save state (saves from 1433..1436 still load)
 const int BUILD_NUMBER_SAVE_VERSION_RAGDOLL = 1438; // R0/R1: idPhysics_AF calmTime + Jolt MotionProperties mSleepProfile/mActiveTime (saves from 1433..1437 still load)
-const int BUILD_NUMBER = BUILD_NUMBER_SAVE_VERSION_RAGDOLL;
+const int BUILD_NUMBER_SAVE_VERSION_DESTRUCT = 1439; // SJ4-A: func_destruct, idDestructPiece, fluid apertures & compound masks (saves from 1433..1438 still load)
+const int BUILD_NUMBER_SAVE_VERSION_FLUID = 1440; // SJ4-B: 16u layered fluids, connected water bodies, reactions, fuel fire & ceiling gas (saves from 1433..1439 still load)
+const int BUILD_NUMBER_SAVE_VERSION_CONTAINER = 1441; // SJ4-C: idFluidContainer slosh/spill/fill, puzzle triggers & spill parcels (saves from 1433..1440 still load)
+const int BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V5 = 1442; // SJ4-R: Jolt v5 buoyancy sleep state, adapter fluid wake state & surface-fuel persistence (saves from 1433..1441 still load)
+const int BUILD_NUMBER = BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V5;
 const int BUILD_NUMBER_MINOR = 0;
 
 //puncho start - DL3g (R-DL-5): the mixer build's save wire, MD13 as WP-DL applies it. The distance law's tagged sound

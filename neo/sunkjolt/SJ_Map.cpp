@@ -37,6 +37,7 @@ struct sjMap_t
 
 	~sjMap_t()
 	{
+		entities.SetFluidQueryCallback( world.physics, nullptr, nullptr );
 		entities.ClearRagdolls( world.physics );
 	}
 };
@@ -109,6 +110,7 @@ bool SJ_FreeMap()
 	std::lock_guard<std::mutex> guard( owner );
 	idSJFloatScope fp;
 	if ( !active ) return true;
+	active->entities.SetFluidQueryCallback( active->world.physics, nullptr, nullptr );
 	active->entities.ClearRagdolls( active->world.physics );
 	auto runtime = std::move( active->runtime );
 	active.reset();
@@ -232,6 +234,16 @@ bool SJ_ModelCollider( unsigned map, const sjMapInput_t& input, sjShapeRef_t& sh
 	error = "stale collider map";
 	return active && active->stats.generation == map &&
 		active->entities.Model( input, active->runtime->Jobs(), shape.index, error );
+}
+
+bool SJ_CompoundCollider( unsigned map, const sjCompoundPart_t* parts, unsigned numParts, sjShapeRef_t& shape, const char*& error )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	shape = { map, 0 };
+	error = "stale collider map";
+	return active && active->stats.generation == map &&
+		active->entities.Compound( map, parts, numParts, shape.index, error );
 }
 
 sjUpdateResult_t SJ_UpdateColliders( unsigned map, const sjColliderEdit_t* edits, unsigned count, float hz, const char*& error )
@@ -519,5 +531,25 @@ void SJ_SetRagdollSettleTime( unsigned map, float settleTimeSec )
 	{
 		settings.mSJRagdollSettleTime = clamped;
 		active->world.physics.SetPhysicsSettings( settings );
+	}
+}
+
+void SJ_SetFluidQueryCallback( unsigned map, sjFluidQueryFn_t fn, void* user )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	if ( active && active->stats.generation == map )
+	{
+		active->entities.SetFluidQueryCallback( active->world.physics, fn, user );
+	}
+}
+
+void SJ_SeedFluidSleepState( unsigned map )
+{
+	std::lock_guard<std::mutex> guard( owner );
+	idSJFloatScope fp;
+	if ( active && active->stats.generation == map )
+	{
+		active->entities.SeedFluidSleepState( active->world.physics );
 	}
 }

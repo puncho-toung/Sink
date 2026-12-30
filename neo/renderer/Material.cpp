@@ -101,6 +101,7 @@ void idMaterial::CommonInit()
 	dmapArgs.Clear();
 	contentFlags = CONTENTS_SOLID;
 	surfaceFlags = SURFTYPE_NONE;
+	surfaceFuelKind = SURF_FUEL_NONE;
 	materialFlags = 0;
 	forwardTag = 0;
 	sort = SS_BAD;

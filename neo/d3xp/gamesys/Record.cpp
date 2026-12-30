@@ -1,6 +1,7 @@
 #include "precompiled.h"
 #pragma hdrstop
 #include "../Game_local.h"
+#include "../FluidContainer.h"
 #include "Schema.h"
 #include "Record.h"
 
@@ -725,11 +726,17 @@ static const char* const moverBinaryRecordNames[] = { MOVER_BINARY_SCHEMA( SCHEM
 static const char* const damagableRecordNames[] = { DAMAGABLE_RECORD_SCHEMA( SCHEMA_RECORD_NAME, _ ) };
 static const char* const aiRecordNames[] = { AI_SCHEMA( SCHEMA_RECORD_NAME, _ ) };
 static const char* const elevatorRecordNames[] = { ELEVATOR_SCHEMA( SCHEMA_RECORD_NAME, _ ) };
+static const char* const fluidContainerRecordNames[] = { FLUID_CONTAINER_RECORD_SCHEMA( SCHEMA_RECORD_NAME, _ ) };
+static const char* const fluidScaleRecordNames[] = { FLUID_SCALE_RECORD_SCHEMA( SCHEMA_RECORD_NAME, _ ) };
+static const char* const fluidGoalRecordNames[] = { FLUID_GOAL_RECORD_SCHEMA( SCHEMA_RECORD_NAME, _ ) };
 verify_array_size( entityRecordNames, idEntity::ENTITY_RECORD_FIELDS );
 verify_array_size( moverBinaryRecordNames, idMover_Binary::MOVER_BINARY_RECORD_FIELDS );
 verify_array_size( damagableRecordNames, idDamagable::DAMAGABLE_RECORD_FIELDS );
 verify_array_size( aiRecordNames, idAI::AI_RECORD_FIELDS );
 verify_array_size( elevatorRecordNames, idElevator::ELEVATOR_RECORD_FIELDS );
+verify_array_size( fluidContainerRecordNames, idFluidContainer::FLUID_CONTAINER_RECORD_FIELDS );
+verify_array_size( fluidScaleRecordNames, idFuncFluidScale::FLUID_SCALE_RECORD_FIELDS );
+verify_array_size( fluidGoalRecordNames, idInfoFluidGoal::FLUID_GOAL_RECORD_FIELDS );
 
 struct recordSectionInfo_t
 {
@@ -750,6 +757,9 @@ static const recordSectionInfo_t recordSections[] =
 	{ RECORD_SECTION_DAMAGABLE, RECORD_VERSION_DAMAGABLE, idDamagable::DAMAGABLE_RECORD_FIELDS, idDamagable::CheckRecordSection, &idDamagable::Type, NULL, "damagable", damagableRecordNames },
 	{ RECORD_SECTION_AI, RECORD_VERSION_AI, idAI::AI_RECORD_FIELDS, idCorpse::CheckRecordSection, &idAI::Type, &idCorpse::Type, "ai", aiRecordNames },
 	{ RECORD_SECTION_ELEVATOR, RECORD_VERSION_ELEVATOR, idElevator::ELEVATOR_RECORD_FIELDS, idElevator::CheckRecordSection, &idElevator::Type, NULL, "elevator", elevatorRecordNames },
+	{ RECORD_SECTION_FLUID_CONTAINER, RECORD_VERSION_FLUID_CONTAINER, idFluidContainer::FLUID_CONTAINER_RECORD_FIELDS, idFluidContainer::CheckRecordSection, &idFluidContainer::Type, NULL, "fluidContainer", fluidContainerRecordNames },
+	{ RECORD_SECTION_FLUID_SCALE, RECORD_VERSION_FLUID_SCALE, idFuncFluidScale::FLUID_SCALE_RECORD_FIELDS, idFuncFluidScale::CheckRecordSection, &idFuncFluidScale::Type, NULL, "fluidScale", fluidScaleRecordNames },
+	{ RECORD_SECTION_FLUID_GOAL, RECORD_VERSION_FLUID_GOAL, idInfoFluidGoal::FLUID_GOAL_RECORD_FIELDS, idInfoFluidGoal::CheckRecordSection, &idInfoFluidGoal::Type, NULL, "fluidGoal", fluidGoalRecordNames },
 };
 static const int NUM_RECORD_SECTIONS = ARRAY_COUNT( recordSections );
 compile_time_assert( NUM_RECORD_SECTIONS == RECORD_SECTION_LAST );

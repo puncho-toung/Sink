@@ -416,6 +416,7 @@ idPhysics_SJRagdoll::idPhysics_SJRagdoll
 */
 idPhysics_SJRagdoll::idPhysics_SJRagdoll()
 {
+	backingAFPhysics = NULL;
 	mapGeneration = 0;
 	ragdollHandle = 0;
 	numParts = 0;
@@ -518,6 +519,7 @@ void idPhysics_SJRagdoll::Shutdown()
 	numParts = 0;
 	clipEnabled = false;
 	dirtyForSave = false;
+	backingAFPhysics = NULL;
 }
 
 /*
@@ -1295,7 +1297,6 @@ bool idPhysics_SJRagdoll::InitFromAF( idEntity* ent, const idDeclAF* file, const
 	create.contents = unsigned( combinedContents );
 	create.toneDurationSec = Max( 0.0f, sj_ragdollToneTime.GetFloat() );
 	create.jointDampingScale = Max( 0.0f, sj_ragdollJointDamping.GetFloat() );
-	create.settleTimeSec = Max( 0.1f, sj_ragdollSettleTime.GetFloat() );
 	create.startSleeping = startSleeping;
 	create.numParts = unsigned( numBodies );
 	create.initialPoses = initialPoses;
@@ -1334,6 +1335,7 @@ bool idPhysics_SJRagdoll::InitFromAF( idEntity* ent, const idDeclAF* file, const
 	}
 
 	self = ent;
+	backingAFPhysics = const_cast<idPhysics_AF*>( &afPhys );
 	clipMask = combinedMask;
 	mapGeneration = gen;
 	ragdollHandle = handle;
@@ -1557,7 +1559,11 @@ idPhysics_SJRagdoll::SyncToAFPhysics
 */
 void idPhysics_SJRagdoll::SyncToAFPhysics( idPhysics_AF& dst ) const
 {
-	if( !dirtyForSave || numParts <= 0 )
+	if( numParts <= 0 )
+	{
+		return;
+	}
+	if( !dirtyForSave && &dst == backingAFPhysics && dst.GetNumBodies() == numParts )
 	{
 		return;
 	}
@@ -1584,6 +1590,10 @@ void idPhysics_SJRagdoll::SyncToAFPhysics( idPhysics_AF& dst ) const
 			cm->SetPosition( origins[i], axes[i] );
 			cm->SetContents( contents[i] );
 		}
+	}
+	if( &dst == backingAFPhysics )
+	{
+		const_cast<idPhysics_SJRagdoll*>( this )->dirtyForSave = false;
 	}
 }
 
@@ -2608,6 +2618,163 @@ void idPhysics_SJRagdoll::LinkClip()
 		{
 			SJ_RelinkRagdollClip( clipModels[i], self, i, origins[i], axes[i] );
 		}
+	}
+}
+
+namespace
+{
+const float	SJ_AF_VELOCITY_MAX				= 16000.0f;
+const int	SJ_AF_VELOCITY_TOTAL_BITS		= 16;
+const int	AF_VELOCITY_EXPONENT_BITS		= idMath::BitsForInteger( idMath::BitsForFloat( SJ_AF_VELOCITY_MAX ) ) + 1;
+const int	AF_VELOCITY_MANTISSA_BITS		= SJ_AF_VELOCITY_TOTAL_BITS - 1 - AF_VELOCITY_EXPONENT_BITS;
+
+void WriteAFBodyPState_WorldAxis( idBitMsg& msg, const AFBodyPState_t& s )
+{
+	const idCQuat quat = s.worldAxis.ToCQuat();
+	msg.WriteFloat( quat.x );
+	msg.WriteFloat( quat.y );
+	msg.WriteFloat( quat.z );
+}
+
+void ReadAFBodyPState_WorldAxis( const idBitMsg& msg, AFBodyPState_t& s )
+{
+	idCQuat quat;
+	quat.x = msg.ReadFloat();
+	quat.y = msg.ReadFloat();
+	quat.z = msg.ReadFloat();
+	s.worldAxis = quat.ToMat3();
+}
+} // anonymous namespace
+
+/*
+================
+idPhysics_SJRagdoll::WriteToSnapshot
+================
+*/
+void idPhysics_SJRagdoll::WriteToSnapshot( idBitMsg& msg ) const
+{
+	AFPState_t afState{};
+	afState.atRest = atRest ? ( ( restStartTime >= 0 ) ? restStartTime : 0 ) : -1;
+	afState.noMoveTime = 0.0f;
+	afState.activateTime = activeTime;
+	if( backingAFPhysics != NULL )
+	{
+		afState.pushVelocity.SubVec3( 0 ) = backingAFPhysics->GetPushedLinearVelocity( 0 );
+		afState.pushVelocity.SubVec3( 1 ) = backingAFPhysics->GetPushedAngularVelocity( 0 );
+	}
+	AF_PSTATE_SCHEMA( SCHEMA_WRITE, afState )
+
+	const int bodyCount = idMath::ClampInt( 0, 255, numParts );
+	msg.WriteByte( bodyCount );
+
+	for( int i = 0; i < bodyCount; ++i )
+	{
+		AFBodyPState_t bodyState{};
+		bodyState.worldOrigin = origins[i];
+		bodyState.worldAxis = axes[i];
+		bodyState.spatialVelocity.SubVec3( 0 ) = linearVels[i];
+		bodyState.spatialVelocity.SubVec3( 1 ) = angularVels[i];
+		AF_BODY_PSTATE_SCHEMA( SCHEMA_WRITE, bodyState )
+	}
+}
+
+/*
+================
+idPhysics_SJRagdoll::ReadFromSnapshot
+================
+*/
+void idPhysics_SJRagdoll::ReadFromSnapshot( const idBitMsg& msg )
+{
+	AFPState_t afState{};
+	AF_PSTATE_SCHEMA( SCHEMA_READ, afState )
+
+	const int count = msg.ReadByte();
+	atRest = ( afState.atRest >= 0 );
+	restStartTime = atRest ? afState.atRest : -1;
+	activeTime = ( std::isfinite( afState.activateTime ) && afState.activateTime >= 0.0f ) ? afState.activateTime : 0.0f;
+
+	const int copyCount = Min( numParts, count );
+	for( int i = 0; i < count; ++i )
+	{
+		AFBodyPState_t bodyState{};
+		AF_BODY_PSTATE_SCHEMA( SCHEMA_READ, bodyState )
+		if( i < copyCount )
+		{
+			if( IsFiniteVec3( bodyState.worldOrigin ) )
+			{
+				origins[i] = bodyState.worldOrigin;
+			}
+			axes[i] = SanitizeAxis( bodyState.worldAxis );
+			const idVec3 newLin = bodyState.spatialVelocity.SubVec3( 0 );
+			const idVec3 newAng = bodyState.spatialVelocity.SubVec3( 1 );
+			linearVels[i] = IsFiniteVec3( newLin ) ? newLin : vec3_zero;
+			angularVels[i] = IsFiniteVec3( newAng ) ? newAng : vec3_zero;
+
+			if( clipModels[i] != NULL )
+			{
+				if( clipEnabled && self != NULL )
+				{
+					SJ_RelinkRagdollClip( clipModels[i], self, i, origins[i], axes[i] );
+				}
+				else
+				{
+					clipModels[i]->SetPosition( origins[i], axes[i] );
+				}
+			}
+			if( backingAFPhysics != NULL && i < backingAFPhysics->GetNumBodies() )
+			{
+				idAFBody* afBody = backingAFPhysics->GetBody( i );
+				if( afBody != NULL )
+				{
+					afBody->SetWorldOrigin( origins[i] );
+					afBody->SetWorldAxis( axes[i] );
+					afBody->SetLinearVelocity( linearVels[i] );
+					afBody->SetAngularVelocity( angularVels[i] );
+					idClipModel* afClip = afBody->GetClipModel();
+					if( afClip != NULL )
+					{
+						afClip->SetPosition( origins[i], axes[i] );
+					}
+				}
+			}
+		}
+	}
+
+	if( backingAFPhysics != NULL )
+	{
+		backingAFPhysics->SyncStateFromSJ( atRest, restStartTime, activeTime, noImpact );
+		backingAFPhysics->UnlinkClip();
+	}
+
+	if( self != NULL )
+	{
+		if( atRest )
+		{
+			self->BecomeInactive( TH_PHYSICS );
+		}
+		else
+		{
+			self->BecomeActive( TH_PHYSICS );
+		}
+	}
+
+	GetAbsBounds( -1 );
+
+	if( ragdollHandle != 0 )
+	{
+		PushPoseToJolt( !atRest );
+		if( atRest && mapGeneration != 0 )
+		{
+			SJ_PutRagdollToRest( mapGeneration, ragdollHandle );
+		}
+	}
+	else
+	{
+		if( ++poseSerial == 0 )
+		{
+			poseSerial = 1;
+		}
+		dirtyForSave = true;
 	}
 }
 

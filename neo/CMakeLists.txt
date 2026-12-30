@@ -803,12 +803,20 @@ set(GAMED3XP_INCLUDES
 	d3xp/AimAssist.h
 	d3xp/BrittleFracture.h
 	d3xp/Camera.h
+	d3xp/Destructible.h
 	d3xp/DynamicBounce.h
 	d3xp/Entity.h
 	d3xp/Entity_local.h
 	d3xp/EntityHot.h
 	d3xp/Game_interest.h
 	d3xp/EnvironmentProbe.h
+	d3xp/FluidAperture.h
+	d3xp/FluidContainer.h
+	d3xp/FluidEntities.h
+	d3xp/FluidGrid.h
+	d3xp/FluidReactions.h
+	d3xp/FluidSystem.h
+	d3xp/FluidVisuals.h
 	d3xp/Fx.h
 	d3xp/Game.h
 	d3xp/GameEdit.h
@@ -853,6 +861,7 @@ set(GAMED3XP_SOURCES
 	d3xp/AimAssist.cpp
 	d3xp/BrittleFracture.cpp
 	d3xp/Camera.cpp
+	d3xp/Destructible.cpp
 	d3xp/DynamicBounce.cpp
 	d3xp/Entity.cpp
 	d3xp/Entity_physics.cpp
@@ -860,6 +869,12 @@ set(GAMED3XP_SOURCES
 	d3xp/Entity_network.cpp
 	d3xp/EntityPasses.cpp
 	d3xp/EnvironmentProbe.cpp
+	d3xp/FluidAperture.cpp
+	d3xp/FluidContainer.cpp
+	d3xp/FluidEntities.cpp
+	d3xp/FluidGrid.cpp
+	d3xp/FluidReactions.cpp
+	d3xp/FluidVisuals.cpp
 	d3xp/Fx.cpp
 	d3xp/GameEdit.cpp
 	d3xp/GameSpawnVerify.cpp

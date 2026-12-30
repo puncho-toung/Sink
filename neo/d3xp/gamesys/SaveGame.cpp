@@ -2414,6 +2414,11 @@ void idRestoreGame::ReadModel( idRenderModel*& model )
 		// without synthesizing a per-cloth placeholder model or warning on names containing '.'.
 		model = renderModelManager->DefaultModel();
 	}
+	else if( idStr::Icmp( name, "_Destruct_Snapshot_" ) == 0 )
+	{
+		// SJ4-A: idFuncDestruct::Restore / idDestructPiece::Restore rebuild their owned models directly.
+		model = renderModelManager->DefaultModel();
+	}
 	else
 	{
 		model = renderModelManager->FindModel( name );

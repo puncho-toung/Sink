@@ -465,6 +465,7 @@ public:
 	bool					bloomEnabled;
 	float					bloomSpeed;
 	float					bloomIntensity;
+	int						lastFluidDmgMs;
 
 public:
 	CLASS_PROTOTYPE( idPlayer );

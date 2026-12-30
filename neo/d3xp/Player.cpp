@@ -334,6 +334,7 @@ idPlayer::idPlayer():
 
 	playedTimeSecs			= 0;
 	playedTimeResidual		= 0;
+	lastFluidDmgMs			= 0;
 
 	flashlightReset			= false;
 
@@ -1257,6 +1258,7 @@ void idPlayer::Save( idSaveGame* savefile ) const
 			savefile->WriteBool( audioHasBeenHeard[i][j] );
 		}
 	}
+	savefile->WriteInt( lastFluidDmgMs );
 }
 
 /*
@@ -1603,6 +1605,15 @@ void idPlayer::Restore( idRestoreGame* savefile )
 		{
 			savefile->ReadBool( audioHasBeenHeard[i][j] );
 		}
+	}
+
+	if( savefile->GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V5 )
+	{
+		savefile->ReadInt( lastFluidDmgMs );
+	}
+	else
+	{
+		lastFluidDmgMs = 0;
 	}
 
 	// Update the soul cube HUD indicator

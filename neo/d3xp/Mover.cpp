@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "FluidAperture.h"
 #include "Mover_local.h"
 #include "physics/Physics_SJWorld.h"
 
@@ -162,7 +163,18 @@ idMover::idMover()
 	lastCommand = MOVER_NONE;
 	damage = 0.0f;
 	areaPortal = 0;
+	fluidApertureHandle = 0u;
 	fl.networkSync = true;
+}
+
+/*
+================
+idMover::~idMover
+================
+*/
+idMover::~idMover()
+{
+	UnregisterFluidAperture();
 }
 
 /*
@@ -236,6 +248,7 @@ void idMover::Save( idSaveGame* savefile ) const
 	{
 		savefile->WriteBool( false );
 	}
+	savefile->WriteInt( int( fluidApertureHandle ) );
 }
 
 /*
@@ -316,6 +329,21 @@ void idMover::Restore( idRestoreGame* savefile )
 
 		PostEventMS( &EV_PostRestore, 0, starttime, totaltime, accel, decel, useAngles );
 	}
+
+	if( savefile->GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V5 )
+	{
+		int handleInt = 0;
+		savefile->ReadInt( handleInt );
+		fluidApertureHandle = static_cast<uint32_t>( handleInt );
+	}
+	else
+	{
+		fluidApertureHandle = 0u;
+		if( !common->IsClient() )
+		{
+			UpdateFluidAperture();
+		}
+	}
 }
 
 /*
@@ -381,6 +409,7 @@ void idMover::Spawn()
 	physicsObj.SetLinearExtrapolation( EXTRAPOLATION_NONE, 0, 0, dest_position, vec3_origin, vec3_origin );
 	physicsObj.SetAngularExtrapolation( EXTRAPOLATION_NONE, 0, 0, dest_angles, ang_zero, ang_zero );
 	SetPhysics( &physicsObj );
+	RegisterFluidAperture();
 
 	// see if we are on an areaportal
 	areaPortal = gameRenderWorld->FindPortal( GetPhysics()->GetAbsBounds() );
@@ -405,6 +434,90 @@ void idMover::Spawn()
 
 }
 
+void idMover::RegisterFluidAperture()
+{
+	if( fluidApertureHandle != 0u || common->IsClient() )
+	{
+		return;
+	}
+	if( ( physicsObj.GetContents() & CONTENTS_SOLID ) == 0 )
+	{
+		return;
+	}
+	const idClipModel* clip = physicsObj.GetClipModel();
+	if( clip == NULL )
+	{
+		return;
+	}
+	const idBounds localBounds = clip->GetBounds();
+	if( localBounds.IsCleared() )
+	{
+		return;
+	}
+	const idVec3 ext = localBounds[1] - localBounds[0];
+	int thinAxis = -1;
+	if( ext.x < 16.0f && ext.y >= 16.0f )
+	{
+		thinAxis = 0;
+	}
+	else if( ext.y < 16.0f && ext.x >= 16.0f )
+	{
+		thinAxis = 1;
+	}
+	fluidApertureHandle = SJ_RegisterFluidAperture(
+		entityNumber,
+		gameLocal.GetSpawnId( this ),
+		0,
+		physicsObj.GetOrigin(),
+		physicsObj.GetAxis(),
+		localBounds,
+		-1,
+		0,
+		thinAxis );
+	if( fluidApertureHandle != 0u )
+	{
+		SJ_SetFluidApertureOpenState( fluidApertureHandle, IsHidden() );
+	}
+}
+
+void idMover::UpdateFluidAperture()
+{
+	if( common->IsClient() )
+	{
+		return;
+	}
+	const bool isSolid = ( physicsObj.GetContents() & CONTENTS_SOLID ) != 0;
+	if( fluidApertureHandle == 0u )
+	{
+		if( isSolid )
+		{
+			RegisterFluidAperture();
+		}
+		return;
+	}
+	const bool open = IsHidden() || !isSolid;
+	SJ_SetFluidApertureOpenState( fluidApertureHandle, open );
+	if( !open )
+	{
+		SJ_UpdateFluidApertureTransform( fluidApertureHandle, physicsObj.GetOrigin(), physicsObj.GetAxis() );
+	}
+}
+
+void idMover::UnregisterFluidAperture()
+{
+	if( fluidApertureHandle != 0u )
+	{
+		SJ_UnregisterFluidAperture( fluidApertureHandle );
+		fluidApertureHandle = 0u;
+	}
+}
+
+void idMover::Think()
+{
+	idEntity::Think();
+	UpdateFluidAperture();
+}
+
 /*
 ================
 idMover::Hide
@@ -414,6 +527,7 @@ void idMover::Hide()
 {
 	idEntity::Hide();
 	physicsObj.SetContents( 0 );
+	UpdateFluidAperture();
 }
 
 /*
@@ -429,6 +543,7 @@ void idMover::Show()
 		physicsObj.SetContents( CONTENTS_SOLID );
 	}
 	SetPhysics( &physicsObj );
+	UpdateFluidAperture();
 }
 
 /*
@@ -699,6 +814,7 @@ void idMover::DoneMoving()
 	move_thread = 0;
 
 	StopSound( SND_CHANNEL_BODY, false );
+	UpdateFluidAperture();
 }
 
 /*
@@ -922,6 +1038,7 @@ void idMover::DoneRotating()
 	rotate_thread = 0;
 
 	StopSound( SND_CHANNEL_BODY, false );
+	UpdateFluidAperture();
 }
 
 /*
@@ -2048,6 +2165,7 @@ void idElevator::Think()
 	}
 	RunPhysics();
 	Present();
+	UpdateFluidAperture();
 }
 
 /*
@@ -2498,6 +2616,7 @@ bool idElevator::ApplyRecordFloor( idRecordIn& rec )
 	physicsObj.SetLinearInterpolation( 0, 0, 0, 0, vec3_origin, vec3_origin );
 	physicsObj.SetOrigin( position );
 	UpdateVisuals();
+	UpdateFluidAperture();
 	currentFloor = floor;
 	lastFloor = floor;
 	pendingFloor = floor;

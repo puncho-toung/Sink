@@ -27,6 +27,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #pragma hdrstop
 
 #include "ProcCooker.h"
+#include "DestructCooker.h"
 #include "Model_local.h"
 #include "../framework/BinaryContainer.h"
 #include "../framework/Prefetch.h"
@@ -55,7 +56,7 @@ idCVar proc_binaryVerify( "proc_binaryVerify", "0", CVAR_RENDERER | CVAR_BOOL,
 namespace
 {
 
-// Exact 14-entry WP-SL5 known-section allowlist (includes 'SHRL', excludes 'SHAD').
+// Exact 15-entry WP-SL5/SJ4-A known-section allowlist (includes 'SHRL' and 'DSTR', excludes 'SHAD').
 static const char* const kBprcKnownFourCCs[ BPRC_KNOWN_SECTION_COUNT ] =
 {
 	BPRC_SEC_HEAD,
@@ -71,7 +72,8 @@ static const char* const kBprcKnownFourCCs[ BPRC_KNOWN_SECTION_COUNT ] =
 	BPRC_SEC_MOCG,
 	BPRC_SEC_EMIS,
 	BPRC_SEC_DECL,
-	BPRC_SEC_SHRL
+	BPRC_SEC_SHRL,
+	BPRC_SEC_DSTR
 };
 
 void SetErrFmt( idStr* outError, const char* fmt, ... )
@@ -345,12 +347,15 @@ struct bprocPackedData_t
 	std::vector<const char*>              shrlChunkNamePtrs;
 	std::vector<bprocDiskSharePlace_t>    shrlPlaces;
 	std::vector<bprocDiskShareAreaBounds_t> shrlAreaBounds;
+	std::vector<uint8_t>                  dstrBytes;
+	uint32_t                              dstrNumObjects = 0u;
 
 	bool hasAuxv = false;
 	bool hasMocg = false;
 	bool hasEmis = false;
 	bool hasDecl = false;
 	bool hasShrl = false;
+	bool hasDstr = false;
 };
 
 bool BuildPackedBprocData( const procCookedWorld_t& world, bprocPackedData_t& out, idStr* outError )
@@ -1070,6 +1075,21 @@ bool BuildPackedBprocData( const procCookedWorld_t& world, bprocPackedData_t& ou
 		out.hasShrl = true;
 	}
 
+	// SJ4-A: Breakable Containment ('DSTR') — omitted completely when world.dstrBytes is empty
+	if( !world.dstrBytes.empty() )
+	{
+		idList<destructObject_t> tmpDstrObjs;
+		idStr dstrErr;
+		if( !Destruct_DeserializeDstrSection( world.dstrBytes.data(), world.dstrBytes.size(), tmpDstrObjs, dstrErr ) )
+		{
+			SetErrFmt( outError, "DSTR payload invalid: %s", dstrErr.c_str() );
+			return false;
+		}
+		out.dstrBytes      = world.dstrBytes;
+		out.dstrNumObjects = ( uint32_t )tmpDstrObjs.Num();
+		out.hasDstr        = true;
+	}
+
 	// INDX header
 	const uint64_t idxRawEnd = ( uint64_t )sizeof( bprocIndxHead_t ) + ( uint64_t )out.indexes.size() * ( uint64_t )sizeof( triIndex_t );
 	const uint64_t silOff64 = UbcAlignUp( idxRawEnd, 16ULL );
@@ -1139,6 +1159,7 @@ bool BuildPackedBprocData( const procCookedWorld_t& world, bprocPackedData_t& ou
 	if( out.hasEmis )  { out.assetFlags |= BPRC_ASSET_FLAG_HAS_EMIS; }
 	if( out.hasDecl )  { out.assetFlags |= BPRC_ASSET_FLAG_HAS_DECAL; }
 	if( out.hasShrl )  { out.assetFlags |= BPRC_ASSET_FLAG_HAS_SHARELOCK; }
+	if( out.hasDstr )  { out.assetFlags |= BPRC_ASSET_FLAG_HAS_DESTRUCT; }
 
 	const uint64_t baseCompileId = Proc_ComputeStructureCompileId( out.head.numPortalAreas,
 																   out.portals.empty() ? NULL : out.portals.data(),
@@ -1152,19 +1173,18 @@ bool BuildPackedBprocData( const procCookedWorld_t& world, bprocPackedData_t& ou
 		{
 			out.shrlChunkNamePtrs[ i ] = out.strt.data() + out.shrlChunkRefs[ i ].nameOffset;
 		}
-		out.contentHash64 = Proc_ComputeBprocContentHash64( baseCompileId, true, &out.shrlHead,
-															out.shrlChunkNamePtrs.empty() ? NULL : out.shrlChunkNamePtrs.data(),
-															out.shrlPlaces.empty() ? NULL : out.shrlPlaces.data(),
-															out.shrlAreaBounds.empty() ? NULL : out.shrlAreaBounds.data() );
 	}
-	else
-	{
-		out.contentHash64 = baseCompileId;
-	}
+	out.contentHash64 = Proc_ComputeBprocContentHash64( baseCompileId, out.hasShrl,
+														out.hasShrl ? &out.shrlHead : NULL,
+														( out.hasShrl && !out.shrlChunkNamePtrs.empty() ) ? out.shrlChunkNamePtrs.data() : NULL,
+														( out.hasShrl && !out.shrlPlaces.empty() ) ? out.shrlPlaces.data() : NULL,
+														( out.hasShrl && !out.shrlAreaBounds.empty() ) ? out.shrlAreaBounds.data() : NULL,
+														out.hasDstr ? out.dstrBytes.data() : NULL,
+														out.hasDstr ? out.dstrBytes.size() : 0u );
 
 	out.sectionCount = ( uint16_t )( 9u + ( out.hasAuxv ? 1u : 0u ) + ( out.hasMocg ? 1u : 0u ) +
 									 ( out.hasEmis ? 1u : 0u ) + ( out.hasDecl ? 1u : 0u ) +
-									 ( out.hasShrl ? 1u : 0u ) );
+									 ( out.hasShrl ? 1u : 0u ) + ( out.hasDstr ? 1u : 0u ) );
 	return true;
 }
 
@@ -1349,6 +1369,19 @@ bool EmitPackedBprocSections( idBinContainerWriter& writer,
 		}
 	}
 
+	// 15. DSTR (optional, REQUIRED when present for SJ4-A)
+	if( packed.hasDstr )
+	{
+		if( !writer.WriteSection( BPRC_SEC_DSTR,
+								  packed.dstrBytes.data(),
+								  ( uint64_t )packed.dstrBytes.size(),
+								  BPRC_UBC_SECTION_VERSION, kMetaFlags, packed.dstrNumObjects ) )
+		{
+			SetErrFmt( outError, "WriteSection DSTR failed: %s", writer.GetLastError() );
+			return false;
+		}
+	}
+
 	return true;
 }
 
@@ -1410,6 +1443,7 @@ void procCookedWorld_t::Clear()
 	shareChunks.clear();
 	sharePlaces.clear();
 	shareAreaBounds.clear();
+	dstrBytes.clear();
 }
 
 /*
@@ -1494,52 +1528,64 @@ uint64_t Proc_ComputeBprocContentHash64( uint64_t baseCompileId,
 										 const bprocShrlHead_t* shrlHead,
 										 const char* const* chunkNames,
 										 const bprocDiskSharePlace_t* places,
-										 const bprocDiskShareAreaBounds_t* areaBounds )
+										 const bprocDiskShareAreaBounds_t* areaBounds,
+										 const uint8_t* dstrBytes,
+										 size_t dstrSize )
 {
-	if( !hasShrl || shrlHead == NULL )
+	const bool hasDstr = ( dstrBytes != nullptr && dstrSize > 0u );
+	if( ( !hasShrl || shrlHead == NULL ) && !hasDstr )
 	{
 		return baseCompileId;
 	}
 	uint64_t h = FNV64_Init();
 	h = FNV64_UpdateU64( h, baseCompileId );
-	h = FNV64_Update( h, BPRC_SEC_SHRL, 4 );
-	h = FNV64_UpdateU32( h, shrlHead->version );
-	h = FNV64_UpdateU32( h, shrlHead->numChunks );
-	h = FNV64_UpdateU32( h, shrlHead->numPlaces );
-	h = FNV64_UpdateU32( h, shrlHead->numAreaBounds );
-	for( uint32_t i = 0; i < shrlHead->numChunks; ++i )
+	if( hasShrl && shrlHead != NULL )
 	{
-		const char* s = ( chunkNames != NULL && chunkNames[ i ] != NULL ) ? chunkNames[ i ] : "";
-		h = FNV64_Update( h, s, std::strlen( s ) + 1u );
+		h = FNV64_Update( h, BPRC_SEC_SHRL, 4 );
+		h = FNV64_UpdateU32( h, shrlHead->version );
+		h = FNV64_UpdateU32( h, shrlHead->numChunks );
+		h = FNV64_UpdateU32( h, shrlHead->numPlaces );
+		h = FNV64_UpdateU32( h, shrlHead->numAreaBounds );
+		for( uint32_t i = 0; i < shrlHead->numChunks; ++i )
+		{
+			const char* s = ( chunkNames != NULL && chunkNames[ i ] != NULL ) ? chunkNames[ i ] : "";
+			h = FNV64_Update( h, s, std::strlen( s ) + 1u );
+		}
+		for( uint32_t i = 0; i < shrlHead->numPlaces; ++i )
+		{
+			const bprocDiskSharePlace_t& p = places[ i ];
+			h = FNV64_UpdateI32( h, p.chunkIndex );
+			h = FNV64_UpdateU32( h, p.flags );
+			h = FNV64_UpdateI32( h, p.areaNum );
+			h = FNV64_UpdateU32( h, p.pad );
+			for( int k = 0; k < 3; ++k )
+			{
+				h = FNV64_UpdateDouble( h, p.origin[ k ] );
+			}
+			for( int k = 0; k < 9; ++k )
+			{
+				h = FNV64_UpdateDouble( h, p.rotation[ k ] );
+			}
+		}
+		for( uint32_t i = 0; i < shrlHead->numAreaBounds; ++i )
+		{
+			const bprocDiskShareAreaBounds_t& ab = areaBounds[ i ];
+			h = FNV64_UpdateI32( h, ab.areaNum );
+			for( int k = 0; k < 3; ++k )
+			{
+				h = FNV64_UpdateFloat( h, ab.mins[ k ] );
+			}
+			for( int k = 0; k < 3; ++k )
+			{
+				h = FNV64_UpdateFloat( h, ab.maxs[ k ] );
+			}
+		}
 	}
-	for( uint32_t i = 0; i < shrlHead->numPlaces; ++i )
+	if( hasDstr )
 	{
-		const bprocDiskSharePlace_t& p = places[ i ];
-		h = FNV64_UpdateI32( h, p.chunkIndex );
-		h = FNV64_UpdateU32( h, p.flags );
-		h = FNV64_UpdateI32( h, p.areaNum );
-		h = FNV64_UpdateU32( h, p.pad );
-		for( int k = 0; k < 3; ++k )
-		{
-			h = FNV64_UpdateDouble( h, p.origin[ k ] );
-		}
-		for( int k = 0; k < 9; ++k )
-		{
-			h = FNV64_UpdateDouble( h, p.rotation[ k ] );
-		}
-	}
-	for( uint32_t i = 0; i < shrlHead->numAreaBounds; ++i )
-	{
-		const bprocDiskShareAreaBounds_t& ab = areaBounds[ i ];
-		h = FNV64_UpdateI32( h, ab.areaNum );
-		for( int k = 0; k < 3; ++k )
-		{
-			h = FNV64_UpdateFloat( h, ab.mins[ k ] );
-		}
-		for( int k = 0; k < 3; ++k )
-		{
-			h = FNV64_UpdateFloat( h, ab.maxs[ k ] );
-		}
+		h = FNV64_Update( h, BPRC_SEC_DSTR, 4 );
+		h = FNV64_UpdateU64( h, ( uint64_t )dstrSize );
+		h = FNV64_Update( h, dstrBytes, dstrSize );
 	}
 	return h;
 }
@@ -2176,6 +2222,7 @@ bool Proc_CookWorld( const procCookInput_t& input,
 	outWorld.shareChunks        = input.shareChunks;
 	outWorld.sharePlaces        = input.sharePlaces;
 	outWorld.shareAreaBounds    = input.shareAreaBounds;
+	outWorld.dstrBytes          = input.dstrBytes;
 
 	if( !outWorld.sharePlaces.empty() )
 	{
@@ -2333,6 +2380,7 @@ bool WriteUbcProcToMemory( idFile_Memory* targetMemFile,
 							 packed.shrlChunkRefs.size() * sizeof( bprocStringRef_t ) +
 							 packed.shrlPlaces.size() * sizeof( bprocDiskSharePlace_t ) +
 							 packed.shrlAreaBounds.size() * sizeof( bprocDiskShareAreaBounds_t ) ) : 0u ) +
+		packed.dstrBytes.size() +
 		4096u;
 
 	idBinContainerWriter writer;
@@ -2594,18 +2642,31 @@ bool ValidateUbcProcMemoryBuffer( const void* data,
 		return false;
 	}
 
+	// DSTR (optional, REQUIRED when present for SJ4-A)
+	const int dstrSecIdx = reader.FindSection( BPRC_SEC_DSTR );
+	const bool flagDstr  = ( hdr.assetFlags & BPRC_ASSET_FLAG_HAS_DESTRUCT ) != 0u;
+	if( ( dstrSecIdx >= 0 ) != flagDstr )
+	{
+		SetErrFmt( outError, "DSTR section presence (%d) disagrees with BPRC_ASSET_FLAG_HAS_DESTRUCT (%d)",
+				   ( dstrSecIdx >= 0 ) ? 1 : 0, flagDstr ? 1 : 0 );
+		return false;
+	}
+
 	const uint64_t baseCompileId = Proc_ComputeStructureCompileId( head.numPortalAreas, diskPortals,
 																   head.numInterAreaPortals, diskNodes, head.numAreaNodes );
-	uint64_t expectedContentHash = baseCompileId;
+	bprocShrlHead_t shrlHead;
+	std::memset( &shrlHead, 0, sizeof( shrlHead ) );
+	std::vector<procShareChunk_t> shrlChunks;
+	std::vector<procSharePlace_t> shrlPlaces;
+	std::vector<procShareAreaBounds_t> shrlAreaBounds;
+	std::vector<const char*> chunkNamePtrs;
+	const bprocDiskSharePlace_t* diskShrlPlaces = NULL;
+	const bprocDiskShareAreaBounds_t* diskShrlBounds = NULL;
 	if( shrlSecIdx >= 0 )
 	{
 		uint64_t shrlSize = 0;
 		const byte* shrlPtr = reader.GetSectionPtr( shrlSecIdx, &shrlSize );
 		const uint32_t effectiveAreas = ( head.numPortalAreas > 0u ) ? head.numPortalAreas : 1u;
-		bprocShrlHead_t shrlHead;
-		std::vector<procShareChunk_t> shrlChunks;
-		std::vector<procSharePlace_t> shrlPlaces;
-		std::vector<procShareAreaBounds_t> shrlAreaBounds;
 		if( !Proc_ValidateAndReadShrlSection( shrlPtr, shrlSize, strtPtr, strtSize, effectiveAreas,
 											  shrlHead, shrlChunks, shrlPlaces, shrlAreaBounds, outError ) )
 		{
@@ -2617,21 +2678,44 @@ bool ValidateUbcProcMemoryBuffer( const void* data,
 					   ( unsigned int )reader.GetSection( shrlSecIdx ).elemCount, ( unsigned int )shrlHead.numPlaces );
 			return false;
 		}
-		std::vector<const char*> chunkNamePtrs( shrlChunks.size(), NULL );
+		chunkNamePtrs.resize( shrlChunks.size(), NULL );
 		for( size_t i = 0; i < shrlChunks.size(); ++i )
 		{
 			chunkNamePtrs[ i ] = shrlChunks[ i ].modelName.c_str();
 		}
 		const uint64_t placesOff = sizeof( bprocShrlHead_t ) + ( uint64_t )shrlHead.numChunks * sizeof( bprocStringRef_t );
 		const uint64_t boundsOff = placesOff + ( uint64_t )shrlHead.numPlaces * sizeof( bprocDiskSharePlace_t );
-		const bprocDiskSharePlace_t* diskShrlPlaces = reinterpret_cast<const bprocDiskSharePlace_t*>( shrlPtr + placesOff );
-		const bprocDiskShareAreaBounds_t* diskShrlBounds = ( shrlHead.numAreaBounds > 0u )
+		diskShrlPlaces = reinterpret_cast<const bprocDiskSharePlace_t*>( shrlPtr + placesOff );
+		diskShrlBounds = ( shrlHead.numAreaBounds > 0u )
 			? reinterpret_cast<const bprocDiskShareAreaBounds_t*>( shrlPtr + boundsOff )
 			: NULL;
-		expectedContentHash = Proc_ComputeBprocContentHash64( baseCompileId, true, &shrlHead,
-															  chunkNamePtrs.empty() ? NULL : chunkNamePtrs.data(),
-															  diskShrlPlaces, diskShrlBounds );
 	}
+
+	uint64_t dstrSize = 0;
+	const byte* dstrPtr = NULL;
+	if( dstrSecIdx >= 0 )
+	{
+		dstrPtr = reader.GetSectionPtr( dstrSecIdx, &dstrSize );
+		idList<destructObject_t> dstrObjs;
+		idStr dstrErr;
+		if( !Destruct_DeserializeDstrSection( dstrPtr, ( size_t )dstrSize, dstrObjs, dstrErr ) )
+		{
+			SetErrFmt( outError, "DSTR validation failed: %s", dstrErr.c_str() );
+			return false;
+		}
+		if( reader.GetSection( dstrSecIdx ).elemCount != ( uint32_t )dstrObjs.Num() )
+		{
+			SetErrFmt( outError, "DSTR elemCount %u != numObjects %d",
+					   ( unsigned int )reader.GetSection( dstrSecIdx ).elemCount, dstrObjs.Num() );
+			return false;
+		}
+	}
+
+	const uint64_t expectedContentHash = Proc_ComputeBprocContentHash64( baseCompileId, shrlSecIdx >= 0,
+																		 ( shrlSecIdx >= 0 ) ? &shrlHead : NULL,
+																		 chunkNamePtrs.empty() ? NULL : chunkNamePtrs.data(),
+																		 diskShrlPlaces, diskShrlBounds,
+																		 dstrPtr, ( size_t )dstrSize );
 
 	// contentHash64 check
 	if( ( hdr.containerFlags & UBC_FLAG_HAS_CONTENT_HASH ) == 0u || hdr.contentHash64 != expectedContentHash )
@@ -2701,9 +2785,15 @@ bool ValidateUbcProcMemoryBuffer( const void* data,
 			( reader.FindSection( BPRC_SEC_MOCG ) >= 0 ) != expectedPacked.hasMocg ||
 			( reader.FindSection( BPRC_SEC_EMIS ) >= 0 ) != expectedPacked.hasEmis ||
 			( reader.FindSection( BPRC_SEC_DECL ) >= 0 ) != expectedPacked.hasDecl ||
-			( reader.FindSection( BPRC_SEC_SHRL ) >= 0 ) != expectedPacked.hasShrl )
+			( reader.FindSection( BPRC_SEC_SHRL ) >= 0 ) != expectedPacked.hasShrl ||
+			( reader.FindSection( BPRC_SEC_DSTR ) >= 0 ) != expectedPacked.hasDstr )
 		{
 			SetErrFmt( outError, "optional section presence mismatch against expectedWorld" );
+			return false;
+		}
+		if( expectedPacked.hasDstr &&
+			!checkSecExact( BPRC_SEC_DSTR, expectedPacked.dstrBytes.data(), ( uint64_t )expectedPacked.dstrBytes.size() ) )
+		{
 			return false;
 		}
 		if( expectedPacked.hasShrl )

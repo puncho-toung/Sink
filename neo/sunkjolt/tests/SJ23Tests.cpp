@@ -1017,6 +1017,22 @@ bool TestRound2Regressions( int threads )
 			   std::memcmp( a.angular, b.angular, sizeof( a.angular ) ) == 0 &&
 			   a.sleeping == b.sleeping;
 	};
+	constexpr std::size_t kStateHeaderBytes = 20;
+	constexpr std::size_t kStateSlotBytesV3 = 16;
+	constexpr std::size_t kStateSlotBytesV4 = 32;
+	constexpr std::size_t kStateSlotBytesV5 = 53;
+	auto readU32LE = []( const std::vector<std::uint8_t>& buf, std::size_t off ) -> std::uint32_t
+	{
+		return std::uint32_t( buf[off + 0] ) |
+			   ( std::uint32_t( buf[off + 1] ) << 8 ) |
+			   ( std::uint32_t( buf[off + 2] ) << 16 ) |
+			   ( std::uint32_t( buf[off + 3] ) << 24 );
+	};
+	auto slotBytesForBlob = [&]( const std::vector<std::uint8_t>& buf ) -> std::size_t
+	{
+		const std::uint32_t ver = readU32LE( buf, 4 );
+		return ( ver == 3u ) ? kStateSlotBytesV3 : ( ver == 4u ) ? kStateSlotBytesV4 : kStateSlotBytesV5;
+	};
 	auto writeU32LE = []( std::vector<std::uint8_t>& buf, std::size_t off, std::uint32_t v )
 	{
 		buf[off + 0] = std::uint8_t( v & 0xFFu );
@@ -1045,10 +1061,10 @@ bool TestRound2Regressions( int threads )
 		std::vector<std::uint8_t> validBlob;
 		REQUIRE( saveBlob( box.map, validBlob ) );
 
-		// Set BodyID::cBroadPhaseBit (bit 31) in record 0's bodyIDRaw at offset 20 + 8.
+		// Set BodyID::cBroadPhaseBit (bit 31) in record 0's bodyIDRaw at offset kStateHeaderBytes + 8.
 		std::vector<std::uint8_t> badBroadPhase = validBlob;
-		REQUIRE( badBroadPhase.size() >= 36 );
-		badBroadPhase[20 + 8 + 3] |= 0x80u;
+		REQUIRE( badBroadPhase.size() >= kStateHeaderBytes + kStateSlotBytesV5 );
+		badBroadPhase[kStateHeaderBytes + 8 + 3] |= 0x80u;
 		REQUIRE( !SJ_RestoreStateBlob( box.map, badBroadPhase.data(), badBroadPhase.size(), error ) && error );
 
 		// Live world must remain untouched.
@@ -1058,7 +1074,7 @@ bool TestRound2Regressions( int threads )
 		REQUIRE( SJ_QueryRigidAsleep( e.serial, asleep ) && !asleep );
 
 		// Build a blob with valid header + 1 matching slot record and joltBytes == 0.
-		constexpr std::size_t kJoltLenOff = 20 + 16;
+		const std::size_t kJoltLenOff = kStateHeaderBytes + slotBytesForBlob( validBlob );
 		std::vector<std::uint8_t> zeroJolt( validBlob.begin(), validBlob.begin() + kJoltLenOff + 4 );
 		writeU32LE( zeroJolt, kJoltLenOff, 0u );
 		REQUIRE( !SJ_RestoreStateBlob( box.map, zeroJolt.data(), zeroJolt.size(), error ) && error );
@@ -1085,7 +1101,7 @@ bool TestRound2Regressions( int threads )
 		REQUIRE( SJ_UpdateColliders( box.map, e, 2, 60, error ) );
 		std::vector<std::uint8_t> airBlob;
 		REQUIRE( saveBlob( box.map, airBlob ) );
-		constexpr std::size_t kJoltLenOff = 20 + 2 * 16;
+		const std::size_t kJoltLenOff = kStateHeaderBytes + 2 * slotBytesForBlob( airBlob );
 		const std::size_t airJoltBytes = airBlob.size() - ( kJoltLenOff + 4 );
 		REQUIRE( airJoltBytes > 32 );
 		const std::size_t contactsStart = airJoltBytes - 16; // 4 bodyPairs + 4 CCD + 4 SJArchive + 4 Constraints

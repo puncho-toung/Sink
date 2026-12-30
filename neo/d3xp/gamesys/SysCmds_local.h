@@ -122,6 +122,10 @@ void Cmd_AASSunkJoltObsTest_f( const idCmdArgs& args );
 void Cmd_SJScaleTest_f( const idCmdArgs& args );
 void Cmd_SJWeaponImpulseTest_f( const idCmdArgs& args );
 void Cmd_SJRagdollTest_f( const idCmdArgs& args );
+void Cmd_SJDestructTest_f( const idCmdArgs& args );
+void Cmd_SJFluidStats_f( const idCmdArgs& args );
+void Cmd_SJFluidTest_f( const idCmdArgs& args );
+void Cmd_SJContainerTest_f( const idCmdArgs& args );
 void Cmd_AISpawnHorde_f( const idCmdArgs& args );
 void Cmd_AD9MemReport_f( const idCmdArgs& args );
 

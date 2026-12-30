@@ -164,6 +164,9 @@ public:
 	void					Restore( idRestoreGame* savefile );
 
 	virtual void			Think();
+	virtual void			ClientThink( const int curTime, const float fraction, const bool predict );
+	virtual void			WriteToSnapshot( idBitMsg& msg ) const;
+	virtual void			ReadFromSnapshot( const idBitMsg& msg );
 	virtual void			AddDamageEffect( const trace_t& collision, const idVec3& velocity, const char* damageDefName );
 	virtual void			GetImpactInfo( idEntity* ent, int id, const idVec3& point, impactInfo_t* info );
 	virtual void			ApplyImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& impulse );
@@ -228,6 +231,7 @@ protected:
 	idVec3					spawnOrigin;	// spawn origin
 	idMat3					spawnAxis;		// rotation axis used when spawned
 	int						nextSoundTime;	// next time this can make a sound
+	bool					clientAFPoseDirty; // true when a client snapshot delivered a new active AF pose
 
 	void					Event_SetConstraintPosition( const char* name, const idVec3& pos );
 };
@@ -255,6 +259,9 @@ public:
 	void					Save( idSaveGame* savefile ) const;
 	void					Restore( idRestoreGame* savefile );
 	virtual void			Present();
+	virtual void			LinkCombat();
+	virtual void			WriteToSnapshot( idBitMsg& msg ) const;
+	virtual void			ReadFromSnapshot( const idBitMsg& msg );
 	virtual	void			Damage( idEntity* inflictor, idEntity* attacker, const idVec3& dir, const char* damageDefName, const float damageScale, const int location );
 	void					SetThrown( bool isThrown );
 	virtual bool			Collide( const trace_t& collision, const idVec3& velocity );
@@ -273,6 +280,7 @@ protected:
 	bool					wasThrown;
 
 	virtual void			Gib( const idVec3& dir, const char* damageDefName );
+	virtual void			OnClientGibbed() {}
 	void					InitSkeletonModel();
 
 	void					Event_Gib( const char* damageDefName );
@@ -346,6 +354,7 @@ public:
 
 protected:
 	virtual void			Gib( const idVec3& dir, const char* damageDefName );
+	virtual void			OnClientGibbed();
 
 public:
 	idEntityPtr<idAFAttachment>	head;

@@ -37,9 +37,13 @@ static void SJ_PrintStats()
 
 void SJ_InitWorld()
 {
-	const uint64 start = Sys_Microseconds();
 	sjWeldedProps.Clear();
 	sjWeldedWorldGen = 0;
+	if( common->IsClient() )
+	{
+		return;
+	}
+	const uint64 start = Sys_Microseconds();
 	cmWorldSnapshot_t snapshot;
 	int failed;
 	if( !CM_ExportWorld( worldMask, snapshot, failed ) )

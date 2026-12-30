@@ -139,12 +139,17 @@ public: // idPhysics_Base overrides
 	void					UnlinkClip();
 	void					LinkClip();
 
+	void					WriteToSnapshot( idBitMsg& msg ) const;
+	void					ReadFromSnapshot( const idBitMsg& msg );
+
 private:
 	void					PushPoseToJolt( bool wake );
 	void					SyncMasksToJolt();
 	void					SyncImpactStateToJolt();
 	void					RegisterLive();
 	void					UnregisterLive();
+
+	idPhysics_AF*			backingAFPhysics;		// non-owning; idAF owns both physicsObj & sjPhysics and destroys sjPhysics first
 
 	unsigned				mapGeneration;
 	unsigned				ragdollHandle;

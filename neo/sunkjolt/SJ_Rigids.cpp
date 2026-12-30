@@ -131,6 +131,9 @@ void idSJColliders::Attach( idSJWorld& world, const idSJWorldMesh& mesh )
 {
 	ground = &mesh;
 	defaultGravitySI = Vec3( 0.0f, 0.0f, -27.0764f );
+	fluidQueryFn = nullptr;
+	fluidQueryUser = nullptr;
+	pendingFloatSleepSlots.clear();
 	stepListenerActive = false;
 	lastHz = 60.0f;
 	auto settings = world.physics.GetPhysicsSettings();
@@ -146,8 +149,10 @@ void idSJColliders::Attach( idSJWorld& world, const idSJWorldMesh& mesh )
 bool idSJColliders::CanSimulate( unsigned index, const sjRigidInput_t* mass ) const
 {
 	if ( !index || index > assets.size() ) return false;
-	const auto& trace = assets[index - 1].trace;
-	return trace && trace->IsSolid() && trace->Shape()->GetInnerRadius() > 0.0f && ( !mass || ValidMass( *mass ) );
+	const auto& a = assets[index - 1];
+	const bool okShape = ( a.trace && a.trace->IsSolid() && a.trace->Shape()->GetInnerRadius() > 0.0f ) ||
+		( a.compound && a.compound->templateShape && a.compound->templateShape->GetInnerRadius() > 0.0f );
+	return okShape && ( !mass || ValidMass( *mass ) );
 }
 
 const Shape* idSJColliders::FindTraceShape( unsigned map, sjShapeRef_t ref ) const
@@ -187,7 +192,9 @@ bool idSJColliders::PreflightEdits( const PhysicsSystem& physics, unsigned map,
 			if ( live ) ++removals;
 			continue;
 		}
-		if ( e.shape.index > assets.size() || ( !e.contents && e.motion != SJ_RIGID ) || !e.spawn ||
+		const bool emptyCompound = e.shape.index <= assets.size() && assets[e.shape.index - 1].compound &&
+			CountActiveCompoundParts( *assets[e.shape.index - 1].compound, e.compoundMaskLo, e.compoundMaskHi ) == 0;
+		if ( e.shape.index > assets.size() || ( !e.contents && e.motion != SJ_RIGID && !emptyCompound ) || !e.spawn ||
 			 ( e.motion != SJ_FIXED && e.motion != SJ_MOVER && e.motion != SJ_PROXY && e.motion != SJ_RIGID ) )
 		{
 			error = "invalid shape/contents/motion";
@@ -206,19 +213,29 @@ bool idSJColliders::PreflightEdits( const PhysicsSystem& physics, unsigned map,
 			failSlot = e.slot;
 			return false;
 		}
+		const auto& asset = assets[e.shape.index - 1];
+		const unsigned activeCount = asset.compound
+			? CountActiveCompoundParts( *asset.compound, e.compoundMaskLo, e.compoundMaskHi )
+			: 1u;
+		const bool nowEmpty = asset.compound && activeCount == 0;
 		pending_t p{};
-		p.create = !live || old->edit.serial != e.serial || old->edit.motion != e.motion;
-		if ( e.motion == SJ_RIGID && !PrepareRigid( e, old, p ) )
+		p.create = !nowEmpty && ( !live || old->edit.serial != e.serial || old->edit.motion != e.motion );
+		p.retire = live && ( nowEmpty || old->edit.serial != e.serial || old->edit.motion != e.motion );
+		p.compoundActiveCount = activeCount;
+		if ( e.motion == SJ_RIGID )
 		{
-			error = "invalid rigid input";
-			failSlot = e.slot;
-			return false;
+			p.freshRigid = !live || old->edit.serial != e.serial || old->edit.motion != SJ_RIGID;
+			if ( !PrepareRigid( e, old, p ) )
+			{
+				error = "invalid rigid input";
+				failSlot = e.slot;
+				return false;
+			}
+			if ( nowEmpty ) p.create = false;
+			else if ( p.create ) p.retire = live;
 		}
-		if ( p.create )
-		{
-			++creates;
-			if ( live ) ++removals;
-		}
+		if ( p.create ) ++creates;
+		if ( p.retire ) ++removals;
 	}
 	if ( creates > physics.GetMaxBodies() - physics.GetNumBodies() + removals )
 	{
@@ -300,15 +317,19 @@ bool idSJColliders::PrepareRigid( const sjColliderEdit_t& e, const slot_t* old, 
 	const auto& r = *e.rigid;
 	if ( !Bounded( r.linear, 1.0e8f ) || !Bounded( r.angular, 1.0e8f ) || !Bounded( r.gravity, 1.0e8f ) ||
 		!Bounded( r.force, 1.0e16f ) || !Bounded( r.torque, 1.0e16f ) ) return false;
-	if ( !p.create )
+	if ( !p.create && !p.freshRigid && old != nullptr )
 	{
 		const auto& prev = old->rigid;
-		p.create = prev.mass != r.mass || Load( prev.center ) != Load( r.center ) ||
+		p.massPropsChanged = prev.mass != r.mass || Load( prev.center ) != Load( r.center ) ||
 			memcmp( prev.inertia, r.inertia, sizeof( r.inertia ) ) != 0;
 		p.invalidate |= prev.mask != r.mask || prev.noContact != r.noContact ||
 			prev.moverFrameSleepOk != r.moverFrameSleepOk || Load( prev.gravity ) != Load( r.gravity );
+		if ( p.massPropsChanged && !r.setSleep )
+		{
+			p.wake = true;
+		}
 	}
-	if ( !p.create ) return true;
+	if ( !p.create && !p.freshRigid && !p.massPropsChanged ) return true;
 	return ValidMass( r );
 }
 
@@ -402,6 +423,10 @@ void idSJColliders::UpdateRigid( PhysicsSystem& physics, const sjColliderEdit_t&
 			body.SetAngularVelocity( Vec3::sZero() );
 			bodies.SetMotionType( id, EMotionType::Kinematic, EActivation::DontActivate );
 		}
+		else if ( body.IsActive() )
+		{
+			bodies.DeactivateBody( id );
+		}
 		if ( p.freshRigid )
 		{
 			slot.reportedAsleep = emitInitialSleep ? false : r.sleeping;
@@ -416,7 +441,7 @@ void idSJColliders::UpdateRigid( PhysicsSystem& physics, const sjColliderEdit_t&
 	{
 		body.SetAllowSleeping( !slot.carried );
 	}
-	const bool resumeAwake = slot.wakeOnRelease || p.invalidate;
+	const bool resumeAwake = slot.wakeOnRelease || p.invalidate || p.wake;
 	slot.wakeOnRelease = false;
 	if ( ( p.create && !p.wake ) || ( r.sleeping && ( r.setSleep || ( released && !resumeAwake ) ) ) )
 	{
@@ -434,6 +459,72 @@ void idSJColliders::UpdateRigid( PhysicsSystem& physics, const sjColliderEdit_t&
 	if ( Load( r.force ) != Vec3::sZero() || Load( r.torque ) != Vec3::sZero() )
 		bodies.AddForceAndTorque( id, Load( r.force ) * ( SJ_KG * SJ_METERS ), Load( r.torque ) * inertiaScale );
 	finalizeSleepTracking();
+}
+
+bool idSJColliders::UpdateRigidMassProperties( PhysicsSystem& physics, slot_t& s, const sjRigidInput_t& r,
+	const Shape* baseShape, bool shapeChanged, bool activateIfCompound )
+{
+	auto& bodies = physics.GetBodyInterfaceNoLock();
+	Body* body = physics.GetBodyLockInterfaceNoLock().TryGetBody( s.body );
+	if ( !body || body->IsStatic() )
+	{
+		return false;
+	}
+
+	bool didSetShape = false;
+	if ( baseShape != nullptr )
+	{
+		RefConst<Shape> wrappedShape = baseShape;
+		const Vec3 offset = Load( r.center ) * SJ_METERS - baseShape->GetCenterOfMass();
+		if ( offset != Vec3::sZero() )
+		{
+			wrappedShape = new OffsetCenterOfMassShape( baseShape, offset );
+		}
+
+		const Shape* curShape = body->GetShape();
+		bool sameComOffset = !shapeChanged && ( curShape == wrappedShape.GetPtr() );
+		if ( !sameComOffset && !shapeChanged && curShape != nullptr )
+		{
+			const Shape* curBase = ( curShape->GetSubType() == EShapeSubType::OffsetCenterOfMass )
+				? static_cast<const OffsetCenterOfMassShape*>( curShape )->GetInnerShape()
+				: curShape;
+			if ( curBase == baseShape && curShape->GetCenterOfMass().IsClose( wrappedShape->GetCenterOfMass(), 1.0e-7f ) )
+			{
+				sameComOffset = true;
+			}
+		}
+
+		if ( !sameComOffset )
+		{
+			const Quat bodyRot = body->GetRotation();
+			const Vec3 oldLinear = body->GetLinearVelocity();
+			const Vec3 oldAngular = body->GetAngularVelocity();
+			const Vec3 shift = bodyRot * ( ( Load( r.center ) - Load( s.rigid.center ) ) * SJ_METERS );
+			const EActivation activation = ( activateIfCompound && !r.held && !s.rigid.held && !r.setSleep )
+				? EActivation::Activate
+				: EActivation::DontActivate;
+			bodies.SetShape( s.body, wrappedShape.GetPtr(), false, activation );
+			didSetShape = true;
+			if ( !s.rigid.held && !r.held && body->IsDynamic() && !r.resetVelocity && shift != Vec3::sZero() )
+			{
+				body->SetLinearVelocityClamped( oldLinear + oldAngular.Cross( shift ) );
+			}
+		}
+	}
+
+	const MassProperties m = Properties( r );
+	const float unit = InertiaUnit( r );
+	Mat44 rot;
+	Vec3 diag;
+	if ( m.mMass > 0.0f && m.DecomposePrincipalMomentsOfInertia( rot, diag ) && !diag.IsNearZero() )
+	{
+		MotionProperties* mp = body->GetMotionProperties();
+		mp->SetInverseMass( 1.0f / m.mMass );
+		mp->SetInverseInertia( diag.Reciprocal() / unit, rot.GetQuaternion() );
+	}
+	body->SetRestitution( r.mass >= 11.0f && r.mass < 220.0f ? 0.05f : 0.0f );
+	s.inertiaUnit = unit;
+	return didSetShape;
 }
 
 const idSJColliders::slot_t* idSJColliders::Find( const Body& body ) const
@@ -455,16 +546,23 @@ ValidateResult idSJColliders::OnContactValidate( const Body& a, const Body& b, R
 	const auto* x = Find( a );
 	const auto* y = Find( b );
 	if ( x && y && Excluded( x->edit, y->edit ) ) return ValidateResult::RejectAllContactsForThisBodyPair;
-	auto accept = [&]( const slot_t* self, const slot_t* other, SubShapeID sub )
+	auto accept = [&]( const slot_t* self, const slot_t* other, const Body& otherBody, SubShapeID sub )
 	{
 		if ( !self || self->edit.motion != SJ_RIGID ) return true;
 		const unsigned mask = self->rigid.mask;
 		if ( !other ) return ground && ground->Source( sub, mask );
+		const auto& otherAsset = assets[other->edit.shape.index - 1];
+		if ( otherAsset.compound )
+		{
+			compoundDecoded_t decoded{};
+			if ( !DecodeCompoundSubShape( *other, otherBody.GetShape(), sub, decoded ) ) return false;
+			return ( decoded.contents & mask ) != 0;
+		}
 		if ( !( other->edit.contents & mask ) ) return false;
-		const auto& model = assets[other->edit.shape.index - 1].model;
+		const auto& model = otherAsset.model;
 		return !model || model->Source( sub, mask );
 	};
-	return accept( x, y, hit.mSubShapeID2 ) && accept( y, x, hit.mSubShapeID1 )
+	return accept( x, y, b, hit.mSubShapeID2 ) && accept( y, x, a, hit.mSubShapeID1 )
 		? ValidateResult::AcceptContact : ValidateResult::RejectContact;
 }
 
@@ -495,11 +593,42 @@ void idSJColliders::OnContactPersisted( const Body& a, const Body& b, const Cont
 	ApplyContactSettings( a, b, ioSettings );
 }
 
+void idSJColliders::WakeNeighborsInList( PhysicsSystem& physics, const slot_t& s, unsigned triggerContents )
+{
+	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+	for ( const auto id : neighbors )
+	{
+		const auto* body = locks.TryGetBody( id );
+		if ( !body || id == s.body || body->IsActive() ) continue;
+		if ( ( body->GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) != 0 )
+		{
+			ragdolls.WakeByBody( physics, *body, triggerContents, s.edit.spawn, s.edit.owner );
+			continue;
+		}
+		const auto* n = Find( *body );
+		if ( !n || n->edit.motion != SJ_RIGID || Excluded( s.edit, n->edit ) || !( n->rigid.mask & triggerContents ) ) continue;
+		unsigned nContents = n->edit.contents;
+		if ( n->edit.shape.index > 0 && n->edit.shape.index <= assets.size() && assets[n->edit.shape.index - 1].compound )
+		{
+			nContents |= assets[n->edit.shape.index - 1].compound->unionPartContents;
+		}
+		if ( s.edit.motion == SJ_RIGID && !( s.rigid.mask & nContents ) ) continue;
+		if ( body->IsDynamic() )
+		{
+			physics.GetBodyInterfaceNoLock().ActivateBody( id );
+			MarkSleepCandidate( n->edit.slot );
+		}
+		else if ( n->rigid.sleeping ) slots[n->edit.slot].wakeOnRelease = true;
+	}
+}
+
 void idSJColliders::WakeNeighbors( PhysicsSystem& physics, const slot_t& s )
 {
-	if ( !stats.rigids && !ragdolls.HasAny() ) return;
+	if ( ( !stats.rigids && !ragdolls.HasAny() ) || s.body.IsInvalid() ) return;
 	const auto& locks = physics.GetBodyLockInterfaceNoLock();
-	AABox bounds = locks.TryGetBody( s.body )->GetWorldSpaceBounds();
+	const Body* sBody = locks.TryGetBody( s.body );
+	if ( !sBody ) return;
+	AABox bounds = sBody->GetWorldSpaceBounds();
 	bounds.ExpandBy( Vec3::sReplicate( physics.GetPhysicsSettings().mSpeculativeContactDistance ) );
 	struct collector_t final : CollideShapeBodyCollector
 	{
@@ -511,25 +640,54 @@ void idSJColliders::WakeNeighbors( PhysicsSystem& physics, const slot_t& s )
 	collector_t collector( neighbors );
 	physics.GetBroadPhaseQuery().CollideAABox( bounds, collector, SpecifiedBroadPhaseLayerFilter( BroadPhaseLayer( SJ_MOVING ) ) );
 	std::sort( neighbors.begin(), neighbors.end() );
-	for ( const auto id : neighbors )
+	unsigned triggerContents = s.edit.contents;
+	if ( s.edit.shape.index > 0 && s.edit.shape.index <= assets.size() && assets[s.edit.shape.index - 1].compound )
 	{
-		const auto* body = locks.TryGetBody( id );
-		if ( !body || id == s.body || body->IsActive() ) continue;
-		if ( ( body->GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) != 0 )
-		{
-			ragdolls.WakeByBody( physics, *body, s.edit.contents, s.edit.spawn, s.edit.owner );
-			continue;
-		}
-		const auto* n = Find( *body );
-		if ( !n || n->edit.motion != SJ_RIGID || Excluded( s.edit, n->edit ) || !( n->rigid.mask & s.edit.contents ) ||
-			( s.edit.motion == SJ_RIGID && !( s.rigid.mask & n->edit.contents ) ) ) continue;
-		if ( body->IsDynamic() )
-		{
-			physics.GetBodyInterfaceNoLock().ActivateBody( id );
-			MarkSleepCandidate( n->edit.slot );
-		}
-		else if ( n->rigid.sleeping ) slots[n->edit.slot].wakeOnRelease = true;
+		triggerContents |= assets[s.edit.shape.index - 1].compound->unionPartContents;
 	}
+	WakeNeighborsInList( physics, s, triggerContents );
+}
+
+void idSJColliders::WakeRemovedCompoundParts( PhysicsSystem& physics, const slot_t& s, const compoundAsset_t& comp,
+	std::uint64_t oldEffLo, std::uint64_t oldEffHi, std::uint64_t newEffLo, std::uint64_t newEffHi )
+{
+	if ( ( !stats.rigids && !ragdolls.HasAny() ) || s.body.IsInvalid() ) return;
+	const std::uint64_t removedLo = oldEffLo & ~newEffLo;
+	const std::uint64_t removedHi = oldEffHi & ~newEffHi;
+	if ( removedLo == 0 && removedHi == 0 ) return;
+	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+	const Body* sBody = locks.TryGetBody( s.body );
+	if ( !sBody ) return;
+	const RVec3 bodyPos = sBody->GetPosition();
+	const Quat bodyRot = sBody->GetRotation();
+	const Vec3 expand = Vec3::sReplicate( std::max( 0.05f, physics.GetPhysicsSettings().mSpeculativeContactDistance ) );
+	struct collector_t final : CollideShapeBodyCollector
+	{
+		explicit collector_t( std::vector<BodyID>& v ) : ids( v ) {}
+		void AddHit( const BodyID& id ) override { ids.push_back( id ); }
+		std::vector<BodyID>& ids;
+	};
+	neighbors.clear();
+	collector_t collector( neighbors );
+	const SpecifiedBroadPhaseLayerFilter movingFilter{ BroadPhaseLayer( SJ_MOVING ) };
+	unsigned triggerContents = 0;
+	for ( const compoundPart_t& part : comp.parts )
+	{
+		const std::uint64_t bit = std::uint64_t( 1 ) << ( part.partId & 63u );
+		const std::uint64_t word = ( part.partId < 64u ) ? removedLo : removedHi;
+		if ( ( word & bit ) == 0 ) continue;
+		triggerContents |= ( part.contents ? part.contents : s.edit.contents );
+		const Shape* childShape = assets[part.traceAssetIndex - 1].trace->Shape();
+		const Vec3 childComWorld = Vec3( bodyPos ) + bodyRot * ( part.posSI + part.rot * childShape->GetCenterOfMass() );
+		const Mat44 childTransform = Mat44::sRotationTranslation( bodyRot * part.rot, childComWorld );
+		AABox partBounds = childShape->GetWorldSpaceBounds( childTransform, Vec3::sOne() );
+		partBounds.ExpandBy( expand );
+		physics.GetBroadPhaseQuery().CollideAABox( partBounds, collector, movingFilter );
+	}
+	if ( neighbors.empty() ) return;
+	std::sort( neighbors.begin(), neighbors.end() );
+	neighbors.erase( std::unique( neighbors.begin(), neighbors.end() ), neighbors.end() );
+	WakeNeighborsInList( physics, s, triggerContents );
 }
 
 void idSJColliders::SetDefaultGravity( PhysicsSystem& physics, const float gravity[3] )
@@ -582,7 +740,7 @@ void idSJColliders::SetGravity( PhysicsSystem& physics )
 
 void idSJColliders::SyncStepListener( PhysicsSystem& physics )
 {
-	const bool need = !customGravity.empty() || !carryDrives.empty();
+	const bool need = !customGravity.empty() || !carryDrives.empty() || ( fluidQueryFn != nullptr && !rigids.empty() );
 	if ( !stepListenerActive && need )
 	{
 		physics.AddStepListener( this );
@@ -592,6 +750,281 @@ void idSJColliders::SyncStepListener( PhysicsSystem& physics )
 	{
 		physics.RemoveStepListener( this );
 		stepListenerActive = false;
+	}
+}
+
+void idSJColliders::SetFluidQueryCallback( PhysicsSystem& physics, sjFluidQueryFn_t fn, void* user )
+{
+	fluidQueryFn = fn;
+	fluidQueryUser = user;
+	if ( !fn )
+	{
+		pendingFloatSleepSlots.clear();
+		for ( unsigned index : rigids )
+		{
+			auto& s = slots[index];
+			s.lastFluidSurfaceZ = -1.0e30f;
+			s.lastFluidVel[0] = s.lastFluidVel[1] = s.lastFluidVel[2] = 0.0f;
+			s.floatEquilTimer = 0.0f;
+			s.hadFluidLastStep = false;
+		}
+	}
+	SyncStepListener( physics );
+}
+
+namespace
+{
+void SeedFluidSlotFromProbe( sjFluidQueryFn_t fluidQueryFn, void* fluidQueryUser, const Body& body,
+	float& lastSurfaceZ, float lastVel[3], float& floatEquilTimer, bool& hadFluidLastStep )
+{
+	const AABox bounds = body.GetWorldSpaceBounds();
+	const float boundsMinDoom[3]{ bounds.mMin.GetX() / SJ_METERS, bounds.mMin.GetY() / SJ_METERS, bounds.mMin.GetZ() / SJ_METERS };
+	const float boundsMaxDoom[3]{ bounds.mMax.GetX() / SJ_METERS, bounds.mMax.GetY() / SJ_METERS, bounds.mMax.GetZ() / SJ_METERS };
+
+	sjFluidProbe_t probe{};
+	fluidQueryFn( boundsMinDoom, boundsMaxDoom, probe, fluidQueryUser );
+
+	const bool nowInFluid = probe.hasFluid && probe.surfaceZ > boundsMinDoom[2] + 0.1f;
+	hadFluidLastStep = nowInFluid;
+	floatEquilTimer = 0.0f;
+	if ( nowInFluid )
+	{
+		lastSurfaceZ = probe.surfaceZ;
+		lastVel[0] = probe.velocity[0];
+		lastVel[1] = probe.velocity[1];
+		lastVel[2] = probe.velocity[2];
+	}
+	else
+	{
+		lastSurfaceZ = -1.0e30f;
+		lastVel[0] = lastVel[1] = lastVel[2] = 0.0f;
+	}
+}
+}
+
+void idSJColliders::SeedFluidSleepState( const PhysicsSystem& physics )
+{
+	if ( fluidQueryFn == nullptr || rigids.empty() ) return;
+	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+	for ( unsigned index : rigids )
+	{
+		auto& s = slots[index];
+		if ( s.body.IsInvalid() || s.rigid.held ) continue;
+		const Body* body = locks.TryGetBody( s.body );
+		if ( !body || !body->IsDynamic() || body->IsActive() ) continue;
+		SeedFluidSlotFromProbe( fluidQueryFn, fluidQueryUser, *body, s.lastFluidSurfaceZ, s.lastFluidVel, s.floatEquilTimer, s.hadFluidLastStep );
+	}
+}
+
+void idSJColliders::DrainPendingFloatSleepSlots( PhysicsSystem& physics )
+{
+	if ( pendingFloatSleepSlots.empty() ) return;
+	std::sort( pendingFloatSleepSlots.begin(), pendingFloatSleepSlots.end() );
+	pendingFloatSleepSlots.erase( std::unique( pendingFloatSleepSlots.begin(), pendingFloatSleepSlots.end() ), pendingFloatSleepSlots.end() );
+
+	auto& bodies = physics.GetBodyInterfaceNoLock();
+	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+
+	std::vector<unsigned> readySlots;
+	readySlots.reserve( pendingFloatSleepSlots.size() );
+	std::unordered_set<std::uint32_t> readyBodyIds;
+	readyBodyIds.reserve( pendingFloatSleepSlots.size() );
+
+	for ( unsigned slotIdx : pendingFloatSleepSlots )
+	{
+		if ( slotIdx >= slots.size() ) continue;
+		auto& s = slots[slotIdx];
+		if ( s.body.IsInvalid() || s.edit.motion != SJ_RIGID || s.rigid.held || s.carried )
+		{
+			s.floatEquilTimer = 0.0f;
+			continue;
+		}
+		Body* body = locks.TryGetBody( s.body );
+		if ( !body || !body->IsDynamic() || !body->IsActive() )
+		{
+			s.floatEquilTimer = 0.0f;
+			continue;
+		}
+		const Vec3 vComSI = body->GetLinearVelocity();
+		const Vec3 omegaSI = body->GetAngularVelocity();
+		if ( s.floatEquilTimer >= 0.65f &&
+			 vComSI.LengthSq() < ( 0.16f * 0.16f ) &&
+			 omegaSI.LengthSq() < ( 0.4f * 0.4f ) )
+		{
+			readySlots.push_back( slotIdx );
+			readyBodyIds.insert( s.body.GetIndexAndSequenceNumber() );
+		}
+		else
+		{
+			s.floatEquilTimer = 0.0f;
+		}
+	}
+
+	// Only deactivate bodies when every active dynamic body in contact with the cluster is also ready.
+	// Deferred bodies keep their accumulated floatEquilTimer so contacting floaters sleep together.
+	const uint32 numActive = physics.GetNumActiveBodies( EBodyType::RigidBody );
+	const BodyID* activeIDs = numActive ? physics.GetActiveBodiesUnsafe( EBodyType::RigidBody ) : nullptr;
+	if ( !readySlots.empty() && activeIDs != nullptr )
+	{
+		std::vector<const Body*> nonReadyActive;
+		nonReadyActive.reserve( numActive );
+		for ( uint32 i = 0; i < numActive; ++i )
+		{
+			const BodyID aid = activeIDs[i];
+			if ( readyBodyIds.find( aid.GetIndexAndSequenceNumber() ) != readyBodyIds.end() ) continue;
+			const Body* b = locks.TryGetBody( aid );
+			if ( b && b->IsDynamic() )
+			{
+				nonReadyActive.push_back( b );
+			}
+		}
+
+		if ( !nonReadyActive.empty() )
+		{
+			const Vec3 contactPad = Vec3::sReplicate( 0.05f );
+			bool removedAny = true;
+			while ( removedAny && !readySlots.empty() )
+			{
+				removedAny = false;
+				for ( size_t i = 0; i < readySlots.size(); )
+				{
+					const Body* rb = locks.TryGetBody( slots[readySlots[i]].body );
+					bool blocked = false;
+					if ( rb )
+					{
+						AABox rbBox = rb->GetWorldSpaceBounds();
+						rbBox.ExpandBy( contactPad );
+						for ( const Body* other : nonReadyActive )
+						{
+							if ( rbBox.Overlaps( other->GetWorldSpaceBounds() ) &&
+								 physics.WereBodiesInContact( rb->GetID(), other->GetID() ) )
+							{
+								blocked = true;
+								break;
+							}
+						}
+					}
+					if ( blocked )
+					{
+						readyBodyIds.erase( slots[readySlots[i]].body.GetIndexAndSequenceNumber() );
+						if ( rb ) nonReadyActive.push_back( rb );
+						readySlots[i] = readySlots.back();
+						readySlots.pop_back();
+						removedAny = true;
+					}
+					else
+					{
+						++i;
+					}
+				}
+			}
+		}
+	}
+
+	for ( unsigned slotIdx : readySlots )
+	{
+		auto& s = slots[slotIdx];
+		Body* body = locks.TryGetBody( s.body );
+		if ( !body || !body->IsDynamic() || !body->IsActive() ) continue;
+		body->SetLinearVelocity( Vec3::sZero() );
+		body->SetAngularVelocity( Vec3::sZero() );
+		body->ResetForce();
+		body->ResetTorque();
+		bodies.DeactivateBody( s.body );
+		MarkSleepCandidate( slotIdx );
+		s.floatEquilTimer = 0.0f;
+	}
+	pendingFloatSleepSlots.clear();
+}
+
+void idSJColliders::WakeSleepingFluids( PhysicsSystem& physics )
+{
+	if ( fluidQueryFn == nullptr || rigids.empty() ) return;
+	auto& bodies = physics.GetBodyInterfaceNoLock();
+	const auto& locks = physics.GetBodyLockInterfaceNoLock();
+	bool haveActiveBounds = false;
+	float activeMin[3]{ 0.0f, 0.0f, 0.0f };
+	float activeMax[3]{ 0.0f, 0.0f, 0.0f };
+
+	for ( unsigned index : rigids )
+	{
+		auto& s = slots[index];
+		if ( s.body.IsInvalid() || s.rigid.held ) continue;
+		Body* body = locks.TryGetBody( s.body );
+		if ( !body || !body->IsDynamic() || body->IsActive() ) continue;
+
+		const AABox bounds = body->GetWorldSpaceBounds();
+		const float boundsMinDoom[3]{ bounds.mMin.GetX() / SJ_METERS, bounds.mMin.GetY() / SJ_METERS, bounds.mMin.GetZ() / SJ_METERS };
+		const float boundsMaxDoom[3]{ bounds.mMax.GetX() / SJ_METERS, bounds.mMax.GetY() / SJ_METERS, bounds.mMax.GetZ() / SJ_METERS };
+
+		if ( haveActiveBounds && !s.hadFluidLastStep )
+		{
+			if ( boundsMaxDoom[0] < activeMin[0] || boundsMinDoom[0] > activeMax[0] ||
+				 boundsMaxDoom[1] < activeMin[1] || boundsMinDoom[1] > activeMax[1] ||
+				 boundsMaxDoom[2] < activeMin[2] || boundsMinDoom[2] > activeMax[2] )
+			{
+				continue;
+			}
+		}
+
+		sjFluidProbe_t probe{};
+		fluidQueryFn( boundsMinDoom, boundsMaxDoom, probe, fluidQueryUser );
+		if ( !haveActiveBounds && probe.hasActiveBounds )
+		{
+			for ( int k = 0; k < 3; ++k )
+			{
+				activeMin[k] = probe.activeBoundsMin[k];
+				activeMax[k] = probe.activeBoundsMax[k];
+			}
+			haveActiveBounds = true;
+		}
+
+		const bool nowInFluid = probe.hasFluid && probe.surfaceZ > boundsMinDoom[2] + 0.1f;
+		const bool stateChanged = ( nowInFluid != s.hadFluidLastStep );
+		const bool surfaceChanged = nowInFluid && ( std::fabs( probe.surfaceZ - s.lastFluidSurfaceZ ) > 0.25f );
+		const float dvx = probe.velocity[0] - s.lastFluidVel[0];
+		const float dvy = probe.velocity[1] - s.lastFluidVel[1];
+		const float dvz = probe.velocity[2] - s.lastFluidVel[2];
+		const bool velChanged = nowInFluid && ( ( dvx * dvx + dvy * dvy + dvz * dvz ) > ( 2.0f * 2.0f ) );
+
+		if ( !stateChanged && !surfaceChanged && !velChanged )
+		{
+			continue;
+		}
+
+		if ( nowInFluid )
+		{
+			const MotionProperties* mp = body->GetMotionProperties();
+			const float invMass = mp ? mp->GetInverseMass() : 0.0f;
+			const float bodyMassKg = ( invMass > 0.0f ) ? ( 1.0f / invMass ) : 0.0f;
+			const Vec3 boundsSizeSI = bounds.GetSize();
+			const float fullBoxVolSI = boundsSizeSI.GetX() * boundsSizeSI.GetY() * boundsSizeSI.GetZ();
+			const float rhoSI = 1000.0f * std::max( 0.05f, probe.relDensity );
+			const float displacedMassOnFullBoxKg = rhoSI * fullBoxVolSI;
+			const float speedSqDoom = probe.velocity[0] * probe.velocity[0] +
+				probe.velocity[1] * probe.velocity[1] + probe.velocity[2] * probe.velocity[2];
+			if ( s.rigid.mass >= 141.0f && displacedMassOnFullBoxKg < 0.85f * bodyMassKg && speedSqDoom < ( 48.0f * 48.0f ) )
+			{
+				continue;
+			}
+		}
+
+		bodies.ActivateBody( s.body );
+		MarkSleepCandidate( index );
+		s.hadFluidLastStep = nowInFluid;
+		s.floatEquilTimer = 0.0f;
+		if ( nowInFluid )
+		{
+			s.lastFluidSurfaceZ = probe.surfaceZ;
+			s.lastFluidVel[0] = probe.velocity[0];
+			s.lastFluidVel[1] = probe.velocity[1];
+			s.lastFluidVel[2] = probe.velocity[2];
+		}
+		else
+		{
+			s.lastFluidSurfaceZ = -1.0e30f;
+			s.lastFluidVel[0] = s.lastFluidVel[1] = s.lastFluidVel[2] = 0.0f;
+		}
 	}
 }
 
@@ -940,7 +1373,188 @@ void idSJColliders::OnStep( const PhysicsStepListenerContext& context )
 	}
 
 	const float dt = context.mDeltaTime;
-	if ( !( dt > 0.0f ) || carryDrives.empty() ) return;
+	if ( !( dt > 0.0f ) ) return;
+
+	if ( fluidQueryFn != nullptr && !rigids.empty() )
+	{
+		const uint32 numActive = context.mPhysicsSystem->GetNumActiveBodies( EBodyType::RigidBody );
+		const BodyID* activeIDs = numActive ? context.mPhysicsSystem->GetActiveBodiesUnsafe( EBodyType::RigidBody ) : nullptr;
+		for ( uint32 ai = 0; ai < numActive; ++ai )
+		{
+			Body* body = locks.TryGetBody( activeIDs[ai] );
+			if ( !body || !body->IsDynamic() ) continue;
+			const uint64 userData = body->GetUserData();
+			if ( userData == 0 || ( userData & SJ_USERDATA_RAGDOLL_BIT ) != 0 || userData > slots.size() ) continue;
+			const unsigned slotIdx = unsigned( userData - 1 );
+			auto& s = slots[slotIdx];
+			if ( s.body != activeIDs[ai] || s.edit.motion != SJ_RIGID || s.rigid.held ) continue;
+
+			const AABox bounds = body->GetWorldSpaceBounds();
+			const float boundsMinDoom[3]{ bounds.mMin.GetX() / SJ_METERS, bounds.mMin.GetY() / SJ_METERS, bounds.mMin.GetZ() / SJ_METERS };
+			const float boundsMaxDoom[3]{ bounds.mMax.GetX() / SJ_METERS, bounds.mMax.GetY() / SJ_METERS, bounds.mMax.GetZ() / SJ_METERS };
+
+			sjFluidProbe_t probe{};
+			fluidQueryFn( boundsMinDoom, boundsMaxDoom, probe, fluidQueryUser );
+
+			const bool inFluid = probe.hasFluid && probe.surfaceZ > boundsMinDoom[2];
+			if ( !inFluid )
+			{
+				s.hadFluidLastStep = false;
+				s.floatEquilTimer = 0.0f;
+				s.lastFluidSurfaceZ = -1.0e30f;
+				s.lastFluidVel[0] = s.lastFluidVel[1] = s.lastFluidVel[2] = 0.0f;
+				continue;
+			}
+
+			s.hadFluidLastStep = ( probe.surfaceZ > boundsMinDoom[2] + 0.1f );
+			s.lastFluidSurfaceZ = probe.surfaceZ;
+			s.lastFluidVel[0] = probe.velocity[0];
+			s.lastFluidVel[1] = probe.velocity[1];
+			s.lastFluidVel[2] = probe.velocity[2];
+
+			const float surfaceZ_SI = probe.surfaceZ * SJ_METERS;
+			float totalVolSI = 0.0f;
+			float submergedVolSI = 0.0f;
+			Vec3 relCenterOfBuoyancySI = Vec3::sZero();
+			body->GetSubmergedVolume( RVec3( 0.0f, 0.0f, surfaceZ_SI ), Vec3( 0.0f, 0.0f, 1.0f ), totalVolSI, submergedVolSI, relCenterOfBuoyancySI );
+
+			if ( totalVolSI <= 1.0e-8f )
+			{
+				const Vec3 sizeSI = bounds.GetSize();
+				totalVolSI = std::max( 1.0e-8f, sizeSI.GetX() * sizeSI.GetY() * sizeSI.GetZ() );
+				const float subHeightSI = std::clamp( surfaceZ_SI - bounds.mMin.GetZ(), 0.0f, sizeSI.GetZ() );
+				const float frac = sizeSI.GetZ() > 1.0e-6f ? ( subHeightSI / sizeSI.GetZ() ) : 0.0f;
+				submergedVolSI = totalVolSI * frac;
+				const Vec3 cobWorldSI( bounds.GetCenter().GetX(), bounds.GetCenter().GetY(), bounds.mMin.GetZ() + 0.5f * subHeightSI );
+				relCenterOfBuoyancySI = cobWorldSI - Vec3( body->GetCenterOfMassPosition() );
+			}
+
+			if ( submergedVolSI <= 1.0e-9f )
+			{
+				s.floatEquilTimer = 0.0f;
+				continue;
+			}
+
+			MotionProperties* mp = body->GetMotionProperties();
+			const float invMass = mp ? mp->GetInverseMass() : 0.0f;
+			if ( !( invMass > 0.0f ) )
+			{
+				s.floatEquilTimer = 0.0f;
+				continue;
+			}
+
+			const float rhoSI = 1000.0f * std::max( 0.05f, probe.relDensity );
+			const Vec3 gravSI = Load( s.rigid.gravity ) * SJ_METERS;
+			const float bodyMassKg = 1.0f / invMass;
+			const float dispMassKg = rhoSI * submergedVolSI;
+			const float addedMassKg = 0.65f * dispMassKg;
+			const float massScale = bodyMassKg / ( bodyMassKg + addedMassKg );
+
+			// 1. Evaluate hydrodynamic drag FIRST on the body's start-of-substep velocity
+			// (before adding jBuoyLinear, which must pair undamped against JobApplyGravity).
+			const Vec3 vFluidSI( probe.velocity[0] * SJ_METERS, probe.velocity[1] * SJ_METERS, probe.velocity[2] * SJ_METERS );
+			const Vec3 vPointSI = body->GetPointVelocityCOM( relCenterOfBuoyancySI );
+			const Vec3 vRelSI = vFluidSI - vPointSI;
+			const float subFrac = std::clamp( submergedVolSI / std::max( totalVolSI, 1.0e-6f ), 0.0f, 1.0f );
+
+			const float massRatio = std::min( 12.0f, std::max( 1.0f, dispMassKg * invMass ) );
+			const float linDrag = std::max( 0.0f, probe.linearDrag );
+			const float kLin = linDrag * subFrac * std::sqrt( massRatio ) * ( 2.0f + 2.0f * vRelSI.Length() ) * dt;
+			const float alpha = std::min( 0.55f, kLin );
+			Vec3 deltaV = vRelSI * alpha;
+
+			float kVert = alpha;
+			if ( subFrac > 0.02f && subFrac < 0.98f )
+			{
+				const float surfaceHeave = 4.0f * subFrac * ( 1.0f - subFrac );
+				const float kHeave = linDrag * std::sqrt( massRatio ) * ( 2.0f * subFrac + 6.0f * surfaceHeave + 2.5f * subFrac * std::abs( vRelSI.GetZ() ) ) * dt;
+				kVert = std::max( kVert, kHeave );
+			}
+			const Vec3 vCOM = body->GetLinearVelocity();
+			if ( vCOM.GetZ() > vFluidSI.GetZ() )
+			{
+				const float vUp = vCOM.GetZ() - vFluidSI.GetZ();
+				const float kRise = linDrag * subFrac * massRatio * ( 0.45f * vUp ) * dt;
+				kVert += kRise;
+			}
+			deltaV.SetZ( vRelSI.GetZ() * std::min( 0.65f, kVert ) );
+
+			const Vec3 jDrag = deltaV / invMass;
+			body->SetLinearVelocityClamped( body->GetLinearVelocity() + deltaV );
+
+			Vec3 dOmegaDrag = mp->MultiplyWorldSpaceInverseInertiaByVector(
+				body->GetRotation(), relCenterOfBuoyancySI.Cross( jDrag ) );
+			const float maxOmegaKick = 2.0f * dt;
+			const float dOmegaLen = dOmegaDrag.Length();
+			if ( dOmegaLen > maxOmegaKick && dOmegaLen > 0.0f )
+			{
+				dOmegaDrag *= ( maxOmegaKick / dOmegaLen );
+			}
+			body->SetAngularVelocityClamped( body->GetAngularVelocity() + dOmegaDrag );
+
+			// Angular water damping.
+			const float angDrag = std::max( 0.0f, probe.angularDrag );
+			body->SetAngularVelocityClamped( body->GetAngularVelocity() * std::exp( -angDrag * subFrac * 4.0f * dt ) );
+
+			// 2. Hydrodynamic added virtual mass buoyancy impulse (pairs with JobApplyGravity).
+			const float effBuoyMassKg = bodyMassKg * ( dispMassKg + addedMassKg ) / ( bodyMassKg + addedMassKg );
+			const Vec3 jBuoyLinear = -gravSI * ( effBuoyMassKg * dt );
+			body->AddImpulse( jBuoyLinear );
+
+			Vec3 tauImpulse = relCenterOfBuoyancySI.Cross( jBuoyLinear ) * massScale;
+			const Vec3 dOmegaBuoy = mp->MultiplyWorldSpaceInverseInertiaByVector( body->GetRotation(), tauImpulse );
+			const float maxBuoyOmegaKick = 2.5f * dt;
+			const float dOmegaBuoyLen = dOmegaBuoy.Length();
+			if ( dOmegaBuoyLen > maxBuoyOmegaKick && dOmegaBuoyLen > 0.0f )
+			{
+				tauImpulse *= ( maxBuoyOmegaKick / dOmegaBuoyLen );
+			}
+			body->AddAngularImpulse( tauImpulse );
+
+			// Trap Fix 3: Floating equilibrium damp-to-sleep (deferred to owner thread in Apply).
+			// Measure post-gravity velocity (vNow + gravDeltaV) so jBuoyLinear's gravity cancellation is preserved!
+			if ( s.hadFluidLastStep && subFrac > 0.01f )
+			{
+				const Vec3 gravDeltaV = ( mp->GetGravityFactor() > 0.0f ) ? ( gravSI * dt ) : Vec3::sZero();
+				const Vec3 vPostGrav = body->GetLinearVelocity() + gravDeltaV;
+				const Vec3 omegaSI = body->GetAngularVelocity();
+				const Vec3 vRelCom = vPostGrav - vFluidSI;
+				const float horizSlipSq = vRelCom.GetX() * vRelCom.GetX() + vRelCom.GetY() * vRelCom.GetY();
+				if ( std::abs( vPostGrav.GetZ() ) < 0.16f && horizSlipSq < ( 0.16f * 0.16f ) && omegaSI.LengthSq() < ( 0.4f * 0.4f ) )
+				{
+					s.floatEquilTimer += dt;
+					if ( s.floatEquilTimer >= 0.20f )
+					{
+						const float settleDecay = std::exp( -dt / 0.15f );
+						const Vec3 vSettled(
+							vFluidSI.GetX() + vRelCom.GetX() * settleDecay,
+							vFluidSI.GetY() + vRelCom.GetY() * settleDecay,
+							vPostGrav.GetZ() * settleDecay );
+						body->SetLinearVelocityClamped( vSettled - gravDeltaV );
+						body->SetAngularVelocityClamped( omegaSI * settleDecay );
+					}
+					if ( s.hadFluidLastStep && s.floatEquilTimer >= 0.65f && vFluidSI.LengthSq() < ( 0.03f * 0.03f ) && !s.carried )
+					{
+						body->SetLinearVelocityClamped( -gravDeltaV );
+						body->SetAngularVelocityClamped( Vec3::sZero() );
+						body->ResetForce();
+						body->ResetTorque();
+						pendingFloatSleepSlots.push_back( slotIdx );
+					}
+				}
+				else
+				{
+					s.floatEquilTimer = 0.0f;
+				}
+			}
+			else
+			{
+				s.floatEquilTimer = 0.0f;
+			}
+		}
+	}
+
+	if ( carryDrives.empty() ) return;
 	const Vec3 worldGravity = context.mPhysicsSystem->GetGravity();
 	for ( const auto& entry : carryDrives )
 	{
@@ -1017,8 +1631,10 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 	for ( unsigned index : rigids )
 	{
 		const auto& s = slots[index];
-		if ( s.rigid.held ) continue;
-		const auto& body = *locks.TryGetBody( s.body );
+		if ( s.rigid.held || s.body.IsInvalid() ) continue;
+		const auto* bodyPtr = locks.TryGetBody( s.body );
+		if ( !bodyPtr ) continue;
+		const auto& body = *bodyPtr;
 		auto& out = poses.emplace_back();
 		out.slot = index;
 		out.serial = s.edit.serial;
@@ -1047,7 +1663,7 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 			const Vec3 velocity = relative + event.mNormal * ( event.mApproach - relative.Dot( event.mNormal ) );
 			const bool touching = event.mStep + 1 == substeps && physics.WereBodiesInContact( a.GetID(), b.GetID() );
 			const float impulseLbUS = event.mImpulse / ( SJ_KG * SJ_METERS );
-			auto emit = [&]( const slot_t* s, const Body& other, SubShapeID sub, Vec3Arg normal, Vec3Arg v )
+			auto emit = [&]( const slot_t* s, const Body& selfBody, SubShapeID selfSub, const Body& other, SubShapeID sub, Vec3Arg normal, Vec3Arg v )
 			{
 				if ( !s ) return;
 				const auto* target = Find( other );
@@ -1073,6 +1689,16 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 				c.order = order;
 				c.serial = s->edit.serial;
 				c.spawn = s->edit.spawn;
+				c.selfPartId = -1;
+				c.otherPartId = -1;
+				if ( s->edit.shape.index > 0 && s->edit.shape.index <= assets.size() && assets[s->edit.shape.index - 1].compound )
+				{
+					compoundDecoded_t selfDecoded{};
+					if ( DecodeCompoundSubShape( *s, selfBody.GetShape(), selfSub, selfDecoded ) )
+					{
+						c.selfPartId = int( selfDecoded.partId );
+					}
+				}
 				c.touching = touching;
 				c.substep = event.mStep;
 				c.fresh = event.mNew;
@@ -1092,7 +1718,23 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 					c.otherClipId = e.clipId;
 					const auto& asset = assets[e.shape.index - 1];
 					mesh = asset.model.get();
-					if ( !mesh )
+					if ( asset.compound )
+					{
+						compoundDecoded_t otherDecoded{};
+						if ( DecodeCompoundSubShape( *target, other.GetShape(), sub, otherDecoded ) )
+						{
+							c.otherPartId = int( otherDecoded.partId );
+							c.hit.contents = otherDecoded.contents;
+							c.hit.materialID = otherDecoded.material;
+							c.hit.polygonID = unsigned( otherDecoded.childTrace->Face( otherDecoded.remainder, ( other.GetRotation() * otherDecoded.part->rot ).Conjugated() * normal ) );
+						}
+						else
+						{
+							c.hit.contents = e.contents;
+							c.hit.materialID = e.material;
+						}
+					}
+					else if ( !mesh )
 					{
 						c.hit.contents = e.contents;
 						c.hit.materialID = e.material;
@@ -1123,8 +1765,8 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 					}
 				}
 			};
-			emit( sa, b, event.mPair.GetSubShapeID2(), -event.mNormal, velocity );
-			emit( sb, a, event.mPair.GetSubShapeID1(), event.mNormal, -velocity );
+			emit( sa, a, event.mPair.GetSubShapeID1(), b, event.mPair.GetSubShapeID2(), -event.mNormal, velocity );
+			emit( sb, b, event.mPair.GetSubShapeID2(), a, event.mPair.GetSubShapeID1(), event.mNormal, -velocity );
 		}
 
 		// Mover 5x crush detection: opposing contact impulses in the same substep
@@ -1256,9 +1898,11 @@ void idSJColliders::Publish( const PhysicsSystem& physics, sjRigidFrame_t& frame
 namespace
 {
 constexpr std::uint32_t kStateBlobMagic = 0x534A5354u; // "SJST"
-constexpr std::uint32_t kStateBlobVersion = 3u;
+constexpr std::uint32_t kStateBlobVersion = 5u;
 constexpr std::size_t kStateHeaderBytes = 20;
-constexpr std::size_t kStateSlotBytes = 16;
+constexpr std::size_t kStateSlotBytesV3 = 16;
+constexpr std::size_t kStateSlotBytesV4 = 32;
+constexpr std::size_t kStateSlotBytesV5 = 53;
 
 void WriteU8( std::vector<std::uint8_t>& out, std::uint8_t v )
 {
@@ -1284,6 +1928,14 @@ void WriteU64( std::vector<std::uint8_t>& out, std::uint64_t v )
 {
 	WriteU32( out, std::uint32_t( v & 0xFFFFFFFFu ) );
 	WriteU32( out, std::uint32_t( v >> 32 ) );
+}
+
+void WriteF32( std::vector<std::uint8_t>& out, float v )
+{
+	std::uint32_t u = 0;
+	static_assert( sizeof( float ) == sizeof( std::uint32_t ) );
+	memcpy( &u, &v, sizeof( u ) );
+	WriteU32( out, u );
 }
 
 bool ReadU8( const std::uint8_t* data, std::size_t size, std::size_t& offset, std::uint8_t& out )
@@ -1320,22 +1972,25 @@ bool ReadU64( const std::uint8_t* data, std::size_t size, std::size_t& offset, s
 	return true;
 }
 
+bool ReadF32( const std::uint8_t* data, std::size_t size, std::size_t& offset, float& out )
+{
+	std::uint32_t u = 0;
+	if ( !ReadU32( data, size, offset, u ) ) return false;
+	memcpy( &out, &u, sizeof( out ) );
+	return true;
+}
+
 class sjRigidOnlyStateFilter_t final : public StateRecorderFilter
 {
 public:
-	sjRigidOnlyStateFilter_t( const PhysicsSystem& inPhysics, const idSJRagdollManager& inRagdolls ) :
+	sjRigidOnlyStateFilter_t( const PhysicsSystem& inPhysics, const idSJRagdollManager& inRagdolls, const idSJColliders& inColliders ) :
 		locks( inPhysics.GetBodyLockInterfaceNoLock() ),
-		ragdolls( inRagdolls ) {}
-
-	bool IsRagdollBody( const BodyID& id ) const
-	{
-		const Body* b = locks.TryGetBody( id );
-		return b != nullptr && ( b->GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) != 0;
-	}
+		ragdolls( inRagdolls ),
+		colliders( inColliders ) {}
 
 	bool ShouldSaveBody( const Body& inBody ) const override
 	{
-		return ( inBody.GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) == 0;
+		return colliders.ShouldSaveBody( inBody );
 	}
 
 	bool ShouldSaveConstraint( const Constraint& inConstraint ) const override
@@ -1345,18 +2000,32 @@ public:
 
 	bool ShouldSaveContact( const BodyID& inBody1, const BodyID& inBody2 ) const override
 	{
-		return !IsRagdollBody( inBody1 ) && !IsRagdollBody( inBody2 );
+		const Body* b1 = locks.TryGetBody( inBody1 );
+		const Body* b2 = locks.TryGetBody( inBody2 );
+		return b1 != nullptr && b2 != nullptr && ShouldSaveBody( *b1 ) && ShouldSaveBody( *b2 );
 	}
 
 	bool ShouldRestoreContact( const BodyID& inBody1, const BodyID& inBody2 ) const override
 	{
-		return !IsRagdollBody( inBody1 ) && !IsRagdollBody( inBody2 );
+		const Body* b1 = locks.TryGetBody( inBody1 );
+		const Body* b2 = locks.TryGetBody( inBody2 );
+		return b1 != nullptr && b2 != nullptr && ShouldSaveBody( *b1 ) && ShouldSaveBody( *b2 );
 	}
 
 private:
 	const BodyLockInterfaceNoLock& locks;
 	const idSJRagdollManager& ragdolls;
+	const idSJColliders& colliders;
 };
+}
+
+bool idSJColliders::ShouldSaveBody( const Body& inBody ) const
+{
+	const uint64 tag = inBody.GetUserData();
+	if ( ( tag & SJ_USERDATA_RAGDOLL_BIT ) != 0 ) return false;
+	if ( tag == 0 ) return true;
+	const slot_t* s = Find( inBody );
+	return s != nullptr && !s->compoundEmpty && s->edit.shape.index != 0;
 }
 
 bool idSJColliders::BuildStateBlob( const PhysicsSystem& physics, std::vector<std::uint8_t>& outBlob ) const
@@ -1372,22 +2041,55 @@ bool idSJColliders::BuildStateBlob( const PhysicsSystem& physics, std::vector<st
 		std::uint8_t reportedAsleep;
 		std::uint8_t wakeOnRelease;
 		std::uint8_t held;
+		std::uint64_t compoundMaskLo;
+		std::uint64_t compoundMaskHi;
+		float floatEquilTimer;
+		float lastFluidSurfaceZ;
+		float lastFluidVel[3];
+		std::uint8_t hadFluidLastStep;
+		bool hasCompoundRigidProps;
+		float mass;
+		float center[3];
+		float inertia[3][3];
 	};
 	std::vector<slotRecord_t> records;
 	records.reserve( slots.size() );
+	std::size_t compoundRigidCount = 0;
 	for ( const auto& s : slots )
 	{
-		if ( s.body.IsInvalid() ) continue;
-		records.push_back( {
+		if ( s.body.IsInvalid() && !s.compoundEmpty ) continue;
+		if ( s.edit.shape.index == 0 ) continue;
+		const bool isCompound = s.edit.shape.index <= assets.size() && assets[s.edit.shape.index - 1].compound != nullptr;
+		const bool hasCompoundRigidProps = ( s.edit.motion == SJ_RIGID ) && isCompound;
+		const std::uint8_t heldByte = std::uint8_t( ( ( s.edit.motion == SJ_RIGID && s.rigid.held ) ? 1u : 0u ) |
+			( hasCompoundRigidProps ? 0x80u : 0u ) );
+		if ( hasCompoundRigidProps ) ++compoundRigidCount;
+		slotRecord_t rec{
 			std::uint32_t( s.edit.spawn ),
 			std::int32_t( s.edit.clipId ),
 			s.edit.serial,
-			std::uint32_t( s.body.GetIndexAndSequenceNumber() ),
+			s.body.IsInvalid() ? BodyID::cInvalidBodyID : std::uint32_t( s.body.GetIndexAndSequenceNumber() ),
 			static_cast<std::uint8_t>( s.edit.motion ),
 			std::uint8_t( s.reportedAsleep ? 1u : 0u ),
 			std::uint8_t( s.wakeOnRelease ? 1u : 0u ),
-			std::uint8_t( ( s.edit.motion == SJ_RIGID && s.rigid.held ) ? 1u : 0u )
-		} );
+			heldByte,
+			s.edit.compoundMaskLo,
+			s.edit.compoundMaskHi,
+			s.floatEquilTimer,
+			s.lastFluidSurfaceZ,
+			{ s.lastFluidVel[0], s.lastFluidVel[1], s.lastFluidVel[2] },
+			std::uint8_t( s.hadFluidLastStep ? 1u : 0u ),
+			hasCompoundRigidProps,
+			s.rigid.mass,
+			{},
+			{}
+		};
+		if ( hasCompoundRigidProps )
+		{
+			memcpy( rec.center, s.rigid.center, sizeof( rec.center ) );
+			memcpy( rec.inertia, s.rigid.inertia, sizeof( rec.inertia ) );
+		}
+		records.push_back( rec );
 	}
 	std::sort( records.begin(), records.end(), []( const slotRecord_t& a, const slotRecord_t& b )
 	{
@@ -1399,14 +2101,16 @@ bool idSJColliders::BuildStateBlob( const PhysicsSystem& physics, std::vector<st
 	std::string joltData;
 	{
 		StateRecorderImpl recorder;
-		sjRigidOnlyStateFilter_t filter( physics, ragdolls );
+		sjRigidOnlyStateFilter_t filter( physics, ragdolls, *this );
 		physics.SaveState( recorder, EStateRecorderState::All, &filter );
 		if ( recorder.IsFailed() ) return false;
 		joltData = recorder.GetData();
 	}
 	if ( joltData.size() > std::size_t( UINT32_MAX ) ) return false;
 
-	const std::size_t totalSize = kStateHeaderBytes + records.size() * kStateSlotBytes + sizeof( std::uint32_t ) + joltData.size();
+	constexpr std::size_t kCompoundRigidPropsBytes = 13u * sizeof( float );
+	const std::size_t totalSize = kStateHeaderBytes + records.size() * kStateSlotBytesV5 +
+		compoundRigidCount * kCompoundRigidPropsBytes + sizeof( std::uint32_t ) + joltData.size();
 	outBlob.reserve( totalSize );
 	WriteU32( outBlob, kStateBlobMagic );
 	WriteU32( outBlob, kStateBlobVersion );
@@ -1421,6 +2125,22 @@ bool idSJColliders::BuildStateBlob( const PhysicsSystem& physics, std::vector<st
 		WriteU8( outBlob, r.reportedAsleep );
 		WriteU8( outBlob, r.wakeOnRelease );
 		WriteU8( outBlob, r.held );
+		WriteU64( outBlob, r.compoundMaskLo );
+		WriteU64( outBlob, r.compoundMaskHi );
+		WriteF32( outBlob, r.floatEquilTimer );
+		WriteF32( outBlob, r.lastFluidSurfaceZ );
+		WriteF32( outBlob, r.lastFluidVel[0] );
+		WriteF32( outBlob, r.lastFluidVel[1] );
+		WriteF32( outBlob, r.lastFluidVel[2] );
+		WriteU8( outBlob, r.hadFluidLastStep );
+	}
+	for ( const auto& r : records )
+	{
+		if ( !r.hasCompoundRigidProps ) continue;
+		WriteF32( outBlob, r.mass );
+		for ( int c = 0; c < 3; ++c ) WriteF32( outBlob, r.center[c] );
+		for ( int row = 0; row < 3; ++row )
+			for ( int col = 0; col < 3; ++col ) WriteF32( outBlob, r.inertia[row][col] );
 	}
 	records.clear();
 	records.shrink_to_fit();
@@ -1476,12 +2196,13 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 		error = "state blob magic mismatch";
 		return false;
 	}
-	if ( version != kStateBlobVersion )
+	if ( version != 3u && version != 4u && version != kStateBlobVersion )
 	{
 		error = "unsupported state blob version";
 		return false;
 	}
-	if ( std::size_t( numLiveSlots ) > ( size - offset - sizeof( std::uint32_t ) ) / kStateSlotBytes )
+	const std::size_t slotBytes = ( version == 3u ) ? kStateSlotBytesV3 : ( version == 4u ) ? kStateSlotBytesV4 : kStateSlotBytesV5;
+	if ( std::size_t( numLiveSlots ) > ( size - offset - sizeof( std::uint32_t ) ) / slotBytes )
 	{
 		error = "truncated state blob slot table";
 		return false;
@@ -1494,27 +2215,143 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 		std::uint8_t reportedAsleep;
 		std::uint8_t wakeOnRelease;
 		std::uint8_t held;
+		std::uint64_t compoundMaskLo;
+		std::uint64_t compoundMaskHi;
+		float floatEquilTimer = 0.0f;
+		float lastFluidSurfaceZ = -1.0e30f;
+		float lastFluidVel[3]{};
+		bool hadFluidLastStep = false;
+		bool hasFluidSleepState = false;
+		bool hasCompoundRigidProps = false;
+		float mass = 0.0f;
+		float center[3]{};
+		float inertia[3][3]{};
 		bool used = false;
 	};
-	std::map<std::pair<std::uint32_t, std::int32_t>, std::vector<savedRecord_t>> lookup;
+	struct parsedEntry_t
+	{
+		std::uint32_t spawn = 0;
+		std::int32_t clipId = 0;
+		savedRecord_t rec{};
+	};
+	std::vector<parsedEntry_t> parsed;
+	parsed.reserve( numLiveSlots );
 	for ( std::uint32_t i = 0; i < numLiveSlots; ++i )
 	{
 		std::uint32_t spawn = 0, bodyIDRaw = 0;
 		std::int32_t clipId = 0;
-		std::uint8_t motion = 0, reportedAsleep = 0, wakeOnRelease = 0, held = 0;
+		std::uint8_t motion = 0, reportedAsleep = 0, wakeOnRelease = 0, heldByte = 0;
+		std::uint64_t compoundMaskLo = ~std::uint64_t( 0 );
+		std::uint64_t compoundMaskHi = ~std::uint64_t( 0 );
+		float floatEquilTimer = 0.0f;
+		float lastFluidSurfaceZ = -1.0e30f;
+		float lastFluidVel[3]{};
+		std::uint8_t hadFluidLastStep = 0;
 		if ( !ReadU32( data, size, offset, spawn ) ||
 			 !ReadI32( data, size, offset, clipId ) ||
 			 !ReadU32( data, size, offset, bodyIDRaw ) ||
 			 !ReadU8( data, size, offset, motion ) ||
 			 !ReadU8( data, size, offset, reportedAsleep ) ||
 			 !ReadU8( data, size, offset, wakeOnRelease ) ||
-			 !ReadU8( data, size, offset, held ) )
+			 !ReadU8( data, size, offset, heldByte ) )
 		{
 			error = "truncated state blob record";
 			return false;
 		}
-		lookup[{ spawn, clipId }].push_back( { bodyIDRaw, motion, reportedAsleep, wakeOnRelease, held, false } );
+		if ( version >= 4u && ( !ReadU64( data, size, offset, compoundMaskLo ) || !ReadU64( data, size, offset, compoundMaskHi ) ) )
+		{
+			error = "truncated state blob record";
+			return false;
+		}
+		if ( version >= 5u )
+		{
+			if ( !ReadF32( data, size, offset, floatEquilTimer ) ||
+				 !ReadF32( data, size, offset, lastFluidSurfaceZ ) ||
+				 !ReadF32( data, size, offset, lastFluidVel[0] ) ||
+				 !ReadF32( data, size, offset, lastFluidVel[1] ) ||
+				 !ReadF32( data, size, offset, lastFluidVel[2] ) ||
+				 !ReadU8( data, size, offset, hadFluidLastStep ) )
+			{
+				error = "truncated state blob record";
+				return false;
+			}
+			if ( !std::isfinite( floatEquilTimer ) || floatEquilTimer < 0.0f ||
+				 !std::isfinite( lastFluidSurfaceZ ) ||
+				 !std::isfinite( lastFluidVel[0] ) || !std::isfinite( lastFluidVel[1] ) || !std::isfinite( lastFluidVel[2] ) )
+			{
+				error = "invalid fluid sleep state in blob";
+				return false;
+			}
+		}
+		const bool hasCompoundRigidProps = ( version >= 4u ) && ( ( heldByte & 0x80u ) != 0u );
+		const std::uint8_t held = std::uint8_t( heldByte & 0x7Fu );
+		if ( hasCompoundRigidProps && motion != std::uint8_t( SJ_RIGID ) )
+		{
+			error = "invalid state blob record";
+			return false;
+		}
+		savedRecord_t srec{};
+		srec.bodyIDRaw = bodyIDRaw;
+		srec.motion = motion;
+		srec.reportedAsleep = reportedAsleep;
+		srec.wakeOnRelease = wakeOnRelease;
+		srec.held = held;
+		srec.compoundMaskLo = compoundMaskLo;
+		srec.compoundMaskHi = compoundMaskHi;
+		srec.floatEquilTimer = floatEquilTimer;
+		srec.lastFluidSurfaceZ = lastFluidSurfaceZ;
+		srec.lastFluidVel[0] = lastFluidVel[0];
+		srec.lastFluidVel[1] = lastFluidVel[1];
+		srec.lastFluidVel[2] = lastFluidVel[2];
+		srec.hadFluidLastStep = ( hadFluidLastStep != 0 );
+		srec.hasFluidSleepState = ( version >= 5u );
+		srec.hasCompoundRigidProps = hasCompoundRigidProps;
+		parsed.push_back( { spawn, clipId, srec } );
 	}
+	for ( auto& entry : parsed )
+	{
+		if ( !entry.rec.hasCompoundRigidProps ) continue;
+		if ( !ReadF32( data, size, offset, entry.rec.mass ) )
+		{
+			error = "truncated state blob record";
+			return false;
+		}
+		for ( int c = 0; c < 3; ++c )
+		{
+			if ( !ReadF32( data, size, offset, entry.rec.center[c] ) )
+			{
+				error = "truncated state blob record";
+				return false;
+			}
+		}
+		for ( int row = 0; row < 3; ++row )
+		{
+			for ( int col = 0; col < 3; ++col )
+			{
+				if ( !ReadF32( data, size, offset, entry.rec.inertia[row][col] ) )
+				{
+					error = "truncated state blob record";
+					return false;
+				}
+			}
+		}
+		sjRigidInput_t checkRigid{};
+		checkRigid.mass = entry.rec.mass;
+		memcpy( checkRigid.center, entry.rec.center, sizeof( entry.rec.center ) );
+		memcpy( checkRigid.inertia, entry.rec.inertia, sizeof( entry.rec.inertia ) );
+		if ( !ValidMass( checkRigid ) )
+		{
+			error = "invalid compound rigid mass properties";
+			return false;
+		}
+	}
+	std::map<std::pair<std::uint32_t, std::int32_t>, std::vector<savedRecord_t>> lookup;
+	for ( const auto& entry : parsed )
+	{
+		lookup[{ entry.spawn, entry.clipId }].push_back( entry.rec );
+	}
+	parsed.clear();
+	parsed.shrink_to_fit();
 	std::uint32_t joltBytes = 0;
 	if ( !ReadU32( data, size, offset, joltBytes ) || joltBytes == 0 || std::size_t( joltBytes ) != size - offset )
 	{
@@ -1540,6 +2377,19 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 		bool reportedAsleep = false;
 		bool wakeOnRelease = false;
 		bool held = false;
+		bool targetEmpty = false;
+		std::uint64_t compoundMaskLo = ~std::uint64_t( 0 );
+		std::uint64_t compoundMaskHi = ~std::uint64_t( 0 );
+		bool hasFluidSleepState = false;
+		float floatEquilTimer = 0.0f;
+		float lastFluidSurfaceZ = -1.0e30f;
+		float lastFluidVel[3]{};
+		bool hadFluidLastStep = false;
+		bool hasCompoundRigidProps = false;
+		float mass = 0.0f;
+		float center[3]{};
+		float inertia[3][3]{};
+		float inertiaUnit = 1.0f;
 	};
 
 	std::vector<liveRebuild_t> live;
@@ -1550,7 +2400,7 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 	std::vector<unsigned> liveSlots;
 	for ( unsigned i = 0; i < slots.size(); ++i )
 	{
-		if ( !slots[i].body.IsInvalid() ) liveSlots.push_back( i );
+		if ( !slots[i].body.IsInvalid() || slots[i].compoundEmpty ) liveSlots.push_back( i );
 	}
 	std::sort( liveSlots.begin(), liveSlots.end(), [&]( unsigned a, unsigned b )
 	{
@@ -1564,47 +2414,92 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 	for ( unsigned slotIdx : liveSlots )
 	{
 		const auto& s = slots[slotIdx];
-		const Body* body = locks.TryGetBody( s.body );
-		if ( !body )
-		{
-			error = "missing live body during restore";
-			return false;
-		}
 		liveRebuild_t item;
 		item.slotIdx = slotIdx;
-		item.wasActive = body->IsActive();
-		item.settings = body->GetBodyCreationSettings();
-		if ( body->IsDynamic() )
+		item.targetEmpty = s.compoundEmpty;
+		item.compoundMaskLo = s.edit.compoundMaskLo;
+		item.compoundMaskHi = s.edit.compoundMaskHi;
+		item.inertiaUnit = s.inertiaUnit;
+		const bool isCompound = s.edit.shape.index > 0 && s.edit.shape.index <= assets.size() && assets[s.edit.shape.index - 1].compound != nullptr;
+
+		if ( !s.body.IsInvalid() )
 		{
-			const MotionProperties* mp = body->GetMotionProperties();
-			item.hasMotionProps = true;
-			item.invMass = mp->GetInverseMassUnchecked();
-			item.invInertiaDiag = mp->GetInverseInertiaDiagonal();
-			item.inertiaRot = mp->GetInertiaRotation();
-		}
-		else if ( s.edit.motion == SJ_RIGID && !body->IsStatic() )
-		{
-			// Held SJ_RIGID bodies are currently Kinematic in Jolt; never call
-			// GetInverseInertiaDiagonal() on Kinematic (hits JPH_ASSERT).
-			const MassProperties m = Properties( s.rigid );
-			Mat44 rot;
-			Vec3 diag;
-			if ( m.mMass > 0.0f && m.DecomposePrincipalMomentsOfInertia( rot, diag ) && !diag.IsNearZero() )
+			const Body* body = locks.TryGetBody( s.body );
+			if ( !body )
 			{
-				item.hasMotionProps = true;
-				item.invMass = 1.0f / m.mMass;
-				item.invInertiaDiag = diag.Reciprocal() / s.inertiaUnit;
-				item.inertiaRot = rot.GetQuaternion();
+				error = "missing live body during restore";
+				return false;
 			}
-			else
+			item.wasActive = body->IsActive();
+			item.settings = body->GetBodyCreationSettings();
+			if ( body->IsDynamic() )
 			{
 				const MotionProperties* mp = body->GetMotionProperties();
-				const Quat iRot = mp->GetInertiaRotation();
-				const Mat44 rMat = Mat44::sRotation( iRot );
 				item.hasMotionProps = true;
 				item.invMass = mp->GetInverseMassUnchecked();
-				item.invInertiaDiag = ( rMat.Transposed3x3() * mp->GetLocalSpaceInverseInertiaUnchecked() * rMat ).GetDiagonal3();
-				item.inertiaRot = iRot;
+				item.invInertiaDiag = mp->GetInverseInertiaDiagonal();
+				item.inertiaRot = mp->GetInertiaRotation();
+			}
+			else if ( s.edit.motion == SJ_RIGID && !body->IsStatic() )
+			{
+				// Held SJ_RIGID bodies are currently Kinematic in Jolt; never call
+				// GetInverseInertiaDiagonal() on Kinematic (hits JPH_ASSERT).
+				const MassProperties m = Properties( s.rigid );
+				Mat44 rot;
+				Vec3 diag;
+				if ( m.mMass > 0.0f && m.DecomposePrincipalMomentsOfInertia( rot, diag ) && !diag.IsNearZero() )
+				{
+					item.hasMotionProps = true;
+					item.invMass = 1.0f / m.mMass;
+					item.invInertiaDiag = diag.Reciprocal() / s.inertiaUnit;
+					item.inertiaRot = rot.GetQuaternion();
+				}
+				else
+				{
+					const MotionProperties* mp = body->GetMotionProperties();
+					const Quat iRot = mp->GetInertiaRotation();
+					const Mat44 rMat = Mat44::sRotation( iRot );
+					item.hasMotionProps = true;
+					item.invMass = mp->GetInverseMassUnchecked();
+					item.invInertiaDiag = ( rMat.Transposed3x3() * mp->GetLocalSpaceInverseInertiaUnchecked() * rMat ).GetDiagonal3();
+					item.inertiaRot = iRot;
+				}
+			}
+		}
+		else
+		{
+			const Vec3 pos = Load( s.edit.origin ) * SJ_METERS;
+			const Quat rot = Mat44( Vec4( Load( s.edit.axis[0] ), 0 ), Vec4( Load( s.edit.axis[1] ), 0 ),
+				Vec4( Load( s.edit.axis[2] ), 0 ), Vec4( 0, 0, 0, 1 ) ).GetQuaternion().Normalized();
+			item.settings = BodyCreationSettings( assets[s.edit.shape.index - 1].Shape(), pos, rot,
+				s.edit.motion == SJ_FIXED ? EMotionType::Static : s.edit.motion == SJ_RIGID ? EMotionType::Dynamic : EMotionType::Kinematic,
+				s.edit.motion == SJ_RIGID ? SJ_MOVING : SJ_STATIC );
+			SJ_ApplyBodySettings( item.settings );
+			item.settings.mUserData = uint64( s.edit.slot ) + 1;
+			if ( s.edit.motion == SJ_RIGID )
+			{
+				item.settings.mOverrideMassProperties = EOverrideMassProperties::MassAndInertiaProvided;
+				item.settings.mMassPropertiesOverride = Properties( s.rigid );
+				item.settings.mMotionQuality = EMotionQuality::LinearCast;
+				item.settings.mRestitution = s.rigid.mass >= 11.0f && s.rigid.mass < 220.0f ? 0.05f : 0.0f;
+				item.settings.mFriction = s.rigid.noContact ? 0.0f : 0.6f;
+				const MassProperties m = Properties( s.rigid );
+				const float unit = InertiaUnit( s.rigid );
+				Mat44 mRot;
+				Vec3 diag;
+				if ( m.mMass > 0.0f && m.DecomposePrincipalMomentsOfInertia( mRot, diag ) && !diag.IsNearZero() )
+				{
+					item.hasMotionProps = true;
+					item.invMass = 1.0f / m.mMass;
+					item.invInertiaDiag = diag.Reciprocal() / unit;
+					item.inertiaRot = mRot.GetQuaternion();
+				}
+			}
+			else if ( s.edit.motion != SJ_FIXED )
+			{
+				item.settings.mOverrideMassProperties = EOverrideMassProperties::MassAndInertiaProvided;
+				item.settings.mMassPropertiesOverride.mMass = 1;
+				item.settings.mMassPropertiesOverride.mInertia = Mat44::sIdentity();
 			}
 		}
 		item.reportedAsleep = s.reportedAsleep;
@@ -1618,6 +2513,53 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 			{
 				if ( rec.used ) continue;
 				if ( rec.motion != std::uint8_t( s.edit.motion ) ) continue;
+				unsigned savedActiveCount = 1;
+				RefConst<MutableCompoundShape> savedCompound;
+				if ( isCompound )
+				{
+					savedCompound = BuildFilteredCompound( *assets[s.edit.shape.index - 1].compound, rec.compoundMaskLo, rec.compoundMaskHi, savedActiveCount );
+				}
+				const bool savedEmpty = isCompound && savedActiveCount == 0;
+				if ( savedEmpty )
+				{
+					if ( rec.bodyIDRaw != BodyID::cInvalidBodyID )
+					{
+						error = "invalid or conflicting saved BodyID";
+						return false;
+					}
+					rec.used = true;
+					++matchedCount;
+					item.targetEmpty = true;
+					item.compoundMaskLo = rec.compoundMaskLo;
+					item.compoundMaskHi = rec.compoundMaskHi;
+					item.reportedAsleep = rec.reportedAsleep != 0;
+					item.wakeOnRelease = rec.wakeOnRelease != 0;
+					item.hasFluidSleepState = rec.hasFluidSleepState;
+					if ( rec.hasFluidSleepState )
+					{
+						item.floatEquilTimer = rec.floatEquilTimer;
+						item.lastFluidSurfaceZ = rec.lastFluidSurfaceZ;
+						memcpy( item.lastFluidVel, rec.lastFluidVel, sizeof( rec.lastFluidVel ) );
+						item.hadFluidLastStep = rec.hadFluidLastStep;
+					}
+					if ( s.edit.motion == SJ_RIGID )
+					{
+						item.held = rec.held != 0;
+						if ( rec.hasCompoundRigidProps )
+						{
+							sjRigidInput_t restoredRigid = s.rigid;
+							restoredRigid.mass = rec.mass;
+							memcpy( restoredRigid.center, rec.center, sizeof( rec.center ) );
+							memcpy( restoredRigid.inertia, rec.inertia, sizeof( rec.inertia ) );
+							item.hasCompoundRigidProps = true;
+							item.mass = rec.mass;
+							memcpy( item.center, rec.center, sizeof( rec.center ) );
+							memcpy( item.inertia, rec.inertia, sizeof( rec.inertia ) );
+							item.inertiaUnit = InertiaUnit( restoredRigid );
+						}
+					}
+					break;
+				}
 				if ( rec.bodyIDRaw == BodyID::cInvalidBodyID || ( rec.bodyIDRaw & BodyID::cBroadPhaseBit ) != 0 )
 				{
 					error = "invalid or conflicting saved BodyID";
@@ -1633,10 +2575,35 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 				}
 				rec.used = true;
 				++matchedCount;
+				item.targetEmpty = false;
+				item.compoundMaskLo = rec.compoundMaskLo;
+				item.compoundMaskHi = rec.compoundMaskHi;
 				item.targetID = id;
 				item.hasCustomID = true;
 				item.reportedAsleep = rec.reportedAsleep != 0;
 				item.wakeOnRelease = rec.wakeOnRelease != 0;
+				item.hasFluidSleepState = rec.hasFluidSleepState;
+				if ( rec.hasFluidSleepState )
+				{
+					item.floatEquilTimer = rec.floatEquilTimer;
+					item.lastFluidSurfaceZ = rec.lastFluidSurfaceZ;
+					memcpy( item.lastFluidVel, rec.lastFluidVel, sizeof( rec.lastFluidVel ) );
+					item.hadFluidLastStep = rec.hadFluidLastStep;
+				}
+				if ( isCompound )
+				{
+					RefConst<Shape> restoredShape = savedCompound.GetPtr();
+					if ( s.edit.motion == SJ_RIGID )
+					{
+						const float* centerPtr = rec.hasCompoundRigidProps ? rec.center : s.rigid.center;
+						const Vec3 offset = Load( centerPtr ) * SJ_METERS - savedCompound->GetCenterOfMass();
+						if ( offset != Vec3::sZero() )
+						{
+							restoredShape = new OffsetCenterOfMassShape( savedCompound.GetPtr(), offset );
+						}
+					}
+					item.settings.SetShape( restoredShape.GetPtr() );
+				}
 				if ( s.edit.motion == SJ_RIGID )
 				{
 					item.held = rec.held != 0;
@@ -1645,6 +2612,36 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 					{
 						item.settings.mLinearVelocity = Vec3::sZero();
 						item.settings.mAngularVelocity = Vec3::sZero();
+					}
+					if ( rec.hasCompoundRigidProps && isCompound )
+					{
+						sjRigidInput_t restoredRigid = s.rigid;
+						restoredRigid.mass = rec.mass;
+						memcpy( restoredRigid.center, rec.center, sizeof( rec.center ) );
+						memcpy( restoredRigid.inertia, rec.inertia, sizeof( rec.inertia ) );
+						const MassProperties m = Properties( restoredRigid );
+						const float unit = InertiaUnit( restoredRigid );
+						item.settings.mOverrideMassProperties = EOverrideMassProperties::MassAndInertiaProvided;
+						item.settings.mMassPropertiesOverride = m;
+						item.settings.mRestitution = restoredRigid.mass >= 11.0f && restoredRigid.mass < 220.0f ? 0.05f : 0.0f;
+						Mat44 mRot;
+						Vec3 diag;
+						if ( m.mMass > 0.0f && m.DecomposePrincipalMomentsOfInertia( mRot, diag ) && !diag.IsNearZero() )
+						{
+							item.hasMotionProps = true;
+							item.invMass = 1.0f / m.mMass;
+							item.invInertiaDiag = diag.Reciprocal() / unit;
+							item.inertiaRot = mRot.GetQuaternion();
+						}
+						else
+						{
+							item.hasMotionProps = false;
+						}
+						item.inertiaUnit = unit;
+						item.hasCompoundRigidProps = true;
+						item.mass = rec.mass;
+						memcpy( item.center, rec.center, sizeof( rec.center ) );
+						memcpy( item.inertia, rec.inertia, sizeof( rec.inertia ) );
 					}
 				}
 				break;
@@ -1662,6 +2659,7 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 	// Pre-allocate all replacement bodies before retiring any existing body.
 	for ( auto& item : live )
 	{
+		if ( item.targetEmpty ) continue;
 		item.created = bodies.CreateBodyWithoutID( item.settings );
 		if ( !item.created )
 		{
@@ -1684,6 +2682,7 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 	for ( const auto& item : live )
 	{
 		auto& s = slots[item.slotIdx];
+		if ( s.body.IsInvalid() ) continue;
 		bodies.RemoveBody( s.body );
 		bodies.DestroyBody( s.body );
 		s.body = BodyID();
@@ -1717,12 +2716,17 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 			s.sleepPoseReset = false;
 			s.wakeOnRelease = false;
 			s.carried = false;
+			s.compoundEmpty = false;
 		}
 		for ( auto& s : slots )
 		{
 			s.sleepPending = false;
 			s.sleepPoseReset = false;
 			s.carried = false;
+			s.lastFluidSurfaceZ = -1.0e30f;
+			s.lastFluidVel[0] = s.lastFluidVel[1] = s.lastFluidVel[2] = 0.0f;
+			s.floatEquilTimer = 0.0f;
+			s.hadFluidLastStep = false;
 		}
 		rigids.clear();
 		customGravity.clear();
@@ -1730,6 +2734,7 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 		queuedPushes.clear();
 		queuedWeights.clear();
 		sleepCandidates.clear();
+		pendingFloatSleepSlots.clear();
 		sleepEvents.clear();
 		crushes.clear();
 		SyncStepListener( physics );
@@ -1739,7 +2744,7 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 	};
 	for ( auto& item : live )
 	{
-		if ( !item.hasCustomID ) continue;
+		if ( item.targetEmpty || !item.hasCustomID ) continue;
 		if ( !bodies.AssignBodyID( item.created, item.targetID ) )
 		{
 			return abortRestore( "failed to assign saved BodyID during restore", false );
@@ -1750,7 +2755,7 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 	}
 	for ( auto& item : live )
 	{
-		if ( item.hasCustomID ) continue;
+		if ( item.targetEmpty || item.hasCustomID ) continue;
 		if ( !bodies.AssignBodyID( item.created ) )
 		{
 			return abortRestore( "failed to assign BodyID during restore", false );
@@ -1772,6 +2777,7 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 	queuedPushes.clear();
 	queuedWeights.clear();
 	sleepCandidates.clear();
+	pendingFloatSleepSlots.clear();
 	sleepEvents.clear();
 	crushes.clear();
 	rigids.clear();
@@ -1782,6 +2788,10 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 		s.sleepPending = false;
 		s.sleepPoseReset = false;
 		s.carried = false;
+		s.lastFluidSurfaceZ = -1.0e30f;
+		s.lastFluidVel[0] = s.lastFluidVel[1] = s.lastFluidVel[2] = 0.0f;
+		s.floatEquilTimer = 0.0f;
+		s.hadFluidLastStep = false;
 		if ( s.body.IsInvalid() )
 		{
 			s.reportedAsleep = false;
@@ -1792,6 +2802,21 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 	for ( const auto& item : live )
 	{
 		auto& s = slots[item.slotIdx];
+		s.compoundEmpty = item.targetEmpty;
+		s.edit.compoundMaskLo = item.compoundMaskLo;
+		s.edit.compoundMaskHi = item.compoundMaskHi;
+		if ( item.hasCompoundRigidProps && s.edit.motion == SJ_RIGID )
+		{
+			s.rigid.mass = item.mass;
+			memcpy( s.rigid.center, item.center, sizeof( item.center ) );
+			memcpy( s.rigid.inertia, item.inertia, sizeof( item.inertia ) );
+			s.inertiaUnit = item.inertiaUnit;
+		}
+		if ( item.targetEmpty )
+		{
+			if ( s.edit.motion == SJ_RIGID ) s.rigid.held = item.held;
+			continue;
+		}
 		if ( s.edit.motion == SJ_FIXED ) ++stats.fixed;
 		else if ( s.edit.motion == SJ_MOVER ) ++stats.movers;
 		else if ( s.edit.motion == SJ_PROXY ) ++stats.proxies;
@@ -1811,7 +2836,7 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 	StateRecorderImpl recorder;
 	recorder.WriteBytes( data + offset, joltBytes );
 	recorder.Rewind();
-	sjRigidOnlyStateFilter_t filter( physics, ragdolls );
+	sjRigidOnlyStateFilter_t filter( physics, ragdolls, *this );
 	if ( !physics.RestoreState( recorder, &filter ) || recorder.IsFailed() )
 	{
 		return abortRestore( "Jolt RestoreState failed", true );
@@ -1878,6 +2903,17 @@ bool idSJColliders::RestoreStateBlob( PhysicsSystem& physics, BodyID groundBody,
 			if ( item.hasCustomID && !s.rigid.held && s.reportedAsleep != !body->IsActive() )
 			{
 				MarkSleepCandidate( item.slotIdx );
+			}
+			if ( item.hasFluidSleepState )
+			{
+				s.floatEquilTimer = item.floatEquilTimer;
+				s.lastFluidSurfaceZ = item.lastFluidSurfaceZ;
+				memcpy( s.lastFluidVel, item.lastFluidVel, sizeof( item.lastFluidVel ) );
+				s.hadFluidLastStep = item.hadFluidLastStep;
+			}
+			else if ( fluidQueryFn != nullptr && !s.rigid.held && !body->IsActive() )
+			{
+				SeedFluidSlotFromProbe( fluidQueryFn, fluidQueryUser, *body, s.lastFluidSurfaceZ, s.lastFluidVel, s.floatEquilTimer, s.hadFluidLastStep );
 			}
 		}
 	}

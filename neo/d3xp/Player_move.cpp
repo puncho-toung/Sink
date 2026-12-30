@@ -44,6 +44,10 @@ idCVar pm_clientAuthoritative_Lerp( "pm_clientAuthoritative_Lerp", "0.9f", CVAR_
 idCVar pm_clientAuthoritative_Divergence( "pm_clientAuthoritative_Divergence", "200.0f", CVAR_FLOAT, "" );
 idCVar pm_clientInterpolation_Divergence( "pm_clientInterpolation_Divergence", "5000.0f", CVAR_FLOAT, "" );
 
+void SJ_ResetPlayerFluidDamageTimestamps()
+{
+}
+
 idCVar pm_clientAuthoritative_minSpeedSquared( "pm_clientAuthoritative_minSpeedSquared", "1000.0f", CVAR_FLOAT, "" );
 
 // distance between ladder rungs (actually is half that distance, but this sounds better)
@@ -829,9 +833,23 @@ void idPlayer::UpdateAir()
 	{
 		return;
 	}
+	if( noclip || spectating || gameLocal.inCinematic )
+	{
+		if( airless )
+		{
+			airless = false;
+			StopSound( SND_CHANNEL_BODY2, false );
+			if( hud )
+			{
+				hud->UpdateOxygen( false, 100 );
+			}
+		}
+		airMsec = pm_airMsec.GetInteger();
+		return;
+	}
 
 	// see if the player is connected to the info_vacuum
-	bool	newAirless = false;
+	bool	vacuumAirless = false;
 
 	if( gameLocal.vacuumAreaNum != -1 )
 	{
@@ -851,9 +869,54 @@ void idPlayer::UpdateAir()
 			{
 				areaNum = gameRenderWorld->PointInArea( this->GetPhysics()->GetOrigin() );
 			}
-			newAirless = gameRenderWorld->AreasAreConnected( gameLocal.vacuumAreaNum, areaNum, PS_BLOCK_AIR );
+			vacuumAirless = gameRenderWorld->AreasAreConnected( gameLocal.vacuumAreaNum, areaNum, PS_BLOCK_AIR );
 		}
 	}
+
+	const bool hasFluidState = SJ_FluidHasAnyActiveOrWetState();
+	sjFluidSample_t eyeSample;
+	sjFluidSample_t feetSample;
+	float effFeetSubmersion = 0.0f;
+	bool fluidAirless = false;
+	float fluidDrownSec = 20.0f;
+
+	if( hasFluidState )
+	{
+		const idVec3 org = GetPhysics()->GetOrigin();
+		SJ_FluidSamplePoint( GetEyePosition(), eyeSample );
+		if( !SJ_FluidSamplePoint( org + idVec3( 0.0f, 0.0f, 1.0f ), feetSample ) )
+		{
+			sjFluidSample_t colSample;
+			const idBounds feetBounds( org - idVec3( 2.0f, 2.0f, 1.0f ), org + idVec3( 2.0f, 2.0f, 9.0f ) );
+			if( SJ_FluidSampleColumnBounds( feetBounds, colSample ) && colSample.floorZ > org.z + 1.0f && org.z >= colSample.floorZ - 8.0f )
+			{
+				feetSample = colSample;
+			}
+		}
+		const bool feetSubmerged = feetSample.hasSpan &&
+								   feetSample.totalLiquidDepth >= 0.5f &&
+								   feetSample.surfaceZ > org.z + 0.5f &&
+								   org.z >= feetSample.crustTopZ - 8.0f;
+		effFeetSubmersion = feetSubmerged
+			? Max( feetSample.submersionDepth, feetSample.surfaceZ - org.z )
+			: 0.0f;
+
+		if( physicsObj.GetWaterLevel() >= WATERLEVEL_HEAD || eyeSample.submersionDepth > 2.0f )
+		{
+			const sjFluidElement_t eyeElem = ( eyeSample.elementAtPoint != SJ_ELEM_NONE )
+				? eyeSample.elementAtPoint
+				: ( ( eyeSample.topElement != SJ_ELEM_NONE ) ? eyeSample.topElement : SJ_ELEM_WATER );
+			fluidDrownSec = Max( 1.0f, SJ_FluidGetElementSpec( eyeElem ).drownSec );
+			fluidAirless = true;
+		}
+		else if( ( eyeSample.smokeDensity >= 0.5f || eyeSample.toxicDensity >= 0.5f ) && !PowerUpActive( ENVIROTIME ) )
+		{
+			fluidAirless = true;
+			fluidDrownSec = ( eyeSample.toxicDensity >= 0.5f ) ? 12.0f : 20.0f;
+		}
+	}
+
+	bool	newAirless = vacuumAirless || fluidAirless;
 
 	if( PowerUpActive( ENVIROTIME ) )
 	{
@@ -867,7 +930,18 @@ void idPlayer::UpdateAir()
 			StartSound( "snd_decompress", SND_CHANNEL_ANY, SSF_GLOBAL, false, NULL );
 			StartSound( "snd_noAir", SND_CHANNEL_BODY2, 0, false, NULL );
 		}
-		airMsec -= ( gameLocal.time - gameLocal.previousTime );
+		const int dtMs = Max( 0, gameLocal.time - gameLocal.previousTime );
+		if( fluidAirless )
+		{
+			const float fullAirMs = Max( 1000.0f, pm_airMsec.GetFloat() );
+			const int fluidDrainMs = ( dtMs > 0 ) ? Max( 1, idMath::Ftoi( float( dtMs ) * ( fullAirMs / ( fluidDrownSec * 1000.0f ) ) ) ) : 0;
+			const int drainMs = vacuumAirless ? Max( dtMs, fluidDrainMs ) : fluidDrainMs;
+			airMsec -= drainMs;
+		}
+		else
+		{
+			airMsec -= dtMs;
+		}
 		if( airMsec < 0 )
 		{
 			airMsec = 0;
@@ -898,9 +972,92 @@ void idPlayer::UpdateAir()
 
 	airless = newAirless;
 
+	if( hasFluidState && !common->IsClient() )
+	{
+		sjFluidSample_t coatSample = ( effFeetSubmersion > 0.0f || feetSample.isBurning ) ? feetSample : eyeSample;
+		if( effFeetSubmersion > 0.0f )
+		{
+			coatSample.submersionDepth = Max( coatSample.submersionDepth, effFeetSubmersion );
+		}
+		SJ_FluidApplyEntityCoat( this, coatSample, gameLocal.time );
+
+		if( !godmode && !PowerUpActive( INVULNERABILITY ) )
+		{
+			int& lastDmgMs = lastFluidDmgMs;
+			if( lastDmgMs > gameLocal.time )
+			{
+				lastDmgMs = 0;
+			}
+			if( lastDmgMs == 0 || ( gameLocal.time - lastDmgMs ) >= 500 )
+			{
+				float fluidDps = 0.0f;
+				const int wl = physicsObj.GetWaterLevel();
+				const sjFluidElement_t contactElem = ( feetSample.elementAtPoint != SJ_ELEM_NONE )
+					? feetSample.elementAtPoint
+					: ( ( feetSample.dominantElement != SJ_ELEM_NONE ) ? feetSample.dominantElement : feetSample.topElement );
+				const sjFluidElement_t hazardElem = ( contactElem == SJ_ELEM_SLIME || contactElem == SJ_ELEM_LAVA )
+					? contactElem
+					: ( ( eyeSample.elementAtPoint == SJ_ELEM_SLIME || eyeSample.elementAtPoint == SJ_ELEM_LAVA ) ? eyeSample.elementAtPoint : SJ_ELEM_NONE );
+
+				if( hazardElem == SJ_ELEM_SLIME || hazardElem == SJ_ELEM_LAVA )
+				{
+					const sjFluidElementSpec_t& spec = SJ_FluidGetElementSpec( hazardElem );
+					if( wl >= WATERLEVEL_HEAD || eyeSample.submersionDepth > 2.0f )
+					{
+						fluidDps += spec.dpsHead;
+					}
+					else if( wl == WATERLEVEL_WAIST )
+					{
+						fluidDps += spec.dpsWaist;
+					}
+					else if( wl >= WATERLEVEL_FEET || effFeetSubmersion > 0.0f )
+					{
+						fluidDps += spec.dpsFeet;
+					}
+				}
+				if( feetSample.isBurning || eyeSample.isBurning )
+				{
+					fluidDps += 15.0f;
+				}
+				if( feetSample.isScaldingSteam || eyeSample.isScaldingSteam )
+				{
+					fluidDps += Min( 12.0f, Max( feetSample.scaldDps, eyeSample.scaldDps ) );
+				}
+				if( ( feetSample.toxicDensity >= 0.35f || eyeSample.toxicDensity >= 0.35f ) && !PowerUpActive( ENVIROTIME ) )
+				{
+					fluidDps += 6.0f;
+				}
+				if( feetSample.isElectricShocked || eyeSample.isElectricShocked )
+				{
+					fluidDps += 20.0f;
+				}
+
+				if( fluidDps > 0.0f )
+				{
+					const char* hazardDmgDef = "damage_fluidHazard";
+					const idDict* dmgDef = gameLocal.FindEntityDefDict( hazardDmgDef, false );
+					if( dmgDef == NULL )
+					{
+						hazardDmgDef = "damage_noair";
+						dmgDef = gameLocal.FindEntityDefDict( hazardDmgDef, false );
+					}
+					const float baseDmg = ( dmgDef != NULL ) ? Max( 1.0f, dmgDef->GetFloat( "damage", "1" ) ) : 1.0f;
+					const float intervalSec = ( lastDmgMs > 0 ) ? idMath::ClampFloat( 0.1f, 0.75f, MS2SEC( gameLocal.time - lastDmgMs ) ) : 0.5f;
+					const float dmgScale = ( fluidDps * intervalSec ) / baseDmg;
+					if( dmgScale > 0.0f )
+					{
+						Damage( NULL, NULL, vec3_origin, hazardDmgDef, dmgScale, 0 );
+					}
+					lastDmgMs = gameLocal.time;
+				}
+			}
+		}
+	}
+
 	if( hud )
 	{
-		hud->UpdateOxygen( airless, 100 * airMsec / pm_airMsec.GetInteger() );
+		const int maxAirMs = Max( 1, pm_airMsec.GetInteger() );
+		hud->UpdateOxygen( airless, 100 * airMsec / maxAirMs );
 	}
 }
 

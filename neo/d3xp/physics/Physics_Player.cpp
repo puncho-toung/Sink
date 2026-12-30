@@ -323,7 +323,7 @@ bool idPhysics_Player::SlideMove( bool gravity, bool stepUp, bool stepDown, bool
 			{
 				// decrease velocity based on the total mass of the objects being pushed ?
 				const float massScale = 1.0f - idMath::ClampFloat( 0.0f, 1000.0f, totalMass - 20.0f ) * ( 1.0f / 950.0f );
-				clampedMassScale = SJ_RigidBackendActive() ? Max( 0.0f, massScale ) : massScale;
+				clampedMassScale = ( common->IsClient() || SJ_RigidBackendActive() ) ? Max( 0.0f, massScale ) : massScale;
 				current.velocity *= clampedMassScale;
 				pushed = true;
 			}
@@ -651,6 +651,30 @@ void idPhysics_Player::WaterMove()
 
 	idPhysics_Player::Accelerate( wishdir, wishspeed, PM_WATERACCELERATE );
 
+	if( waterLevel >= WATERLEVEL_FEET && SJ_FluidHasAnyActiveOrWetState() )
+	{
+		sjFluidSample_t fluidSample;
+		if( SJ_FluidSamplePoint( current.origin + idVec3( 0.0f, 0.0f, 16.0f ), fluidSample ) )
+		{
+			const idVec2 fluidXY = fluidSample.velocity.ToVec2();
+			const float curSpeed = fluidXY.Length();
+			if( curSpeed > SJ_FLUID_CURRENT_PUSH_MIN )
+			{
+				const float clampedSpeed = Min( curSpeed, SJ_FLUID_FACE_SPEED_CAP );
+				const idVec2 dirXY = fluidXY * ( 1.0f / curSpeed );
+				const float wlScale = idMath::ClampFloat( 0.33f, 1.0f, float( waterLevel ) / 3.0f );
+				const float blend = Min( 1.0f, frametime * 4.5f * wlScale );
+				const float proj = current.velocity.x * dirXY.x + current.velocity.y * dirXY.y;
+				const float addSpeed = ( clampedSpeed - proj ) * blend;
+				if( addSpeed > 0.0f )
+				{
+					current.velocity.x += dirXY.x * addSpeed;
+					current.velocity.y += dirXY.y * addSpeed;
+				}
+			}
+		}
+	}
+
 	// make sure we can go up slopes easily under water
 	if( groundPlane && ( current.velocity * groundTrace.c.normal ) < 0.0f )
 	{
@@ -822,6 +846,30 @@ void idPhysics_Player::WalkMove()
 	}
 
 	idPhysics_Player::Accelerate( wishdir, wishspeed, accelerate );
+
+	if( waterLevel >= WATERLEVEL_FEET && SJ_FluidHasAnyActiveOrWetState() )
+	{
+		sjFluidSample_t fluidSample;
+		if( SJ_FluidSamplePoint( current.origin + idVec3( 0.0f, 0.0f, 16.0f ), fluidSample ) )
+		{
+			const idVec2 fluidXY = fluidSample.velocity.ToVec2();
+			const float curSpeed = fluidXY.Length();
+			if( curSpeed > SJ_FLUID_CURRENT_PUSH_MIN )
+			{
+				const float clampedSpeed = Min( curSpeed, SJ_FLUID_FACE_SPEED_CAP );
+				const idVec2 dirXY = fluidXY * ( 1.0f / curSpeed );
+				const float wlScale = idMath::ClampFloat( 0.33f, 1.0f, float( waterLevel ) / 3.0f );
+				const float blend = Min( 1.0f, frametime * 4.5f * wlScale );
+				const float proj = current.velocity.x * dirXY.x + current.velocity.y * dirXY.y;
+				const float addSpeed = ( clampedSpeed - proj ) * blend;
+				if( addSpeed > 0.0f )
+				{
+					current.velocity.x += dirXY.x * addSpeed;
+					current.velocity.y += dirXY.y * addSpeed;
+				}
+			}
+		}
+	}
 
 	if( ( groundMaterial && groundMaterial->GetSurfaceFlags() & SURF_SLICK ) || current.movementFlags & PMF_TIME_KNOCKBACK )
 	{

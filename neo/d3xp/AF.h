@@ -113,6 +113,8 @@ public:
 	}
 	bool					WithdrawAFClipsForSJRestore();
 	bool					RestoreSJRagdoll();
+	bool					EnsureClientPoseActive();
+	void					InvalidatePoseCache();
 	void					SetConstraintPosition( const char* name, const idVec3& pos );
 
 	idPhysics_AF* 			GetPhysics()

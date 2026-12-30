@@ -53,6 +53,150 @@ idCVar g_projectileDebug( "g_projectileDebug", "0", CVAR_BOOL, "Debug projectile
 idCVar g_projectileCatchUp( "g_projectileCatchUp", "0", CVAR_GAME | CVAR_BOOL, "server projectile catch-up; actors are never rewound" );
 int idProjectile::simulationDropped;
 
+struct sjProjFluidTrack_t
+{
+	idVec3 org;
+	int spawnId;
+	bool valid;
+};
+
+static sjProjFluidTrack_t s_projFluidTrack[MAX_GENTITIES];
+
+void SJ_ResetProjectileFluidCache()
+{
+	for( int i = 0; i < MAX_GENTITIES; ++i )
+	{
+		s_projFluidTrack[i].org.Zero();
+		s_projFluidTrack[i].spawnId = -1;
+		s_projFluidTrack[i].valid = false;
+	}
+}
+
+static ID_INLINE void SJ_SeedProjFluidTrack( const idEntity* ent, const idVec3& org )
+{
+	if( ent != NULL && ent->entityNumber >= 0 && ent->entityNumber < MAX_GENTITIES )
+	{
+		sjProjFluidTrack_t& tr = s_projFluidTrack[ent->entityNumber];
+		tr.org = org;
+		tr.spawnId = gameLocal.GetSpawnId( ent );
+		tr.valid = true;
+	}
+}
+
+static ID_INLINE idVec3 SJ_GetProjFluidPrevOrg( const idEntity* ent, const idVec3& fallback )
+{
+	if( ent != NULL && ent->entityNumber >= 0 && ent->entityNumber < MAX_GENTITIES )
+	{
+		const sjProjFluidTrack_t& tr = s_projFluidTrack[ent->entityNumber];
+		if( tr.valid && tr.spawnId == gameLocal.GetSpawnId( ent ) )
+		{
+			return tr.org;
+		}
+	}
+	return fallback;
+}
+
+static bool SJ_AttenuateHitscanSegment( float& damagePower, float& accumNormDist, const idVec3& segStart, const idVec3& segEnd, idVec3& outStopPt )
+{
+	outStopPt = segEnd;
+	if( ( segEnd - segStart ).LengthSqr() <= 1.0e-4f )
+	{
+		return false;
+	}
+	bool fluidStopped = false;
+	idVec3 splashPos = vec3_origin;
+	sjFluidElement_t splashElem = SJ_ELEM_NONE;
+	const float segRemScale = SJ_FluidRayAttenuateHitscan( segStart, segEnd, outStopPt, fluidStopped, &splashPos, &splashElem );
+	if( splashElem != SJ_ELEM_NONE && gameRenderWorld != NULL )
+	{
+		gameRenderWorld->AddFieldEvent( FIELD_EVENT_WAKE, splashPos, 24.0f, 18.0f );
+	}
+	const float prevNorm = idMath::ClampFloat( 0.0f, 1.0f, accumNormDist );
+	const float segNorm = Max( 0.0f, 1.0f - segRemScale );
+	const float nextNorm = prevNorm + segNorm;
+	if( fluidStopped || nextNorm >= 0.99f )
+	{
+		if( !fluidStopped && segNorm > 1e-4f && prevNorm > 0.0f )
+		{
+			const float frac = idMath::ClampFloat( 0.0f, 1.0f, ( 1.0f - prevNorm ) / segNorm );
+			const idVec3 entryPt = ( splashElem != SJ_ELEM_NONE ) ? splashPos : segStart;
+			outStopPt = entryPt + ( segEnd - entryPt ) * frac;
+		}
+		accumNormDist = 1.0f;
+		damagePower = 0.0f;
+		return true;
+	}
+	accumNormDist = nextNorm;
+	const float prevRem = Max( 0.01f, 1.0f - prevNorm );
+	damagePower *= Max( 0.0f, ( 1.0f - nextNorm ) / prevRem );
+	return false;
+}
+
+static bool SJ_IsBulletOrHitscanProjectile( const idProjectile* proj )
+{
+	if( proj == NULL )
+	{
+		return false;
+	}
+	if( proj->spawnArgs.GetBool( "net_instanthit" ) )
+	{
+		return true;
+	}
+	const char* defName = proj->GetEntityDefName();
+	const char* dmgName = proj->spawnArgs.GetString( "def_damage" );
+	return ( defName != NULL && idStr::FindText( defName, "bullet", false ) >= 0 ) ||
+		   ( dmgName != NULL && idStr::FindText( dmgName, "bullet", false ) >= 0 );
+}
+
+static int SJ_ClassifyProjectileFluidStimulus( const idProjectile* proj )
+{
+	if( proj == NULL )
+	{
+		return SJ_STIM_NONE;
+	}
+	const char* stimArg = proj->spawnArgs.GetString( "fluid_stimulus", "" );
+	if( stimArg != NULL && stimArg[0] != '\0' )
+	{
+		if( idStr::Icmp( stimArg, "cryo" ) == 0 || idStr::Icmp( stimArg, "freeze" ) == 0 )
+		{
+			return SJ_STIM_CRYO;
+		}
+		if( idStr::Icmp( stimArg, "fire" ) == 0 )
+		{
+			return SJ_STIM_FIRE;
+		}
+		if( idStr::Icmp( stimArg, "electric" ) == 0 || idStr::Icmp( stimArg, "spark" ) == 0 )
+		{
+			return SJ_STIM_SPARK_ELECTRIC;
+		}
+		if( idStr::Icmp( stimArg, "douse" ) == 0 || idStr::Icmp( stimArg, "water" ) == 0 )
+		{
+			return SJ_STIM_WATER_DOUSE;
+		}
+	}
+	const char* defName = proj->GetEntityDefName();
+	const char* dmgName = proj->spawnArgs.GetString( "def_damage" );
+	auto hasAny = [&]( const char* kw ) -> bool
+	{
+		return ( defName != NULL && idStr::FindText( defName, kw, false ) >= 0 ) ||
+			   ( dmgName != NULL && idStr::FindText( dmgName, kw, false ) >= 0 );
+	};
+	if( hasAny( "cryo" ) || hasAny( "freeze" ) || hasAny( "ice" ) )
+	{
+		return SJ_STIM_CRYO;
+	}
+	if( hasAny( "plasma" ) || hasAny( "bfg" ) || hasAny( "electric" ) )
+	{
+		return SJ_STIM_SPARK_ELECTRIC;
+	}
+	if( hasAny( "fireball" ) || hasAny( "rocket" ) || hasAny( "grenade" ) ||
+		hasAny( "burn" ) || hasAny( "incendiary" ) || hasAny( "flame" ) )
+	{
+		return SJ_STIM_FIRE;
+	}
+	return SJ_STIM_NONE;
+}
+
 void idProjectile::ClearSimulationQueue()
 {
 	projectilesToSimulate.Zero();
@@ -107,6 +251,7 @@ idProjectile::idProjectile() :
 	lightEndTime		= 0;
 	lightColor			= vec3_zero;
 	damagePower			= 1.0f;
+	fluidNormDist		= 0.0f;
 	launchedFromGrabber = false;
 	suppressCollisionImpulse = false;
 	mTouchTriggers		= false;
@@ -168,6 +313,7 @@ void idProjectile::Save( idSaveGame* savefile ) const
 	savefile->WriteInt( ( int )state );
 
 	savefile->WriteFloat( damagePower );
+	savefile->WriteFloat( fluidNormDist );
 
 	savefile->WriteStaticObject( physicsObj );
 	savefile->WriteStaticObject( thruster );
@@ -291,6 +437,14 @@ void idProjectile::Restore( idRestoreGame* savefile )
 	savefile->ReadInt( ( int& )state );
 
 	savefile->ReadFloat( damagePower );
+	if( savefile->GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V5 )
+	{
+		savefile->ReadFloat( fluidNormDist );
+	}
+	else
+	{
+		fluidNormDist = 0.0f;
+	}
 
 	savefile->ReadStaticObject( physicsObj );
 	RestorePhysics( &physicsObj );
@@ -362,6 +516,8 @@ void idProjectile::Restore( idRestoreGame* savefile )
 			lightDefHandle = gameRenderWorld->AddLightDef( &renderLight );
 		}
 	}
+
+	SJ_SeedProjFluidTrack( this, GetPhysics()->GetOrigin() );
 }
 
 /*
@@ -563,6 +719,7 @@ void idProjectile::Launch( const idVec3& start, const idVec3& dir, const idVec3&
 	speed = velocity.Length() * launchPower;
 
 	damagePower = dmgPower;
+	fluidNormDist = 0.0f;
 
 	spawnArgs.GetAngles( "angular_velocity", "0 0 0", angular_velocity );
 
@@ -654,16 +811,32 @@ void idProjectile::Launch( const idVec3& start, const idVec3& dir, const idVec3&
 
 	launchOrigin = start;
 	launchAxis = axis;
+	SJ_SeedProjFluidTrack( this, start );
 
 	thruster.SetPosition( &physicsObj, 0, idVec3( GetPhysics()->GetBounds()[ 0 ].x, 0, 0 ) );
 
+	bool stoppedInFluid = false;
 	if( !common->IsClient() || fl.skipReplication )
 	{
 		if( fuse <= 0 )
 		{
 			// run physics for 1 second
 			RunPhysics();
-			PostEventMS( &EV_Remove, spawnArgs.GetInt( "remove_time", "1500" ) );
+			if( state != EXPLODED && state != FIZZLED && SJ_FluidHasAnyActiveOrWetState() && SJ_IsBulletOrHitscanProjectile( this ) )
+			{
+				idVec3 fluidStopPt;
+				if( SJ_AttenuateHitscanSegment( damagePower, fluidNormDist, start, GetPhysics()->GetOrigin(), fluidStopPt ) )
+				{
+					SetOrigin( fluidStopPt );
+					physicsObj.SetLinearVelocity( vec3_origin );
+					Fizzle();
+					stoppedInFluid = true;
+				}
+			}
+			if( !stoppedInFluid )
+			{
+				PostEventMS( &EV_Remove, spawnArgs.GetInt( "remove_time", "1500" ) );
+			}
 		}
 		else if( spawnArgs.GetBool( "detonate_on_fuse" ) )
 		{
@@ -714,7 +887,10 @@ void idProjectile::Launch( const idVec3& start, const idVec3& dir, const idVec3&
 
 	UpdateVisuals();
 
-	state = LAUNCHED;
+	if( !stoppedInFluid )
+	{
+		state = LAUNCHED;
+	}
 }
 
 /*
@@ -757,6 +933,8 @@ void idProjectile::Think()
 	}
 
 	// run physics
+	const idVec3 prevFluidOrg = GetPhysics()->GetOrigin();
+	SJ_SeedProjFluidTrack( this, prevFluidOrg );
 	if( state == LAUNCHED && !( thrust != 0.0f && gameLocal.time < thrust_end ) &&
 		SJ_ShouldUseBouncingProjectile( this, &physicsObj ) )
 	{
@@ -768,6 +946,51 @@ void idProjectile::Think()
 	else
 	{
 		RunPhysics();
+	}
+
+	if( state == LAUNCHED && SJ_FluidHasAnyActiveOrWetState() )
+	{
+		const idVec3 curOrg = GetPhysics()->GetOrigin();
+		if( SJ_IsBulletOrHitscanProjectile( this ) )
+		{
+			idVec3 fluidStopPt;
+			if( SJ_AttenuateHitscanSegment( damagePower, fluidNormDist, prevFluidOrg, curOrg, fluidStopPt ) )
+			{
+				SetOrigin( fluidStopPt );
+				physicsObj.SetLinearVelocity( vec3_origin );
+				Fizzle();
+				return;
+			}
+		}
+
+		sjFluidSample_t curSample;
+		if( SJ_FluidSamplePoint( curOrg, curSample ) )
+		{
+			const bool touchingFluid = curSample.submersionDepth > 0.0f ||
+									   ( curSample.totalLiquidDepth > 0.25f && curOrg.z <= curSample.surfaceZ + 8.0f );
+			if( touchingFluid )
+			{
+				const int stim = SJ_ClassifyProjectileFluidStimulus( this );
+				if( stim != SJ_STIM_NONE )
+				{
+					SJ_FluidTriggerStimulus( curOrg, ( stim == SJ_STIM_SPARK_ELECTRIC ) ? 48.0f : 64.0f, stim );
+				}
+			}
+			if( curSample.submersionDepth > 0.0f )
+			{
+				if( gameRenderWorld != NULL )
+				{
+					sjFluidSample_t prevSample;
+					if( !SJ_FluidSamplePoint( prevFluidOrg, prevSample ) || prevSample.submersionDepth <= 0.0f )
+					{
+						gameRenderWorld->AddFieldEvent( FIELD_EVENT_WAKE, curOrg, 20.0f, 14.0f );
+					}
+				}
+				const float dt = MS2SEC( Max( 1, gameLocal.time - gameLocal.previousTime ) );
+				const float damp = idMath::ClampFloat( 0.5f, 0.995f, 1.0f - dt * 2.0f * curSample.effectiveDensity );
+				physicsObj.SetLinearVelocity( physicsObj.GetLinearVelocity() * damp );
+			}
+		}
 	}
 
 	DecayOriginAndAxisDelta();
@@ -915,6 +1138,22 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 	dir = velocity;
 	dir.Normalize();
 
+	if( SJ_FluidHasAnyActiveOrWetState() && SJ_IsBulletOrHitscanProjectile( this ) )
+	{
+		const idVec3 segStart = SJ_GetProjFluidPrevOrg( this, GetPhysics()->GetOrigin() );
+		idVec3 fluidStopPt;
+		if( SJ_AttenuateHitscanSegment( damagePower, fluidNormDist, segStart, collision.endpos, fluidStopPt ) )
+		{
+			SetOrigin( fluidStopPt );
+			CreateDeltasFromOldOriginAndAxis( GetPhysics()->GetOrigin(), GetPhysics()->GetAxis() );
+			GetPhysics()->UnlinkClip();
+			physicsObj.SetLinearVelocity( vec3_origin );
+			Fizzle();
+			suppressCollisionImpulse = true;
+			return true;
+		}
+	}
+
 	// MP: projectiles open doors
 	if( common->IsMultiplayer() && ent->IsType( idDoor::Type ) && !static_cast< idDoor* >( ent )->IsOpen() && !ent->spawnArgs.GetBool( "no_touch" ) )
 	{
@@ -974,6 +1213,7 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 					StartSound( "snd_bounce", SND_CHANNEL_ANY, 0, true, NULL );
 				}
 			}
+			SJ_SeedProjFluidTrack( this, collision.endpos );
 			return false;
 		}
 	}
@@ -1469,6 +1709,14 @@ void idProjectile::Explode( const trace_t& collision, idEntity* ignore )
 
 	// If the explosion is in liquid, spawn a particle splash
 	idVec3 testOrg = GetPhysics()->GetOrigin();
+	if( SJ_FluidHasAnyActiveOrWetState() )
+	{
+		const int stim = SJ_ClassifyProjectileFluidStimulus( this );
+		if( stim != SJ_STIM_NONE )
+		{
+			SJ_FluidTriggerStimulus( testOrg, ( stim == SJ_STIM_SPARK_ELECTRIC ) ? 48.0f : 64.0f, stim );
+		}
+	}
 	int testC = gameLocal.clip.Contents( testOrg, NULL, mat3_identity, CONTENTS_WATER, this );
 	if( testC & CONTENTS_WATER )
 	{
@@ -2115,6 +2363,7 @@ idProjectile::SimulateProjectileFrame
 void idProjectile::SimulateProjectileFrame( int msec, int endTime )
 {
 	idVec3 oldOrigin = GetPhysics()->GetOrigin();
+	SJ_SeedProjFluidTrack( this, oldOrigin );
 
 	if( state == LAUNCHED && !( thrust != 0.0f && endTime < thrust_end ) &&
 		SJ_ShouldUseBouncingProjectile( this, &physicsObj ) )

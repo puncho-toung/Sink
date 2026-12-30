@@ -641,6 +641,8 @@ protected:
 	int						shooterTokenTime;		// gameLocal.time that token was first given: the hold runs from here
 	//puncho end
 	int						lastAttackTime;
+	int						fluidSubmergedSinceMs;
+	int						lastFluidDmgMs;
 	float					melee_range;
 	float					projectile_height_to_distance_ratio;	// calculates the maximum height a projectile can be thrown
 	idList<idVec3, TAG_AI>			missileLaunchOffset;
@@ -754,6 +756,7 @@ public:
 	void					ThinkDecide( int previousTime, int time, bool phased );
 	void					ThinkMove( int previousTime, int time, bool phased );
 	void					ThinkPresent( int previousTime, int time );
+	void					ThinkFluidHazards( int fromTime, int toTime );
 	//puncho end
 	int						ReactionTo( const idEntity* ent );
 protected:

@@ -936,6 +936,13 @@ void idGameLocal::RadiusDamage( const idVec3& origin, idEntity* inflictor, idEnt
 		const float r = ( float )radius;
 		gameRenderWorld->AddFieldEvent( FIELD_EVENT_BLAST, origin, Max( r * 0.75f, 32.0f ), idMath::ClampFloat( 2.0f, 32.0f, r * 0.1f ) );
 	}
+	if( damage > 0 && SJ_FluidHasAnyActiveOrWetState() )
+	{
+		const float fRad = Max( 64.0f, ( float )radius );
+		const float fPush = idMath::ClampFloat( 80.0f, 320.0f, push * 0.05f + 160.0f );
+		SJ_FluidApplyBlastImpulse( origin, fRad, fPush );
+		SJ_FluidTriggerStimulus( origin, Max( 48.0f, ( float )radius * 0.6f ), SJ_STIM_FIRE );
+	}
 
 	bounds = idBounds( origin ).Expand( radius );
 
@@ -3012,7 +3019,8 @@ static idBounds ObsGetEntityAbsBounds( const idEntity* ent )
 	{
 		return empty;
 	}
-	if( ent->IsType( idBrittleFracture::Type ) )
+	if( ent->IsType( idBrittleFracture::Type ) ||
+		( ent->IsType( idFuncDestruct::Type ) && !static_cast<const idFuncDestruct*>( ent )->IsDynamicVessel() ) )
 	{
 		return phys->GetAbsBounds( -1 );
 	}
@@ -3399,7 +3407,8 @@ int idGameLocal::RegisterEntityInPropGrid( const idEntity* ent, uint8 propFlags 
 	{
 		return -1;
 	}
-	if( ent->IsType( idBrittleFracture::Type ) )
+	if( ent->IsType( idBrittleFracture::Type ) ||
+		( ent->IsType( idFuncDestruct::Type ) && !static_cast<const idFuncDestruct*>( ent )->IsDynamicVessel() ) )
 	{
 		const idBounds absBounds = phys->GetAbsBounds( -1 );
 		if( absBounds.IsCleared() )
@@ -3634,7 +3643,8 @@ idGameLocal::IsTier1LightProp
 */
 bool idGameLocal::IsTier1LightProp( const idEntity* ent ) const
 {
-	if( ent == NULL || !ent->IsType( idMoveable::Type ) )
+	const bool isDynDestruct = ( ent != NULL && ent->IsType( idFuncDestruct::Type ) && static_cast<const idFuncDestruct*>( ent )->IsDynamicVessel() );
+	if( ent == NULL || ( !ent->IsType( idMoveable::Type ) && !isDynDestruct ) )
 	{
 		return false;
 	}
@@ -3965,17 +3975,33 @@ aiObstacleTier_t idGameLocal::ClassifyObstacleTier( const idEntity* ent )
 		return OBS_TIER_2A;
 	}
 
-	if( ent->IsType( idBrittleFracture::Type ) )
+	const bool isDestruct = ent->IsType( idFuncDestruct::Type );
+	const bool isStaticDestruct = isDestruct && !static_cast<const idFuncDestruct*>( ent )->IsDynamicVessel();
+	const bool isDynamicDestruct = isDestruct && static_cast<const idFuncDestruct*>( ent )->IsDynamicVessel();
+
+	if( ent->IsType( idBrittleFracture::Type ) || isStaticDestruct )
 	{
-		// Fable m12: classify brittle fracture by !IsBroken() and CONTENTS_SOLID (not IsHidden)
+		// Fable m12: classify brittle fracture / static func_destruct by !broken and CONTENTS_SOLID (not IsHidden)
 		if( !ai_dynObstacles.GetBool() )
 		{
 			return OBS_TIER_IGNORE;
 		}
-		const idBrittleFracture* frac = static_cast<const idBrittleFracture*>( ent );
-		if( frac->IsBroken() )
+		if( ent->IsType( idBrittleFracture::Type ) )
 		{
-			return OBS_TIER_IGNORE;
+			const idBrittleFracture* frac = static_cast<const idBrittleFracture*>( ent );
+			if( frac->IsBroken() )
+			{
+				return OBS_TIER_IGNORE;
+			}
+		}
+		else
+		{
+			uint64_t lo = 0ull, hi = 0ull;
+			static_cast<const idFuncDestruct*>( ent )->GetAttachedMask( lo, hi );
+			if( ( lo | hi ) == 0ull )
+			{
+				return OBS_TIER_IGNORE;
+			}
 		}
 		const idPhysics* phys = ent->GetPhysics();
 		if( phys == NULL || ( phys->GetContents( -1 ) & CONTENTS_SOLID ) == 0 )
@@ -4003,11 +4029,20 @@ aiObstacleTier_t idGameLocal::ClassifyObstacleTier( const idEntity* ent )
 		return OBS_TIER_IGNORE;
 	}
 
-	if( ent->IsType( idMoveable::Type ) )
+	if( ent->IsType( idMoveable::Type ) || isDynamicDestruct )
 	{
 		if( !ai_dynObstacles.GetBool() || ent->IsHidden() )
 		{
 			return OBS_TIER_IGNORE;
+		}
+		if( isDynamicDestruct )
+		{
+			uint64_t lo = 0ull, hi = 0ull;
+			static_cast<const idFuncDestruct*>( ent )->GetAttachedMask( lo, hi );
+			if( ( lo | hi ) == 0ull )
+			{
+				return OBS_TIER_IGNORE;
+			}
 		}
 		const idPhysics* phys = ent->GetPhysics();
 		if( phys == NULL )
@@ -4139,7 +4174,7 @@ void idGameLocal::NotifyObstacleSleep( idEntity* ent )
 			return;
 		}
 	}
-	else if( ent->IsType( idMoveable::Type ) || ent->IsType( idBrittleFracture::Type ) )
+	else if( ent->IsType( idMoveable::Type ) || ent->IsType( idBrittleFracture::Type ) || ent->IsType( idFuncDestruct::Type ) )
 	{
 		if( !ai_dynObstacles.GetBool() && tr.state == OBS_STATE_NONE )
 		{
@@ -4257,7 +4292,9 @@ void idGameLocal::DrainDynamicObstacleQueue()
 					continue;
 				}
 				idEntity* ent = entities[entNum];
-				if( ent == NULL || ( unsigned )GetSpawnId( ent ) != ev.spawnId || !ent->IsType( idMoveable::Type ) )
+				const bool isDynObs = ( ent != NULL ) && ( ent->IsType( idMoveable::Type ) ||
+					( ent->IsType( idFuncDestruct::Type ) && static_cast<const idFuncDestruct*>( ent )->IsDynamicVessel() ) );
+				if( !isDynObs || ( unsigned )GetSpawnId( ent ) != ev.spawnId )
 				{
 					continue;
 				}
@@ -4276,7 +4313,9 @@ void idGameLocal::DrainDynamicObstacleQueue()
 			for( int entNum = 0; entNum < MAX_GENTITIES; entNum++ )
 			{
 				idEntity* ent = entities[entNum];
-				if( ent == NULL || !ent->IsType( idMoveable::Type ) )
+				const bool isDynObs = ( ent != NULL ) && ( ent->IsType( idMoveable::Type ) ||
+					( ent->IsType( idFuncDestruct::Type ) && static_cast<const idFuncDestruct*>( ent )->IsDynamicVessel() ) );
+				if( !isDynObs )
 				{
 					continue;
 				}
@@ -4424,8 +4463,9 @@ void idGameLocal::DrainDynamicObstacleQueue()
 			continue;
 		}
 
-		// 3. Static props and intact brittle fractures (register directly without rigid-body dwell)
-		if( ent->IsType( idStaticEntity::Type ) || ent->IsType( idBrittleFracture::Type ) )
+		// 3. Static props and intact brittle fractures / static func_destruct (register directly without rigid-body dwell)
+		const bool isStaticDestruct = ent->IsType( idFuncDestruct::Type ) && !static_cast<const idFuncDestruct*>( ent )->IsDynamicVessel();
+		if( ent->IsType( idStaticEntity::Type ) || ent->IsType( idBrittleFracture::Type ) || isStaticDestruct )
 		{
 			const uint8 desiredState = ( tier == OBS_TIER_2B ) ? OBS_STATE_REGISTERED_2B : OBS_STATE_REGISTERED_2A;
 			const idBounds curBounds = ObsGetEntityAbsBounds( ent );
@@ -4801,7 +4841,7 @@ void idGameLocal::RebuildObstacleOverlay( bool immediateMapRest )
 		{
 			expectedProps++;
 		}
-		else if( obsOverlayDynActive && ( ent->IsType( idMoveable::Type ) || ent->IsType( idBrittleFracture::Type ) ) )
+		else if( obsOverlayDynActive && ( ent->IsType( idMoveable::Type ) || ent->IsType( idBrittleFracture::Type ) || ent->IsType( idFuncDestruct::Type ) ) )
 		{
 			expectedProps++;
 		}
@@ -4844,7 +4884,8 @@ void idGameLocal::RebuildObstacleOverlay( bool immediateMapRest )
 		const uint8 desiredState = ( tier == OBS_TIER_2B ) ? OBS_STATE_REGISTERED_2B : OBS_STATE_REGISTERED_2A;
 		aiDynObstacleTrack_t& tr = obsTrack[entNum];
 
-		if( ent->IsType( idMoveable::Type ) )
+		if( ent->IsType( idMoveable::Type ) ||
+			( ent->IsType( idFuncDestruct::Type ) && static_cast<const idFuncDestruct*>( ent )->IsDynamicVessel() ) )
 		{
 			const idPhysics* phys = ent->GetPhysics();
 			if( phys == NULL )

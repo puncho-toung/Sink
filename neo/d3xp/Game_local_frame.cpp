@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Game_local_priv.h"
+#include "FluidContainer.h"
 #include "physics/Physics_SJWorld.h"
 
 extern idCVar com_concurrencyStats; //puncho - P0
@@ -1806,6 +1807,42 @@ void idGameLocal::RunFrame( idUserCmdMgr& cmdMgr, gameReturn_t& ret )
 			}
 			//puncho end
 			SJ_RunRigidTick();
+			{
+				const idPlayer* localPlayer = GetLocalPlayer();
+				idVec3 activeCenter = vec3_origin;
+				if( localPlayer != NULL )
+				{
+					activeCenter = localPlayer->GetPhysics()->GetOrigin();
+				}
+				else
+				{
+					const int maxClient = Min( numClients, MAX_CLIENTS );
+					for( int clientIdx = 0; clientIdx < maxClient; ++clientIdx )
+					{
+						const idEntity* ent = entities[clientIdx];
+						if( ent != NULL && ent->IsType( idPlayer::Type ) && ent->GetPhysics() != NULL )
+						{
+							activeCenter = static_cast<const idPlayer*>( ent )->GetPhysics()->GetOrigin();
+							break;
+						}
+					}
+				}
+				const idVec3 viewOrigin = ( localPlayer != NULL ) ? localPlayer->GetEyePosition() : activeCenter;
+				SJ_ContainerStepSpillParcels( time - previousTime );
+				SJ_FluidStepTick( time - previousTime, activeCenter );
+				if( gameRenderWorld != NULL )
+				{
+					SJ_FluidUpdateVisuals( viewOrigin, time );
+				}
+				if( !common->IsClient() && aasList.Num() > 0 )
+				{
+					const int idx = ( framenum >= 0 ) ? ( framenum % aasList.Num() ) : 0;
+					if( aasList[idx] != NULL )
+					{
+						aasList[idx]->ServiceFluidAreaVetoes( time, false );
+					}
+				}
+			}
 			// WP-AD5: post-physics tic-boundary dynamic obstacle overlay drain (strictly outside ai_neighborGrid gate)
 			if( !common->IsClient() )
 			{

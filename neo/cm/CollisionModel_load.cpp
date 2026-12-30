@@ -1569,7 +1569,8 @@ static idMapFile* CM_FoldedTerrainMap( const idMapFile* mapFile, idStr& refusal 
 		{
 			mapEnt->MovePrimitivesTo( folded->GetEntity( 0 ) );
 		}
-		else if( mapEnt->GetNumPrimitives() > 0 && idDeclEntityDef::IsMapOnlyClass( classname ) )
+		else if( mapEnt->GetNumPrimitives() > 0 &&
+				 ( idDeclEntityDef::IsMapOnlyClass( classname ) || idStr::Icmp( classname, "func_destruct" ) == 0 ) )
 		{
 			mapEnt->RemovePrimitiveData();
 		}
@@ -1634,6 +1635,11 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 		for( i = 0; i < sourceMap->GetNumEntities(); i++ )
 		{
 			mapEnt = sourceMap->GetEntity( i );
+			// SJ4-A (R1-m10): func_destruct builds its own runtime clip/compound shapes from DSTR, matching dmap.
+			if( i > 0 && idStr::Icmp( mapEnt->epairs.GetString( "classname" ), "func_destruct" ) == 0 )
+			{
+				continue;
+			}
 			//puncho start - R1.3: point entities consume no slot; refuse a real model before storing into the trace slot
 			cm_model_t* model = CollisionModelForMapEntity( mapEnt );
 			if( model == NULL )

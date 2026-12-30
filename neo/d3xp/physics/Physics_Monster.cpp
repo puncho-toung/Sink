@@ -542,6 +542,39 @@ bool idPhysics_Monster::Evaluate( int timeStepMSec, int endTimeMSec )
 	// check if on the ground
 	idPhysics_Monster::CheckGround( current );
 
+	float fluidWadeScale = 1.0f;
+	idVec3 fluidCurrentPush = vec3_zero;
+	if( SJ_FluidHasAnyActiveOrWetState() )
+	{
+		sjFluidSample_t fluidSample;
+		if( SJ_FluidSamplePoint( current.origin + idVec3( 0.0f, 0.0f, 2.0f ), fluidSample ) )
+		{
+			const float h = Max( 32.0f, GetBounds()[1].z - GetBounds()[0].z );
+			int wadeLevel = 0;
+			if( fluidSample.submersionDepth >= 0.75f * h )
+			{
+				wadeLevel = 3;
+			}
+			else if( fluidSample.submersionDepth >= 0.45f * h )
+			{
+				wadeLevel = 2;
+			}
+			else if( fluidSample.submersionDepth >= 16.0f )
+			{
+				wadeLevel = 1;
+			}
+			if( wadeLevel > 0 )
+			{
+				fluidWadeScale = float( 6 - wadeLevel ) / 6.0f;
+				if( fluidSample.velocity.ToVec2().Length() > 48.0f )
+				{
+					const float pushScale = timeStep * ( float( wadeLevel ) / 3.0f );
+					fluidCurrentPush.Set( fluidSample.velocity.x * pushScale, fluidSample.velocity.y * pushScale, 0.0f );
+				}
+			}
+		}
+	}
+
 	// if not on the ground or moving upwards
 	float upspeed;
 	if( gravityNormal != vec3_zero )
@@ -563,7 +596,7 @@ bool idPhysics_Monster::Evaluate( int timeStepMSec, int endTimeMSec )
 			current.onGround = false;
 			moveResult = MM_OK;
 		}
-		delta = current.velocity * timeStep;
+		delta = current.velocity * timeStep * fluidWadeScale + fluidCurrentPush;
 		if( delta != vec3_origin )
 		{
 			moveResult = idPhysics_Monster::SlideMove( current.origin, current.velocity, delta );
@@ -585,6 +618,13 @@ bool idPhysics_Monster::Evaluate( int timeStepMSec, int endTimeMSec )
 		{
 			current.velocity = delta / timeStep;
 		}
+
+		if( fluidWadeScale < 1.0f )
+		{
+			delta *= fluidWadeScale;
+			current.velocity *= fluidWadeScale;
+		}
+		delta += fluidCurrentPush;
 
 		current.velocity -= ( current.velocity * gravityNormal ) * gravityNormal;
 

@@ -1606,6 +1606,24 @@ public:
 	}
 	static int			GetLoadedFractalMaterialCount();
 	// ---- END GX6 ----
+	// ---- SJ4-B (FL7-G): Dry surface fuel material classification (`fuel <kind>`) ----
+	enum surfaceFuelKind_t : byte
+	{
+		SURF_FUEL_NONE		= 0,
+		SURF_FUEL_OIL		= 1,
+		SURF_FUEL_CHEMICAL	= 2,
+		SURF_FUEL_TAR		= 3,
+		SURF_FUEL_WOOD		= 4
+	};
+	surfaceFuelKind_t	GetSurfaceFuelKind() const
+	{
+		return static_cast<surfaceFuelKind_t>( surfaceFuelKind );
+	}
+	bool				HasSurfaceFuel() const
+	{
+		return surfaceFuelKind != SURF_FUEL_NONE;
+	}
+	// ---- END SJ4-B ----
 	void				AddReference();
 
 	// motorsep 11-23-2014; material LOD keys that define what LOD iteration the surface falls into
@@ -1830,6 +1848,7 @@ private:
 	idVec4				sludgeParams;			// ( scale, parallax, flowMult, roughness )
 	float				retroEyeGlow;			// [0..16] narrow-cone retroreflective eye-glow gain
 	// ---- END WP-RR10 ----
+	byte				surfaceFuelKind;		// SJ4-B (FL7-G): surfaceFuelKind_t parsed from `fuel <kind>`
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

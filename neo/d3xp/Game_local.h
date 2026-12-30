@@ -1020,6 +1020,7 @@ public:
 	void					RemoveAllAASObstacles();
 
 	// WP-AD5: settle-triggered two-tier dynamic obstacle overlay & persistent 64u OBB prop grid
+	void					GrowMaxObstacleRadius( const idEntity* ent );	// ai-avoidance (WP-A4): an actor or moveable spawned or restored
 	void					NotifyObstacleSleep( idEntity* ent );
 	void					NotifyObstacleWake( idEntity* ent );
 	void					NotifyObstacleRemove( idEntity* ent );
@@ -1363,7 +1364,6 @@ private:
 	void					RunAIStats( int numEnts, int usTic );
 	void					FlushAIProfileLog();
 	void					ClearAIStats();			// the census, ring and aggregates; not the CSV file
-	void					GrowMaxObstacleRadius( const idEntity* ent );	// ai-avoidance (WP-A4): an actor or moveable spawned or restored
 	void					BuildNeighborGrid();	// ai-avoidance (WP-A5): after the think loop (AI_crowd.cpp)
 	void					ReadAISquads();			// ai-avoidance (WP-A7): the ai_squad markers of mapFile (AI_crowd.cpp)
 	// WP-AD5: prop grid lifecycle & dynamic obstacle overlay helpers (Game_local_world.cpp)
@@ -1638,6 +1638,9 @@ const int	CINEMATIC_SKIP_DELAY	= SEC2MS( 2.0f );
 #include "Fx.h"
 #include "SecurityCamera.h"
 #include "BrittleFracture.h"
+#include "FluidAperture.h"
+#include "FluidSystem.h"
+#include "Destructible.h"
 
 #include "ai/AI.h"
 #include "anim/Anim_Testmodel.h"
@@ -1656,6 +1659,9 @@ const int	CINEMATIC_SKIP_DELAY	= SEC2MS( 2.0f );
 void GameVerify_Shutdown();
 void GameVerify_MapShutdown(); //puncho - P0: abort an already-started scenario before map teardown
 void AIDynObsTest_Command_f( const idCmdArgs& args ); // WP-AD5: automated Gate B1/B2-b/B3 test harness
+void SJ_ResetPlayerFluidDamageTimestamps();
+void SJ_ResetAIFluidDamageTimestamps();
+void SJ_ResetProjectileFluidCache();
 #if !defined( ID_RETAIL )
 void AASStaticPropTest_Command_f( const idCmdArgs& args ); // WP-AD8: automated Gate D1/D2/verify test harness
 #endif

@@ -1997,13 +1997,22 @@ void idPhysics_AF::ReadFromSnapshot( const idBitMsg& msg )
 	AF_PSTATE_SCHEMA( SCHEMA_READ, current )	//puncho - P2b.2.5d: into current (Physics_AF.h)
 
 	num = msg.ReadByte();
-	assert( num == bodies.Num() );
+	const int copyCount = Min( num, bodies.Num() );
 
-	for( i = 0; i < bodies.Num(); i++ )
+	for( i = 0; i < num; i++ )
 	{
-		AFBodyPState_t* state = bodies[i]->current;
+		if( i < copyCount )
+		{
+			AFBodyPState_t* state = bodies[i]->current;
 
-		AF_BODY_PSTATE_SCHEMA( SCHEMA_READ, ( *state ) )	//puncho - P2b.2.5d: into each body's current state (Physics_AF.h)
+			AF_BODY_PSTATE_SCHEMA( SCHEMA_READ, ( *state ) )	//puncho - P2b.2.5d: into each body's current state (Physics_AF.h)
+		}
+		else
+		{
+			AFBodyPState_t dummyState;
+
+			AF_BODY_PSTATE_SCHEMA( SCHEMA_READ, dummyState )
+		}
 		/*		state->externalForce[0] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
 				state->externalForce[1] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
 				state->externalForce[2] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
@@ -2013,5 +2022,8 @@ void idPhysics_AF::ReadFromSnapshot( const idBitMsg& msg )
 		*/
 	}
 
-	UpdateClipModels();
+	if( bodies.Num() > 0 )
+	{
+		UpdateClipModels();
+	}
 }

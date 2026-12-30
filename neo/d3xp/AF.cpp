@@ -257,6 +257,61 @@ bool idAF::RestoreSJRagdoll()
 
 /*
 ================
+idAF::EnsureClientPoseActive
+================
+*/
+bool idAF::EnsureClientPoseActive()
+{
+	if( !IsLoaded() )
+	{
+		return false;
+	}
+	lastSJPoseSerial = 0;
+	restStartTime = -1;
+	if( sjPhysics != NULL )
+	{
+		if( self != NULL && self->GetPhysics() != sjPhysics )
+		{
+			self->SetPhysics( sjPhysics );
+		}
+		isActive = true;
+		return true;
+	}
+	if( !isActive )
+	{
+		if( animator != NULL )
+		{
+			animator->ClearAllAnims( gameLocal.time, 0 );
+			animator->ClearAllJoints();
+		}
+		if( self != NULL )
+		{
+			self->SetPhysics( &physicsObj );
+		}
+		physicsObj.EnableClip();
+		physicsObj.UpdateClipModels();
+		isActive = true;
+	}
+	else if( self != NULL && self->GetPhysics() != &physicsObj )
+	{
+		self->SetPhysics( &physicsObj );
+	}
+	return true;
+}
+
+/*
+================
+idAF::InvalidatePoseCache
+================
+*/
+void idAF::InvalidatePoseCache()
+{
+	lastSJPoseSerial = 0;
+	restStartTime = -1;
+}
+
+/*
+================
 idAF::UpdateAnimation
 ================
 */
@@ -1586,12 +1641,12 @@ idAF::Stop
 */
 void idAF::Stop()
 {
+	if( self != NULL && ( sjPhysics != NULL || self->GetPhysics() == &physicsObj ) )
+	{
+		self->SetPhysics( NULL );
+	}
 	if( sjPhysics != NULL )
 	{
-		if( self != NULL && self->GetPhysics() == sjPhysics )
-		{
-			self->SetPhysics( NULL );
-		}
 		delete sjPhysics;
 		sjPhysics = NULL;
 	}

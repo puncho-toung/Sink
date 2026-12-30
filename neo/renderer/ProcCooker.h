@@ -91,9 +91,10 @@ inline constexpr char BPRC_SEC_DECL[5] = "DECL";
 // builds reject 'SHRL' containers cleanly via ValidateRequiredSections().
 // 'SHAD' remains pre-reserved and excluded from ValidateRequiredSections' allowlist.
 inline constexpr char BPRC_SEC_SHRL[5] = "SHRL";
+inline constexpr char BPRC_SEC_DSTR[5] = "DSTR";
 inline constexpr char BPRC_SEC_SHAD[5] = "SHAD";
 
-inline constexpr int BPRC_KNOWN_SECTION_COUNT = 14;
+inline constexpr int BPRC_KNOWN_SECTION_COUNT = 15;
 
 // ubcHeader_t::assetFlags (identical between direct maps/*.proc and derived generated/*.bproc)
 inline constexpr uint32_t BPRC_ASSET_FLAG_AREA_TANGENTS = ( 1u << 0 );
@@ -102,7 +103,8 @@ inline constexpr uint32_t BPRC_ASSET_FLAG_HAS_MOC       = ( 1u << 2 );
 inline constexpr uint32_t BPRC_ASSET_FLAG_HAS_EMIS      = ( 1u << 3 );
 inline constexpr uint32_t BPRC_ASSET_FLAG_HAS_DECAL     = ( 1u << 4 );
 inline constexpr uint32_t BPRC_ASSET_FLAG_HAS_SHARELOCK = ( 1u << 5 );
-inline constexpr uint32_t BPRC_KNOWN_ASSET_FLAGS        = 0x0000003Fu;
+inline constexpr uint32_t BPRC_ASSET_FLAG_HAS_DESTRUCT  = ( 1u << 6 );
+inline constexpr uint32_t BPRC_KNOWN_ASSET_FLAGS        = 0x0000007Fu;
 
 // WP-SL5: sharelock placement flags and 'SHRL' wire constants
 inline constexpr uint32_t BPRC_SHRL_VERSION                 = 1u;
@@ -456,6 +458,7 @@ struct procCookInput_t
 	std::vector<procShareChunk_t>         shareChunks;
 	std::vector<procSharePlace_t>         sharePlaces;
 	std::vector<procShareAreaBounds_t>    shareAreaBounds;
+	std::vector<uint8_t>                  dstrBytes;
 };
 
 struct procCookedModel_t
@@ -485,6 +488,7 @@ struct procCookedWorld_t
 	std::vector<procShareChunk_t>         shareChunks;
 	std::vector<procSharePlace_t>         sharePlaces;
 	std::vector<procShareAreaBounds_t>    shareAreaBounds;
+	std::vector<uint8_t>                  dstrBytes;
 	bool                                  ownsModels = true;
 
 	procCookedWorld_t() = default;
@@ -519,14 +523,16 @@ uint64_t Proc_ComputeStructureCompileId( uint32_t numPortalAreas,
 										 const bprocDiskNode_t* nodes,
 										 uint32_t numNodes );
 
-// Computes BPRC container contentHash64. When hasShrl is false, returns baseCompileId unchanged
-// (byte-identical to pre-WP-SL5 BPRC v2); when hasShrl is true, folds 'SHRL' payload deterministically.
+// Computes BPRC container contentHash64. When hasShrl is false and dstrBytes is empty, returns
+// baseCompileId unchanged (byte-identical to pre-WP-SL5 BPRC v2); otherwise folds 'SHRL' / 'DSTR' deterministically.
 uint64_t Proc_ComputeBprocContentHash64( uint64_t baseCompileId,
 										 bool hasShrl,
 										 const bprocShrlHead_t* shrlHead,
 										 const char* const* chunkNames,
 										 const bprocDiskSharePlace_t* places,
-										 const bprocDiskShareAreaBounds_t* areaBounds );
+										 const bprocDiskShareAreaBounds_t* areaBounds,
+										 const uint8_t* dstrBytes = nullptr,
+										 size_t dstrSize = 0 );
 
 // Validates and decodes a BPRC 'SHRL' section payload against STRT and effective portal area count.
 bool Proc_ValidateAndReadShrlSection( const byte* shrlPtr,
@@ -548,7 +554,7 @@ uint64_t Proc_ComputeCookRecipeHash64( const char* const* materialNames,
 									   bool useSilRemap,
 									   bool areaTangents );
 
-// Exact 14-entry WP-SL5 known-section allowlist (includes 'SHRL', excludes 'SHAD').
+// Exact 15-entry WP-SL5/SJ4-A known-section allowlist (includes 'SHRL' and 'DSTR', excludes 'SHAD').
 const char* const* Proc_GetKnownSectionFourCCs( int& outCount );
 
 // Validates node planes finiteness, child index bounds (and area bounds when numPortalAreas >= 0),

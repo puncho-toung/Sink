@@ -776,7 +776,6 @@ bool idSJRagdollManager::Create( PhysicsSystem& physics, const sjRagdollCreate_t
 	inst.toneElapsed = 0.0f;
 	inst.toneActive = toneActive;
 	inst.jointDampingScale = dampScale;
-	inst.settleTimeSec = ( std::isfinite( create.settleTimeSec ) && create.settleTimeSec > 0.0f ) ? create.settleTimeSec : 5.0f;
 	inst.impactEnabled = true;
 	inst.hasPublishedOnce = false;
 	inst.wasPublishedSleeping = false;
@@ -1765,27 +1764,45 @@ void idSJRagdollManager::Publish( const PhysicsSystem& physics, const idSJCollid
 					const auto& e = target->edit;
 					imp.otherSpawn = e.spawn;
 					imp.otherClipId = e.clipId;
-					const auto& asset = owner.assets[e.shape.index - 1];
-					if ( asset.model )
+					if ( e.shape.index > 0 && e.shape.index <= owner.assets.size() )
 					{
-						const auto* p = asset.model->Source( otherSub, selfInst->clipMask );
-						if ( p )
+						const auto& asset = owner.assets[e.shape.index - 1];
+						if ( asset.compound )
 						{
-							imp.hit.contents = p->contents;
-							imp.hit.materialID = p->materialID;
-							imp.hit.polygonID = p->polygonID;
+							idSJColliders::compoundDecoded_t otherDecoded{};
+							if ( owner.DecodeCompoundSubShape( *target, otherBody.GetShape(), otherSub, otherDecoded ) )
+							{
+								imp.hit.contents = otherDecoded.contents;
+								imp.hit.materialID = otherDecoded.material;
+								imp.hit.polygonID = unsigned( otherDecoded.childTrace->Face( otherDecoded.remainder, ( otherBody.GetRotation() * otherDecoded.part->rot ).Conjugated() * normal ) );
+							}
+							else
+							{
+								imp.hit.contents = e.contents;
+								imp.hit.materialID = e.material;
+							}
 						}
-						else
+						else if ( asset.model )
+						{
+							const auto* p = asset.model->Source( otherSub, selfInst->clipMask );
+							if ( p )
+							{
+								imp.hit.contents = p->contents;
+								imp.hit.materialID = p->materialID;
+								imp.hit.polygonID = p->polygonID;
+							}
+							else
+							{
+								imp.hit.contents = e.contents;
+								imp.hit.materialID = e.material;
+							}
+						}
+						else if ( asset.trace )
 						{
 							imp.hit.contents = e.contents;
 							imp.hit.materialID = e.material;
+							imp.hit.polygonID = unsigned( asset.trace->Face( otherSub, otherBody.GetRotation().Conjugated() * normal ) );
 						}
-					}
-					else if ( asset.trace )
-					{
-						imp.hit.contents = e.contents;
-						imp.hit.materialID = e.material;
-						imp.hit.polygonID = unsigned( asset.trace->Face( otherSub, otherBody.GetRotation().Conjugated() * normal ) );
 					}
 				}
 				else if ( ( otherBody.GetUserData() & SJ_USERDATA_RAGDOLL_BIT ) != 0 )
@@ -2105,14 +2122,25 @@ ValidateResult idSJRagdollManager::ValidateContact( const Body& a, const Body& b
 		return ValidateResult::RejectContact;
 	}
 
-	if ( ( otherSlot->edit.contents & inst->clipMask ) == 0 )
+	const idSJColliders::asset_t* otherAsset = ( otherSlot->edit.shape.index > 0 && otherSlot->edit.shape.index <= owner.assets.size() )
+		? &owner.assets[otherSlot->edit.shape.index - 1]
+		: nullptr;
+	if ( otherAsset && otherAsset->compound )
 	{
-		return ValidateResult::RejectContact;
+		idSJColliders::compoundDecoded_t decoded{};
+		if ( !owner.DecodeCompoundSubShape( *otherSlot, oBody.GetShape(), otherSub, decoded ) ||
+			 ( decoded.contents & inst->clipMask ) == 0 )
+		{
+			return ValidateResult::RejectContact;
+		}
 	}
-	if ( otherSlot->edit.shape.index > 0 && otherSlot->edit.shape.index <= owner.assets.size() )
+	else
 	{
-		const auto& otherModel = owner.assets[otherSlot->edit.shape.index - 1].model;
-		if ( otherModel && otherModel->Source( otherSub, inst->clipMask ) == nullptr )
+		if ( ( otherSlot->edit.contents & inst->clipMask ) == 0 )
+		{
+			return ValidateResult::RejectContact;
+		}
+		if ( otherAsset && otherAsset->model && otherAsset->model->Source( otherSub, inst->clipMask ) == nullptr )
 		{
 			return ValidateResult::RejectContact;
 		}

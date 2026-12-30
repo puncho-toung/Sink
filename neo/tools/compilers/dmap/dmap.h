@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #define __DMAP_H__
 
 #include "../../../renderer/RenderCommon.h"
+#include "../../../renderer/DestructCooker.h"
 
 // DMAP TODO
 #define DMAP_INLINE_MODELS 1
@@ -399,6 +400,7 @@ typedef struct
 	idList<dmapShareChunk_t>	shareChunks;		// referenced chunks compiled once each
 	idList<dmapSharePlace_t>	sharePlaces;		// per-record area census classification
 	idList<idBounds>			shareAreaBounds;	// C-22: per-area exact visible-hull union of world + copy drawn faces
+	idList<destructObject_t>	destructObjects;	// SJ4-A: cooked func_destruct fracture objects for 'DSTR'
 } dmapGlobals_t;
 
 extern dmapGlobals_t dmapGlobals;

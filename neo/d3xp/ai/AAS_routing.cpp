@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "AAS_local.h"
 #include "../Game_local.h"		// for print and error
+#include "../FluidSystem.h"
 #include "AAS_router.h"	//puncho - R2 router
 #if !defined( ID_RETAIL )
 #include "../../aas/AASFile_router.h"
@@ -508,6 +509,15 @@ void idAASLocal::CalculateAreaTravelTimes()
 	reachDisableCount.Clear();
 	disabledReachBits.Clear();
 	activeBlockedReaches = 0;
+	fluidAreaVetoed.Clear();
+	fluidAreaLastToggleMs.Clear();
+	fluidCandidateAreas.Clear();
+	fluidActiveVetoList.Clear();
+	fluidScannedSleepingBodies.Clear();
+	fluidNextScanCursor = 1;
+	fluidProbeCursor = 0;
+	fluidLastServiceMs = -1000;
+	numFluidVetoedAreas = 0;
 	areaTravelTimeBase.Clear();
 	areaTravelTimesFilled.Clear();
 	legacyAreaReachOffset.Clear();
@@ -936,6 +946,15 @@ void idAASLocal::DeleteAreaTravelTimes()
 	reachDisableCount.Clear();
 	disabledReachBits.Clear();
 	activeBlockedReaches = 0;
+	fluidAreaVetoed.Clear();
+	fluidAreaLastToggleMs.Clear();
+	fluidCandidateAreas.Clear();
+	fluidActiveVetoList.Clear();
+	fluidScannedSleepingBodies.Clear();
+	fluidNextScanCursor = 1;
+	fluidProbeCursor = 0;
+	fluidLastServiceMs = -1000;
+	numFluidVetoedAreas = 0;
 	legacyAreaReachOffset.Clear();
 	legacyReachById.Clear();
 	//puncho start - R2 widening
@@ -2731,6 +2750,15 @@ void idAASLocal::ResetForKeepReload()
 		}
 	}
 	activeBlockedReaches = 0;
+	fluidAreaVetoed.Clear();
+	fluidAreaLastToggleMs.Clear();
+	fluidCandidateAreas.Clear();
+	fluidActiveVetoList.Clear();
+	fluidScannedSleepingBodies.Clear();
+	fluidNextScanCursor = 1;
+	fluidProbeCursor = 0;
+	fluidLastServiceMs = -1000;
+	numFluidVetoedAreas = 0;
 	numRoutingFlagSets = 0;
 
 	areaBlockers.Clear();
@@ -4156,15 +4184,59 @@ void idAASLocal::RemoveAllObstacles()
 		return;
 	}
 
-	if( activeObstacleSlotCount > 0 || obstacleSlots.Num() > 0 )
+	if( activeObstacleSlotCount > 0 || obstacleSlots.Num() > 0 || numFluidVetoedAreas > 0 || activeBlockedReaches > 0 )
 	{
 		idList<int, TAG_AAS> invAreas;
 		const bool useFlat = file->HasFlatReach();
 		const aasReachHot_t* const reachHot = useFlat ? file->GetReachHotPtr() : NULL;
+		const int numFlatReach = useFlat ? file->GetNumReachabilities() : 0;
 		if( router != NULL )
 		{
 			router->BeginReachChanges();
 		}
+		auto unblockReach = [&]( uint32 reachId )
+		{
+			if( ( int )reachId < reachDisableCount.Num() )
+			{
+				reachDisableCount[( int )reachId] = 0u;
+			}
+			if( IsReachDynDisabled( reachId ) )
+			{
+				ClearReachDynBit( reachId );
+				if( activeBlockedReaches > 0 )
+				{
+					activeBlockedReaches--;
+				}
+				if( !useFlat && ( int )reachId < legacyReachById.Num() && legacyReachById[( int )reachId] != NULL )
+				{
+					legacyReachById[( int )reachId]->travelType &= ~TFL_INVALID;
+				}
+				if( router != NULL )
+				{
+					router->SetReachBlocked( reachId, false );
+				}
+				int fromA = 0;
+				int toA = 0;
+				if( useFlat && reachHot != NULL && ( int )reachId < numFlatReach )
+				{
+					fromA = reachHot[reachId].fromAreaNum;
+					toA = reachHot[reachId].toAreaNum;
+				}
+				else if( ( int )reachId < legacyReachById.Num() && legacyReachById[( int )reachId] != NULL )
+				{
+					fromA = legacyReachById[( int )reachId]->fromAreaNum;
+					toA = legacyReachById[( int )reachId]->toAreaNum;
+				}
+				if( toA > 0 )
+				{
+					invAreas.Append( toA );
+				}
+				if( fromA > 0 && fromA != toA && ( file->GetArea( fromA ).cluster < 0 || file->GetArea( fromA ).cluster != file->GetArea( toA ).cluster ) )
+				{
+					invAreas.Append( fromA );
+				}
+			}
+		};
 		for( i = 0; i < obstacleSlots.Num(); i++ )
 		{
 			aasObstacleSlot_t& s = obstacleSlots[i];
@@ -4177,48 +4249,30 @@ void idAASLocal::RemoveAllObstacles()
 				const uint32 reachId = s.blockedReachIds[j];
 				if( ( int )reachId < reachDisableCount.Num() && reachDisableCount[( int )reachId] > 0u )
 				{
-					reachDisableCount[( int )reachId] = 0u;
-					if( IsReachDynDisabled( reachId ) )
-					{
-						ClearReachDynBit( reachId );
-						if( activeBlockedReaches > 0 )
-						{
-							activeBlockedReaches--;
-						}
-						if( !useFlat && ( int )reachId < legacyReachById.Num() && legacyReachById[( int )reachId] != NULL )
-						{
-							legacyReachById[( int )reachId]->travelType &= ~TFL_INVALID;
-						}
-						if( router != NULL )
-						{
-							router->SetReachBlocked( reachId, false );
-						}
-						int fromA = 0;
-						int toA = 0;
-						if( useFlat )
-						{
-							fromA = reachHot[reachId].fromAreaNum;
-							toA = reachHot[reachId].toAreaNum;
-						}
-						else if( ( int )reachId < legacyReachById.Num() && legacyReachById[( int )reachId] != NULL )
-						{
-							fromA = legacyReachById[( int )reachId]->fromAreaNum;
-							toA = legacyReachById[( int )reachId]->toAreaNum;
-						}
-						if( toA > 0 )
-						{
-							invAreas.Append( toA );
-						}
-						if( fromA > 0 && fromA != toA && ( file->GetArea( fromA ).cluster < 0 || file->GetArea( fromA ).cluster != file->GetArea( toA ).cluster ) )
-						{
-							invAreas.Append( fromA );
-						}
-					}
+					unblockReach( reachId );
 				}
 			}
 			s.active = false;
 			s.areas.SetNum( 0 );
 			s.blockedReachIds.SetNum( 0 );
+		}
+		for( int wordIdx = 0; wordIdx < disabledReachBits.Num(); wordIdx++ )
+		{
+			uint64 word = disabledReachBits[wordIdx];
+			while( word != 0ull )
+			{
+				int bit = 0;
+				const uint64 lsb = word & ( ~word + 1ull );
+				if( ( lsb & 0xFFFFFFFF00000000ull ) != 0ull ) { bit += 32; }
+				if( ( lsb & 0xFFFF0000FFFF0000ull ) != 0ull ) { bit += 16; }
+				if( ( lsb & 0xFF00FF00FF00FF00ull ) != 0ull ) { bit += 8; }
+				if( ( lsb & 0xF0F0F0F0F0F0F0F0ull ) != 0ull ) { bit += 4; }
+				if( ( lsb & 0xCCCCCCCCCCCCCCCCull ) != 0ull ) { bit += 2; }
+				if( ( lsb & 0xAAAAAAAAAAAAAAAAull ) != 0ull ) { bit += 1; }
+				word &= ( word - 1ull );
+				const uint32 reachId = ( uint32 )( wordIdx << 6 ) + ( uint32 )bit;
+				unblockReach( reachId );
+			}
 		}
 		if( router != NULL )
 		{
@@ -4239,6 +4293,21 @@ void idAASLocal::RemoveAllObstacles()
 			memset( disabledReachBits.Ptr(), 0, ( size_t )disabledReachBits.Num() * sizeof( uint64 ) );
 		}
 		activeBlockedReaches = 0;
+		if( fluidAreaVetoed.Num() > 0 )
+		{
+			memset( fluidAreaVetoed.Ptr(), 0, ( size_t )fluidAreaVetoed.Num() * sizeof( uint8 ) );
+		}
+		if( fluidAreaLastToggleMs.Num() > 0 )
+		{
+			memset( fluidAreaLastToggleMs.Ptr(), 0, ( size_t )fluidAreaLastToggleMs.Num() * sizeof( int ) );
+		}
+		fluidCandidateAreas.SetNum( 0 );
+		fluidActiveVetoList.SetNum( 0 );
+		fluidScannedSleepingBodies.SetNum( 0 );
+		fluidNextScanCursor = 1;
+		fluidProbeCursor = 0;
+		fluidLastServiceMs = -1000;
+		numFluidVetoedAreas = 0;
 		if( invAreas.Num() > 0 )
 		{
 			InvalidateScopedAreas( invAreas );
@@ -4251,6 +4320,468 @@ void idAASLocal::RemoveAllObstacles()
 		delete obstacleList[i];
 	}
 	obstacleList.Clear();
+}
+
+/*
+============
+idAASLocal::GetNumFluidVetoedAreas
+============
+*/
+int idAASLocal::GetNumFluidVetoedAreas() const
+{
+	return numFluidVetoedAreas;
+}
+
+/*
+============
+idAASLocal::ServiceFluidAreaVetoes
+
+SJ4-B FL4-A2: Dynamic fluid depth/hazard veto overlay via ref-counted reachDisableCount
+and router->BeginReachChanges()/SetReachBlocked()/EndReachChanges() (ZERO SwitchOff).
+============
+*/
+void idAASLocal::ServiceFluidAreaVetoes( int gameTimeMs, bool immediate )
+{
+	const bool fluidActive = SJ_FluidHasAnyActiveOrWetState();
+	if( file == NULL || ( !fluidActive && numFluidVetoedAreas == 0 ) )
+	{
+		return;
+	}
+	if( !immediate && gameTimeMs >= fluidLastServiceMs && ( gameTimeMs - fluidLastServiceMs ) < 250 )
+	{
+		return;
+	}
+	fluidLastServiceMs = gameTimeMs;
+
+	const int numAreas = file->GetNumAreas();
+	if( numAreas <= 1 )
+	{
+		return;
+	}
+	EnsureDynReachArrays();
+	if( reachDisableCount.Num() == 0 )
+	{
+		return;
+	}
+	if( fluidAreaVetoed.Num() < numAreas )
+	{
+		fluidAreaVetoed.AssureSize( numAreas, 0 );
+	}
+	if( fluidAreaLastToggleMs.Num() < numAreas )
+	{
+		fluidAreaLastToggleMs.AssureSize( numAreas, 0 );
+	}
+
+	const idBounds& box = file->GetSettings().boundingBoxes[0];
+	const float h = Max( 32.0f, box[1].z - box[0].z );
+	const float depthLimit = Min( 36.0f, 0.5f * h );
+
+	fluidCandidateAreas.SetNum( 0 );
+	idList<fluidScannedBody_t, TAG_AAS> nextSleepingBodies;
+	idList<uint8, TAG_AAS> nextBodyWasAlreadyScanned;
+	if( fluidActive )
+	{
+		idList<sjFluidBodyInfo_t> bodies;
+		SJ_FluidGetAllBodies( bodies );
+		for( int b = 0; b < bodies.Num(); b++ )
+		{
+			if( bodies[b].worldBounds.IsCleared() )
+			{
+				continue;
+			}
+			bool alreadyScanned = false;
+			if( bodies[b].activeCellCount == 0 )
+			{
+				for( int s = 0; s < fluidScannedSleepingBodies.Num(); s++ )
+				{
+					const fluidScannedBody_t& sb = fluidScannedSleepingBodies[s];
+					if( sb.bodyId == bodies[b].bodyId &&
+						sb.generation == bodies[b].generation &&
+						sb.worldBounds.Compare( bodies[b].worldBounds, 0.05f ) )
+					{
+						alreadyScanned = true;
+						break;
+					}
+				}
+				fluidScannedBody_t entry;
+				entry.bodyId = bodies[b].bodyId;
+				entry.generation = bodies[b].generation;
+				entry.worldBounds = bodies[b].worldBounds;
+				nextSleepingBodies.Append( entry );
+				nextBodyWasAlreadyScanned.Append( alreadyScanned ? 1 : 0 );
+			}
+			if( immediate || !alreadyScanned )
+			{
+				GetBoundsAreas_r( 1, bodies[b].worldBounds.Expand( 16.0f ), fluidCandidateAreas );
+			}
+		}
+		// Rolling slice catches isolated burning/thin-film cells not in a body
+		const int sliceCount = Min( 64, numAreas - 1 );
+		if( fluidNextScanCursor < 1 || fluidNextScanCursor >= numAreas )
+		{
+			fluidNextScanCursor = 1;
+		}
+		for( int k = 0; k < sliceCount; k++ )
+		{
+			fluidCandidateAreas.Append( fluidNextScanCursor );
+			fluidNextScanCursor++;
+			if( fluidNextScanCursor >= numAreas )
+			{
+				fluidNextScanCursor = 1;
+			}
+		}
+	}
+	for( int i = 0; i < fluidActiveVetoList.Num(); i++ )
+	{
+		fluidCandidateAreas.Append( fluidActiveVetoList[i] );
+	}
+	if( fluidCandidateAreas.Num() == 0 )
+	{
+		if( !fluidActive )
+		{
+			fluidScannedSleepingBodies.SetNum( 0 );
+		}
+		else
+		{
+			fluidScannedSleepingBodies = nextSleepingBodies;
+		}
+		return;
+	}
+	if( fluidCandidateAreas.Num() > 1 )
+	{
+		std::sort( fluidCandidateAreas.Ptr(), fluidCandidateAreas.Ptr() + fluidCandidateAreas.Num() );
+		int writeIdx = 1;
+		for( int i = 1; i < fluidCandidateAreas.Num(); i++ )
+		{
+			if( fluidCandidateAreas[i] != fluidCandidateAreas[writeIdx - 1] )
+			{
+				fluidCandidateAreas[writeIdx++] = fluidCandidateAreas[i];
+			}
+		}
+		fluidCandidateAreas.SetNum( writeIdx );
+	}
+
+	const bool useFlat = file->HasFlatReach();
+	const aasRevReachHot_t* const revHot = useFlat ? file->GetRevReachHotPtr() : NULL;
+	const aasReachCold_t* const reachCold = useFlat ? file->GetReachColdPtr() : NULL;
+
+	idList<int, TAG_AAS> invAreas;
+	bool beganRouterBatch = false;
+	int numSwitches = 0;
+	int numProbes = 0;
+	bool hitCap = false;
+	bool skippedByDwell = false;
+	const int maxFluidVetoSwitches = Max( 16, fluidCandidateAreas.Num() / 4 );
+	constexpr int MAX_FLUID_PROBES_PER_SERVICE = 128;
+
+	auto toggleIncomingReach = [&]( uint32 reachId, int fromA, int toA, bool block )
+	{
+		if( ( int )reachId >= reachDisableCount.Num() )
+		{
+			return;
+		}
+		if( block )
+		{
+			const uint16 prevCount = reachDisableCount[( int )reachId];
+			if( prevCount < 65535u )
+			{
+				reachDisableCount[( int )reachId] = ( uint16 )( prevCount + 1u );
+			}
+			if( prevCount == 0u )
+			{
+				SetReachDynBit( reachId );
+				activeBlockedReaches++;
+				if( !useFlat && ( int )reachId < legacyReachById.Num() && legacyReachById[( int )reachId] != NULL )
+				{
+					legacyReachById[( int )reachId]->travelType |= TFL_INVALID;
+				}
+				if( router != NULL )
+				{
+					if( !beganRouterBatch )
+					{
+						router->BeginReachChanges();
+						beganRouterBatch = true;
+					}
+					router->SetReachBlocked( reachId, true );
+				}
+				if( toA > 0 )
+				{
+					invAreas.Append( toA );
+				}
+				if( fromA > 0 && fromA != toA && ( file->GetArea( fromA ).cluster < 0 || file->GetArea( fromA ).cluster != file->GetArea( toA ).cluster ) )
+				{
+					invAreas.Append( fromA );
+				}
+			}
+		}
+		else
+		{
+			if( reachDisableCount[( int )reachId] > 0u )
+			{
+				reachDisableCount[( int )reachId]--;
+				if( reachDisableCount[( int )reachId] == 0u )
+				{
+					ClearReachDynBit( reachId );
+					if( activeBlockedReaches > 0 )
+					{
+						activeBlockedReaches--;
+					}
+					if( !useFlat && ( int )reachId < legacyReachById.Num() && legacyReachById[( int )reachId] != NULL )
+					{
+						legacyReachById[( int )reachId]->travelType &= ~TFL_INVALID;
+					}
+					if( router != NULL )
+					{
+						if( !beganRouterBatch )
+						{
+							router->BeginReachChanges();
+							beganRouterBatch = true;
+						}
+						router->SetReachBlocked( reachId, false );
+					}
+					if( toA > 0 )
+					{
+						invAreas.Append( toA );
+					}
+					if( fromA > 0 && fromA != toA && ( file->GetArea( fromA ).cluster < 0 || file->GetArea( fromA ).cluster != file->GetArea( toA ).cluster ) )
+					{
+						invAreas.Append( fromA );
+					}
+				}
+			}
+		}
+	};
+
+	const int numCandidates = fluidCandidateAreas.Num();
+	const int startIdx = ( !immediate && numCandidates > MAX_FLUID_PROBES_PER_SERVICE ) ? ( fluidProbeCursor % numCandidates ) : 0;
+	int processedSteps = 0;
+
+	for( int step = 0; step < numCandidates; step++ )
+	{
+		if( !immediate && ( numSwitches >= maxFluidVetoSwitches || numProbes >= MAX_FLUID_PROBES_PER_SERVICE ) )
+		{
+			hitCap = true;
+			break;
+		}
+		processedSteps++;
+		const int areaNum = fluidCandidateAreas[( startIdx + step ) % numCandidates];
+		if( areaNum <= 0 || areaNum >= numAreas )
+		{
+			continue;
+		}
+		const aasArea_t& area = file->GetArea( areaNum );
+		const bool currentlyVetoed = ( fluidAreaVetoed[areaNum] != 0 );
+		if( ( area.flags & AREA_REACHABLE_WALK ) == 0 )
+		{
+			continue;
+		}
+		if( !currentlyVetoed && ( area.travelFlags & TFL_INVALID ) != 0 )
+		{
+			continue;
+		}
+
+		auto evaluateSample = [&]( const sjFluidSample_t& s ) -> bool
+		{
+			const bool hazardous = ( s.isBurning || s.dominantElement == SJ_ELEM_LAVA || s.dominantElement == SJ_ELEM_SLIME );
+			if( hazardous )
+			{
+				if( currentlyVetoed )
+				{
+					return ( s.totalLiquidDepth >= 0.35f || s.isBurning );
+				}
+				return ( s.totalLiquidDepth >= 0.5f || s.isBurning );
+			}
+			if( currentlyVetoed )
+			{
+				return ( s.totalLiquidDepth > Max( 12.0f, depthLimit - 4.0f ) );
+			}
+			return ( s.totalLiquidDepth > depthLimit );
+		};
+
+		bool wantVeto = false;
+		if( fluidActive )
+		{
+			sjFluidSample_t sample;
+			if( SJ_FluidSamplePoint( AreaCenter( areaNum ), sample ) )
+			{
+				wantVeto = evaluateSample( sample );
+			}
+			if( !wantVeto )
+			{
+				constexpr int MAX_REACH_PROBES_PER_AREA = 8;
+				int reachProbes = 0;
+				if( useFlat )
+				{
+					const uint32 outBegin = file->GetAreaReachBegin( areaNum );
+					const uint32 outEnd = file->GetAreaReachEnd( areaNum );
+					for( uint32 rIdx = outBegin; rIdx < outEnd && reachProbes < MAX_REACH_PROBES_PER_AREA && !wantVeto; ++rIdx )
+					{
+						if( SJ_FluidSamplePoint( reachCold[rIdx].start + idVec3( 0.0f, 0.0f, 1.0f ), sample ) )
+						{
+							wantVeto = evaluateSample( sample );
+						}
+						reachProbes++;
+					}
+					const uint32 inBegin = file->GetAreaRevReachBegin( areaNum );
+					const uint32 inEnd = file->GetAreaRevReachEnd( areaNum );
+					for( uint32 rIdx = inBegin; rIdx < inEnd && reachProbes < MAX_REACH_PROBES_PER_AREA && !wantVeto; ++rIdx )
+					{
+						const uint32 rid = revHot[rIdx].reachId;
+						if( SJ_FluidSamplePoint( reachCold[rid].end + idVec3( 0.0f, 0.0f, 1.0f ), sample ) )
+						{
+							wantVeto = evaluateSample( sample );
+						}
+						reachProbes++;
+					}
+				}
+				else
+				{
+					for( const idReachability* reach = area.legacyReach; reach != NULL && reachProbes < MAX_REACH_PROBES_PER_AREA && !wantVeto; reach = reach->next )
+					{
+						if( SJ_FluidSamplePoint( reach->start + idVec3( 0.0f, 0.0f, 1.0f ), sample ) )
+						{
+							wantVeto = evaluateSample( sample );
+						}
+						reachProbes++;
+					}
+					for( const idReachability* rev_reach = area.legacyRevReach; rev_reach != NULL && reachProbes < MAX_REACH_PROBES_PER_AREA && !wantVeto; rev_reach = rev_reach->rev_next )
+					{
+						if( SJ_FluidSamplePoint( rev_reach->end + idVec3( 0.0f, 0.0f, 1.0f ), sample ) )
+						{
+							wantVeto = evaluateSample( sample );
+						}
+						reachProbes++;
+					}
+				}
+			}
+			numProbes++;
+		}
+		if( wantVeto == currentlyVetoed )
+		{
+			continue;
+		}
+		if( !immediate )
+		{
+			const int lastMs = fluidAreaLastToggleMs[areaNum];
+			if( lastMs != 0 && gameTimeMs >= lastMs && ( gameTimeMs - lastMs ) < 1000 )
+			{
+				skippedByDwell = true;
+				continue;
+			}
+		}
+
+		fluidAreaVetoed[areaNum] = wantVeto ? 1 : 0;
+		if( wantVeto )
+		{
+			fluidAreaLastToggleMs[areaNum] = ( gameTimeMs != 0 ) ? gameTimeMs : 1;
+			fluidActiveVetoList.Append( areaNum );
+		}
+		else
+		{
+			fluidAreaLastToggleMs[areaNum] = immediate ? 0 : ( ( gameTimeMs != 0 ) ? gameTimeMs : 1 );
+			const int listIdx = fluidActiveVetoList.FindIndex( areaNum );
+			if( listIdx >= 0 )
+			{
+				fluidActiveVetoList.RemoveIndexFast( listIdx );
+			}
+		}
+		numFluidVetoedAreas = fluidActiveVetoList.Num();
+		numSwitches++;
+
+		if( useFlat )
+		{
+			const uint32 revBegin = file->GetAreaRevReachBegin( areaNum );
+			const uint32 revEnd = file->GetAreaRevReachEnd( areaNum );
+			for( uint32 rIdx = revBegin; rIdx < revEnd; rIdx++ )
+			{
+				if( revHot[rIdx].travelType & TFL_INVALID )
+				{
+					continue;
+				}
+				toggleIncomingReach( revHot[rIdx].reachId, revHot[rIdx].fromAreaNum, areaNum, wantVeto );
+			}
+		}
+		else if( area.legacyRevReach != NULL )
+		{
+			for( const idReachability* rev_reach = area.legacyRevReach; rev_reach != NULL; rev_reach = rev_reach->rev_next )
+			{
+				uint32 reachId = AAS_REACH_NONE;
+				const int fromA = rev_reach->fromAreaNum;
+				if( fromA >= 0 && fromA + 1 < legacyAreaReachOffset.Num() )
+				{
+					const uint32 cand = legacyAreaReachOffset[fromA] + ( uint32 )rev_reach->number;
+					if( cand < ( uint32 )legacyReachById.Num() && legacyReachById[( int )cand] == rev_reach )
+					{
+						reachId = cand;
+					}
+					else
+					{
+						const uint32 b = legacyAreaReachOffset[fromA];
+						const uint32 e = legacyAreaReachOffset[fromA + 1];
+						for( uint32 c = b; c < e; c++ )
+						{
+							if( legacyReachById[( int )c] == rev_reach )
+							{
+								reachId = c;
+								break;
+							}
+						}
+					}
+				}
+				if( reachId == AAS_REACH_NONE )
+				{
+					continue;
+				}
+				if( ( rev_reach->travelType & TFL_INVALID ) && !IsReachDynDisabled( reachId ) )
+				{
+					continue;
+				}
+				toggleIncomingReach( reachId, fromA, areaNum, wantVeto );
+			}
+		}
+	}
+
+	if( !immediate && numCandidates > MAX_FLUID_PROBES_PER_SERVICE )
+	{
+		fluidProbeCursor = ( startIdx + processedSteps ) % numCandidates;
+	}
+	else
+	{
+		fluidProbeCursor = 0;
+	}
+
+	if( !fluidActive )
+	{
+		fluidScannedSleepingBodies.SetNum( 0 );
+	}
+	else if( !hitCap && !skippedByDwell )
+	{
+		fluidScannedSleepingBodies = nextSleepingBodies;
+	}
+	else
+	{
+		fluidScannedSleepingBodies.SetNum( 0 );
+		for( int s = 0; s < nextSleepingBodies.Num(); s++ )
+		{
+			if( nextBodyWasAlreadyScanned[s] != 0 )
+			{
+				fluidScannedSleepingBodies.Append( nextSleepingBodies[s] );
+			}
+		}
+	}
+
+	if( beganRouterBatch && router != NULL )
+	{
+		router->EndReachChanges();
+		if( invAreas.Num() > 0 && ++routerRev == 0u )
+		{
+			routerRev = 1u;
+		}
+	}
+	if( invAreas.Num() > 0 )
+	{
+		InvalidateScopedAreas( invAreas );
+	}
 }
 
 /*

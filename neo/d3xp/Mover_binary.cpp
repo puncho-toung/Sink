@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "FluidAperture.h"
 #include "Mover_local.h"
 #include "physics/Physics_SJWorld.h"
 
@@ -94,6 +95,7 @@ idMover_Binary::idMover_Binary()
 	move_thread = 0;
 	updateStatus = 0;
 	areaPortal = 0;
+	fluidApertureHandle = 0u;
 	blocked = false;
 	playerOnly = false;
 	fl.networkSync = true;
@@ -106,6 +108,8 @@ idMover_Binary::~idMover_Binary
 */
 idMover_Binary::~idMover_Binary()
 {
+	UnregisterFluidAperture();
+
 	if( AAS_ObstacleFixActive() )
 	{
 		gameLocal.ReleaseAASAreaState( this );
@@ -195,6 +199,7 @@ void idMover_Binary::Save( idSaveGame* savefile ) const
 	{
 		guiTargets[ i ].Save( savefile );
 	}
+	savefile->WriteInt( int( fluidApertureHandle ) );
 }
 
 /*
@@ -262,6 +267,21 @@ void idMover_Binary::Restore( idRestoreGame* savefile )
 	for( i = 0; i < num; i++ )
 	{
 		guiTargets[ i ].Restore( savefile );
+	}
+
+	if( savefile->GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V5 )
+	{
+		int handleInt = 0;
+		savefile->ReadInt( handleInt );
+		fluidApertureHandle = static_cast<uint32_t>( handleInt );
+	}
+	else
+	{
+		fluidApertureHandle = 0u;
+		if( !common->IsClient() )
+		{
+			UpdateFluidAperture();
+		}
 	}
 }
 
@@ -342,6 +362,7 @@ void idMover_Binary::Spawn()
 	physicsObj.SetLinearExtrapolation( EXTRAPOLATION_NONE, 0, 0, GetPhysics()->GetOrigin(), vec3_origin, vec3_origin );
 	physicsObj.SetAngularExtrapolation( EXTRAPOLATION_NONE, 0, 0, GetPhysics()->GetAxis().ToAngles(), ang_zero, ang_zero );
 	SetPhysics( &physicsObj );
+	RegisterFluidAperture();
 
 	if( moveMaster != this )
 	{
@@ -499,6 +520,107 @@ void idMover_Binary::SetMoverState( moverState_t newstate, int time )
 			break;
 		}
 	}
+	UpdateFluidAperture();
+}
+
+void idMover_Binary::RegisterFluidAperture()
+{
+	if( fluidApertureHandle != 0u || common->IsClient() )
+	{
+		return;
+	}
+	if( ( physicsObj.GetContents() & CONTENTS_SOLID ) == 0 )
+	{
+		return;
+	}
+	const idClipModel* clip = physicsObj.GetClipModel();
+	if( clip == NULL )
+	{
+		return;
+	}
+	const idBounds localBounds = clip->GetBounds();
+	if( localBounds.IsCleared() )
+	{
+		return;
+	}
+	const idVec3 ext = localBounds[1] - localBounds[0];
+	int thinAxis = -1;
+	if( ext.x < 16.0f && ext.y >= 16.0f )
+	{
+		thinAxis = 0;
+	}
+	else if( ext.y < 16.0f && ext.x >= 16.0f )
+	{
+		thinAxis = 1;
+	}
+	fluidApertureHandle = SJ_RegisterFluidAperture(
+		entityNumber,
+		gameLocal.GetSpawnId( this ),
+		0,
+		physicsObj.GetOrigin(),
+		physicsObj.GetAxis(),
+		localBounds,
+		-1,
+		0,
+		thinAxis );
+	if( fluidApertureHandle != 0u )
+	{
+		const bool doorOpen = IsType( idDoor::Type ) &&
+			( static_cast<const idDoor*>( this )->StartOpenSwapped() ? ( moverState == MOVER_POS1 ) : ( moverState == MOVER_POS2 ) );
+		SJ_SetFluidApertureOpenState( fluidApertureHandle, IsHidden() || doorOpen );
+	}
+}
+
+void idMover_Binary::UpdateFluidAperture()
+{
+	if( common->IsClient() )
+	{
+		return;
+	}
+	const bool isSolid = ( physicsObj.GetContents() & CONTENTS_SOLID ) != 0;
+	if( fluidApertureHandle == 0u )
+	{
+		if( isSolid )
+		{
+			RegisterFluidAperture();
+		}
+		return;
+	}
+	const bool doorOpen = IsType( idDoor::Type ) &&
+		( static_cast<const idDoor*>( this )->StartOpenSwapped() ? ( moverState == MOVER_POS1 ) : ( moverState == MOVER_POS2 ) );
+	const bool open = IsHidden() || !isSolid || doorOpen;
+	SJ_SetFluidApertureOpenState( fluidApertureHandle, open );
+	if( !open )
+	{
+		SJ_UpdateFluidApertureTransform( fluidApertureHandle, physicsObj.GetOrigin(), physicsObj.GetAxis() );
+	}
+}
+
+void idMover_Binary::UnregisterFluidAperture()
+{
+	if( fluidApertureHandle != 0u )
+	{
+		SJ_UnregisterFluidAperture( fluidApertureHandle );
+		fluidApertureHandle = 0u;
+	}
+}
+
+void idMover_Binary::Think()
+{
+	idEntity::Think();
+	UpdateFluidAperture();
+}
+
+void idMover_Binary::Hide()
+{
+	idEntity::Hide();
+	UpdateFluidAperture();
+}
+
+void idMover_Binary::Show()
+{
+	idEntity::Show();
+	UpdateFluidAperture();
 }
 
 /*
@@ -1097,6 +1219,7 @@ void idMover_Binary::InitSpeed( idVec3& mpos1, idVec3& mpos2, float mspeed, floa
 	physicsObj.SetLinearExtrapolation( EXTRAPOLATION_NONE, 0, 0, pos1, vec3_origin, vec3_origin );
 	physicsObj.SetLinearInterpolation( 0, 0, 0, 0, vec3_origin, vec3_origin );
 	SetOrigin( pos1 );
+	UpdateFluidAperture();
 
 	PostEventMS( &EV_Mover_InitGuiTargets, 0 );
 }
@@ -1128,6 +1251,7 @@ void idMover_Binary::InitTime( idVec3& mpos1, idVec3& mpos2, float mtime, float 
 	physicsObj.SetLinearExtrapolation( EXTRAPOLATION_NONE, 0, 0, pos1, vec3_origin, vec3_origin );
 	physicsObj.SetLinearInterpolation( 0, 0, 0, 0, vec3_origin, vec3_origin );
 	SetOrigin( pos1 );
+	UpdateFluidAperture();
 
 	PostEventMS( &EV_Mover_InitGuiTargets, 0 );
 }
@@ -1356,6 +1480,10 @@ void idDoor::Restore( idRestoreGame* savefile )
 	//puncho - P2b.1.2 (review): a save comes after the 1 ms Event_StartOpen, so a start_open door's pos1 and pos2 are the
 	// swapped pair (assigned before OD-6 PLAYERONLY check so RecordAtPosition2() is accurate — Carbon M2 / Fable Minor 4)
 	startOpenSwapped = spawnArgs.GetBool( "start_open" );
+	if( startOpenSwapped && savefile->GetBuildNumber() < BUILD_NUMBER_SAVE_VERSION_SUNKJOLT_V5 && !common->IsClient() )
+	{
+		UpdateFluidAperture();
+	}
 	SetAASAreaState( aas_area_closed );
 	if( AAS_ObstacleFixActive() && playerOnly && !IsHidden() && !RecordAtPosition2() )
 	{
@@ -1948,6 +2076,7 @@ void idDoor::Event_StartOpen()
 	{
 		InitSpeed( pos1, pos2, speed, 0, 0 );
 	}
+	UpdateFluidAperture();
 }
 
 /*
@@ -2443,6 +2572,7 @@ void idMover_Binary::ApplyRecordState( bool spawnPosition2, bool locked )
 		gameLocal.SetAASAreaStateOwned( this, AAS_OWNER_PLAYERONLY, GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, !spawnPosition2 && !IsHidden() );
 	}
 	UpdateVisuals();
+	UpdateFluidAperture();
 }
 
 //puncho - P2b.1.2 (review): pos1 and pos2 moved with the master a mover binds to at spawn, as the store moves the mover

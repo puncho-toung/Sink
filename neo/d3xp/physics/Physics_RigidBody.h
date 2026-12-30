@@ -123,6 +123,11 @@ public:	// common physics interface
 
 	void					SetMass( float mass, int id = -1 );
 	float					GetMass( int id = -1 ) const;
+	void					SetMassAndCenterOfMass( float newMass, const idVec3& newCenterOfMass, bool wake = false );
+	void					SyncMassPropertiesOnly( float newMass, const idVec3& newCenterOfMass );
+	const idVec3&			GetCenterOfMass() const { return centerOfMass; }
+	void					AddPassiveTorque( const idVec3& worldTorque );
+	void					ClearSelf() { self = NULL; }
 
 	void					SetClipMask( int mask, int id = -1 ) override;
 	void					SetGravity( const idVec3& newGravity ) override;
@@ -193,6 +198,7 @@ public:	// common physics interface
 
 private:
 	friend class idSJClipRegistry;
+	friend bool				SJ_ContainerRunGateTests( idStr& outReport );
 	// Transient host intent. A push rollback restores the pending edits
 	// along with the native momenta and accumulated force.
 	enum { SJ_POSE = 1, SJ_VELOCITY = 2, SJ_SLEEP = 4 };
@@ -201,6 +207,8 @@ private:
 	byte					sjChanges = 0, sjSavedChanges = 0;
 	void					SJChanged( int changes );
 	idVec3					SJAngularMomentum( const idVec3& velocity ) const;
+	mutable idVec3			cachedLinearVelocity = vec3_zero;
+	mutable idVec3			cachedAngularVelocity = vec3_zero;
 
 	// state of the rigid body
 	rigidBodyPState_t		current;

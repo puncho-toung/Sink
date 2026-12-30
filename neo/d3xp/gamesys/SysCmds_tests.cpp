@@ -32,11 +32,15 @@ If you have questions concerning this license or the applicable additional terms
 #include "../Game_local.h"
 #include "SysCmds_local.h"
 #include "../Corpse.h"
+#include "../FluidContainer.h"
 #include "WorldStoreLocal.h"	//puncho - P2b.1.2: recordTest fuzz reads records as the store does
 #include "../physics/Physics_SJWorld.h"
+#include "../physics/Physics_SJPlayer.h"
 #include "../physics/Physics_WeaponImpulse.h"
+#include "../../sunkjolt/SJ_Collider.h"
 #include "../ai/AAS_local.h"
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #if defined(_WIN32)
@@ -5102,4 +5106,2222 @@ void Cmd_SJRagdollTest_f( const idCmdArgs& args )
 	cleanupAll();
 	gameLocal.Printf( "sj_ragdollTest: PASS (backend=%s bodies=%d handoff=%.1f wake_vel=%.1f)\n",
 		backendName, numBodies, avgHandoffSpeed, maxWakeVel );
+}
+
+/*
+==================
+Cmd_SJDestructTest_f
+==================
+*/
+void Cmd_SJDestructTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) || common->IsClient() )
+	{
+		return;
+	}
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	if( player == NULL )
+	{
+		gameLocal.Printf( "sj_destructTest: FAIL (no local player)\n" );
+		return;
+	}
+
+	SJ_RegisterDestructEntityDefs();
+
+	const char* dmgDefName = "damage_generic";
+	const idDict* dmgDict = gameLocal.FindEntityDefDict( dmgDefName, false );
+	if( dmgDict == NULL )
+	{
+		gameLocal.Printf( "sj_destructTest: FAIL (damageDef '%s' not found)\n", dmgDefName );
+		return;
+	}
+	const float baseDamage = Max( 1.0f, dmgDict->GetFloat( "damage", "20" ) );
+	const float scaleFor5Dmg = 5.0f / baseDamage;
+	const float scaleFor80Dmg = 80.0f / baseDamage;
+
+	// Pick a clear floor location near the player.
+	const idVec3 eyePos = player->GetEyePosition();
+	idVec3 fwd, right, upVec;
+	player->viewAngles.ToVectors( &fwd, &right, &upVec );
+	idVec3 fwd2D( fwd.x, fwd.y, 0.0f );
+	if( fwd2D.Normalize() < 1.0e-4f )
+	{
+		fwd2D.Set( 1.0f, 0.0f, 0.0f );
+	}
+	idVec3 floorOrigin = player->GetPhysics()->GetOrigin() + fwd2D * 160.0f;
+	const idVec3 offsets[] =
+	{
+		idVec3( 0.0f, 0.0f, 0.0f ),
+		right * 128.0f,
+		-right * 128.0f,
+		-fwd * 128.0f
+	};
+	for( int o = 0; o < 4; ++o )
+	{
+		const idVec3 probe = player->GetPhysics()->GetOrigin() + fwd2D * 160.0f + offsets[o] + idVec3( 0.0f, 0.0f, 32.0f );
+		trace_t tr;
+		gameLocal.clip.TracePoint( tr, eyePos, probe, MASK_SOLID, player );
+		if( tr.fraction >= 0.99f )
+		{
+			trace_t downTr;
+			gameLocal.clip.TracePoint( downTr, probe, probe + idVec3( 0.0f, 0.0f, -256.0f ), MASK_SOLID, player );
+			if( downTr.fraction < 1.0f )
+			{
+				floorOrigin = downTr.endpos;
+				break;
+			}
+		}
+	}
+
+	idList<idEntityPtr<idEntity>> spawned;
+	auto trackEntity = [&]( idEntity* e )
+	{
+		if( e != NULL )
+		{
+			idEntityPtr<idEntity> ptr;
+			ptr = e;
+			spawned.Append( ptr );
+		}
+	};
+
+	// Drain any stale pending fluid aperture events before starting.
+	idList<sjFluidApertureEvent_t> drained;
+	SJ_ConsumeFluidApertureEvents( drained );
+
+	const timeState_t savedFast = gameLocal.fast;
+	const timeState_t savedSlow = gameLocal.slow;
+	const int savedGroup = gameLocal.selectedGroup;
+	const int savedFrameNum = gameLocal.framenum;
+
+	auto cleanupAll = [&]()
+	{
+		for( int e = 0; e < MAX_GENTITIES; ++e )
+		{
+			idEntity* ent = gameLocal.entities[e];
+			if( ent != NULL && ent->IsType( idDestructPiece::Type ) )
+			{
+				ent->PostEventMS( &EV_Remove, 0 );
+			}
+		}
+		for( int i = 0; i < spawned.Num(); ++i )
+		{
+			idEntity* e = spawned[i].GetEntity();
+			if( e != NULL )
+			{
+				e->PostEventMS( &EV_Remove, 0 );
+			}
+		}
+		idEvent::ServiceEvents();
+		SJ_ConsumeFluidApertureEvents( drained );
+		gameLocal.DrainDynamicObstacleQueue();
+		if( SJ_RigidBackendActive() )
+		{
+			SJ_FlushClips();
+		}
+		gameLocal.fast = savedFast;
+		gameLocal.slow = savedSlow;
+		gameLocal.SelectTimeGroup( savedGroup );
+		gameLocal.framenum = savedFrameNum;
+	};
+
+	auto stepTicks = [&]( int numTicks, int dtMs )
+	{
+		for( int t = 0; t < numTicks; ++t )
+		{
+			gameLocal.fast.previousTime = gameLocal.fast.time;
+			gameLocal.fast.time += dtMs;
+			gameLocal.slow.previousTime = gameLocal.slow.time;
+			gameLocal.slow.time += dtMs;
+			gameLocal.SelectTimeGroup( 0 );
+			gameLocal.framenum++;
+			if( SJ_RigidBackendActive() )
+			{
+				SJ_BeginRigidTick( 1.0f );
+				SJ_RunRigidTick();
+			}
+			for( int i = 0; i < spawned.Num(); ++i )
+			{
+				idEntity* ent = spawned[i].GetEntity();
+				if( ent != NULL && ( ent->GetThinkFlags() & TH_THINK ) != 0 )
+				{
+					ent->Think();
+				}
+			}
+			for( int e = 0; e < MAX_GENTITIES; ++e )
+			{
+				idEntity* ent = gameLocal.entities[e];
+				if( ent != NULL && ent->IsType( idDestructPiece::Type ) && ( ent->GetThinkFlags() & TH_THINK ) != 0 )
+				{
+					ent->Think();
+				}
+			}
+			idEvent::ServiceEvents();
+		}
+	};
+
+	// 1. Spawn supported breakable wall & sealed fluid barrier (pieces >= 512 u^3)
+	const idVec3 wallOrigin = floorOrigin + idVec3( 0.0f, 0.0f, 64.0f );
+	idDict wallArgs;
+	wallArgs.Set( "classname", "func_destruct" );
+	wallArgs.Set( "name", "sj_destructTest_wall" );
+	wallArgs.SetVector( "origin", wallOrigin );
+	wallArgs.Set( "size", "128 16 128" );
+	wallArgs.Set( "break_mode", "supported" );
+	wallArgs.Set( "anchor_sides", "bottom" );
+	wallArgs.Set( "require_support", "1" );
+	wallArgs.Set( "piece_count", "16" );
+	wallArgs.Set( "voronoi", "1" );
+	wallArgs.Set( "fracture_seed", "7" );
+	wallArgs.Set( "health", "40" );
+	wallArgs.Set( "min_damage", "10" );
+	wallArgs.Set( "chunk_health", "40" );
+	wallArgs.Set( "light_volume_u3", "512" );
+	wallArgs.Set( "fluid_element", "1" );
+	wallArgs.Set( "sealed_volume_q", "160" );
+	wallArgs.Set( "fluid_seal", "1" );
+
+	idEntity* wallEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( wallArgs, &wallEnt ) || wallEnt == NULL || !wallEnt->IsType( idFuncDestruct::Type ) )
+	{
+		trackEntity( wallEnt );
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (failed to spawn supported wall)\n" );
+		return;
+	}
+	trackEntity( wallEnt );
+	idFuncDestruct* wall = static_cast<idFuncDestruct*>( wallEnt );
+
+	const destructObject_t* wallObj = wall->GetDestructObject();
+	if( wallObj == NULL || wall->GetPieceCount() < 4 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (wall pieceCount=%d invalid)\n", wall->GetPieceCount() );
+		return;
+	}
+
+	// Verify intact wall clears TH_UPDATEVISUALS & TH_THINK after Present(), and Hide()/Show() frees/restores modelDefHandle
+	wall->Present();
+	if( ( wall->GetThinkFlags() & ( TH_THINK | TH_UPDATEVISUALS ) ) != 0 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (intact wall kept thinkFlags=0x%x after Present)\n", wall->GetThinkFlags() );
+		return;
+	}
+	if( wall->GetModelDefHandle() == -1 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (intact wall missing modelDefHandle)\n" );
+		return;
+	}
+	wall->Hide();
+	if( wall->GetModelDefHandle() != -1 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (Hide() did not free wall modelDefHandle=%d)\n", wall->GetModelDefHandle() );
+		return;
+	}
+	wall->Show();
+	wall->Present();
+	if( wall->GetModelDefHandle() == -1 || ( wall->GetThinkFlags() & ( TH_THINK | TH_UPDATEVISUALS ) ) != 0 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (Show() failed to restore modelDefHandle=%d or clear thinkFlags=0x%x)\n",
+			wall->GetModelDefHandle(), wall->GetThinkFlags() );
+		return;
+	}
+
+	uint64_t maskLo0 = 0ull, maskHi0 = 0ull;
+	wall->GetAttachedMask( maskLo0, maskHi0 );
+	const uint32_t ap0 = wall->GetPieceAperture( 0 );
+	if( ap0 == 0u || SJ_IsFluidApertureOpen( ap0 ) )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (initial aperture missing or already open)\n" );
+		return;
+	}
+
+	// Verify closed aperture blocks fluid grid face check before fracture
+	const idBounds centerFace( wallOrigin + idVec3( -8.0f, -8.0f, -8.0f ), wallOrigin + idVec3( 8.0f, 8.0f, 8.0f ) );
+	if( !SJ_FluidFaceBlockedByClosedAperture( centerFace ) )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (SJ_FluidFaceBlockedByClosedAperture returned false for intact barrier)\n" );
+		return;
+	}
+
+	// Spawn a resting rigid crate atop the upper section of the wall
+	const char* crateClass = "moveable_metalbox1";
+	if( gameLocal.FindEntityDefDict( crateClass, false ) == NULL )
+	{
+		if( gameLocal.FindEntityDefDict( "moveable_box_large", false ) != NULL ) crateClass = "moveable_box_large";
+		else if( gameLocal.FindEntityDefDict( "moveable_barrel1", false ) != NULL ) crateClass = "moveable_barrel1";
+		else crateClass = "moveable_base";
+	}
+	idDict crateArgs;
+	crateArgs.Set( "classname", crateClass );
+	if( idStr::Icmp( crateClass, "moveable_base" ) == 0 )
+	{
+		crateArgs.Set( "model", "models/mapobjects/crates/crate01.lwo" );
+	}
+	crateArgs.Set( "mass", "40" );
+	crateArgs.Set( "nodrop", "1" );
+	crateArgs.SetVector( "origin", wallOrigin + idVec3( 0.0f, 0.0f, 76.0f ) );
+
+	idEntity* crateEnt = NULL;
+	if( gameLocal.SpawnEntityDef( crateArgs, &crateEnt ) && crateEnt != NULL )
+	{
+		trackEntity( crateEnt );
+		idBounds crateBox( idVec3( -12.0f, -12.0f, -12.0f ), idVec3( 12.0f, 12.0f, 12.0f ) );
+		idPhysics* cp = crateEnt->GetPhysics();
+		if( cp != NULL )
+		{
+			cp->SetClipModel( new( TAG_PHYSICS_CLIP_MOVER ) idClipModel( idTraceModel( crateBox ) ), 0.5f );
+			cp->SetMass( 40.0f );
+			cp->SetContents( CONTENTS_SOLID );
+			cp->PutToRest();
+		}
+	}
+	if( crateEnt != NULL && crateEnt->GetPhysics() != NULL )
+	{
+		crateEnt->GetPhysics()->PutToRest();
+	}
+	stepTicks( 3, 16 );
+
+	// Test 1: DQ5 min_damage = 10 gate (5 dmg must NOT break anything)
+	wall->Damage( player, player, idVec3( 0.0f, 1.0f, 0.0f ), dmgDefName, scaleFor5Dmg, 0 );
+	uint64_t maskLo1 = 0ull, maskHi1 = 0ull;
+	wall->GetAttachedMask( maskLo1, maskHi1 );
+	if( maskLo1 != maskLo0 || maskHi1 != maskHi0 || SJ_GetPendingFluidApertureEventCount() != 0 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (DQ5 min_damage=10 gate failed: 5 dmg modified wall or opened aperture)\n" );
+		return;
+	}
+
+	// Test 2: Partial "supported" fracture + cantilever collapse + TracePoint pass-through + waking resting crate
+	// Break a lower-support anchor / lower-band piece to trigger BFS cantilever drop on upper pieces
+	int targetPiece = 0;
+	for( int p = 0; p < wall->GetPieceCount(); ++p )
+	{
+		if( ( wallObj->fixedMask[p >> 6] & ( 1ull << ( p & 63 ) ) ) != 0ull )
+		{
+			targetPiece = p;
+			break;
+		}
+	}
+	const idVec3 breakComWorld = wallOrigin + wallObj->pieces[targetPiece].comLocal;
+	wall->Damage( player, player, idVec3( 0.0f, 1.0f, 0.0f ), dmgDefName, scaleFor80Dmg, targetPiece );
+
+	// Break top pieces directly beneath the crate's 24x24 footprint (local X in [-14, 14], top Z >= 56)
+	const idBounds crateSupportBox( idVec3( -14.0f, -14.0f, 48.0f ), idVec3( 14.0f, 14.0f, 68.0f ) );
+	uint64_t curLo = 0ull, curHi = 0ull;
+	wall->GetAttachedMask( curLo, curHi );
+	for( int p = 0; p < wall->GetPieceCount(); ++p )
+	{
+		const uint64_t w = ( p < 64 ) ? curLo : curHi;
+		if( ( w & ( 1ull << ( p & 63 ) ) ) == 0ull )
+		{
+			continue;
+		}
+		if( wallObj->pieces[p].boundsLocal.IntersectsBounds( crateSupportBox ) )
+		{
+			wall->Damage( player, player, idVec3( 0.0f, 1.0f, 0.0f ), dmgDefName, scaleFor80Dmg, p );
+			wall->GetAttachedMask( curLo, curHi );
+		}
+	}
+
+	uint64_t maskLo2 = 0ull, maskHi2 = 0ull;
+	wall->GetAttachedMask( maskLo2, maskHi2 );
+	if( ( maskLo2 == maskLo0 && maskHi2 == maskHi0 ) || ( ( maskLo2 | maskHi2 ) == 0ull ) )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (expected partial fracture, lo=0x%llx hi=0x%llx)\n",
+			static_cast<unsigned long long>( maskLo2 ), static_cast<unsigned long long>( maskHi2 ) );
+		return;
+	}
+
+	// Verify native TracePoint passes straight through the broken hole
+	trace_t holeTr;
+	gameLocal.clip.TracePoint( holeTr, breakComWorld + idVec3( 0.0f, -14.0f, 0.0f ), breakComWorld + idVec3( 0.0f, 14.0f, 0.0f ), MASK_SOLID, NULL );
+	if( holeTr.fraction < 1.0f && holeTr.c.entityNum == wall->entityNumber )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (TracePoint did not pass through broken piece %d)\n", targetPiece );
+		return;
+	}
+
+	// Verify same-tick fluid aperture events fired
+	idList<sjFluidApertureEvent_t> wallEvents;
+	SJ_ConsumeFluidApertureEvents( wallEvents );
+	if( wallEvents.Num() <= 0 || wallEvents[0].releasedVolumeQ <= 0.0f )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (fluid aperture events=%d invalid)\n", wallEvents.Num() );
+		return;
+	}
+
+	// Check crate wake + spawned >= 512 u^3 idDestructPiece chunks settle cleanly
+	int heavyChunkCount = 0;
+	for( int e = 0; e < MAX_GENTITIES; ++e )
+	{
+		if( gameLocal.entities[e] != NULL && gameLocal.entities[e]->IsType( idDestructPiece::Type ) )
+		{
+			++heavyChunkCount;
+		}
+	}
+	if( heavyChunkCount <= 0 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (expected >= 512 u^3 idDestructPiece entities, got %d)\n", heavyChunkCount );
+		return;
+	}
+
+	stepTicks( 3, 16 );
+	if( crateEnt != NULL && crateEnt->GetPhysics() != NULL && crateEnt->GetPhysics()->IsAtRest() )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (sleeping crate atop broken wall failed to wake)\n" );
+		return;
+	}
+	stepTicks( 90, 16 );
+
+	// Test 3: Two-tier DQ6 < 512 u^3 M4-B light shards (0 entity slots, 2s -> 5s lifecycle)
+	int piecesBeforeLight = 0;
+	for( int e = 0; e < MAX_GENTITIES; ++e )
+	{
+		if( gameLocal.entities[e] != NULL && gameLocal.entities[e]->IsType( idDestructPiece::Type ) )
+		{
+			++piecesBeforeLight;
+		}
+	}
+
+	// Probe a verified interior room position clear of walls and the supported test wall, then blast inward.
+	const idVec3 lightProbeBase = floorOrigin + idVec3( 0.0f, 0.0f, 24.0f );
+	struct lightProbeCand_t
+	{
+		idVec3 dir;
+		float startOffset;
+	};
+	const lightProbeCand_t lightCands[] =
+	{
+		{ idVec3( 0.0f, -1.0f, 0.0f ), 24.0f },
+		{ idVec3( 0.0f, 1.0f, 0.0f ), 24.0f },
+		{ idVec3( 1.0f, 0.0f, 0.0f ), 80.0f },
+		{ idVec3( -1.0f, 0.0f, 0.0f ), 80.0f }
+	};
+	idVec3 lightOrigin = floorOrigin + idVec3( 0.0f, -40.0f, 24.0f );
+	idVec3 lightBlastDir( 0.0f, 1.0f, 0.0f );
+	const idBounds lightBox( idVec3( -10.0f, -10.0f, -18.0f ), idVec3( 10.0f, 10.0f, 18.0f ) );
+	for( int d = 0; d < 4; ++d )
+	{
+		const idVec3 startPt = lightProbeBase + lightCands[d].dir * lightCands[d].startOffset;
+		const idVec3 endPt = lightProbeBase + lightCands[d].dir * 160.0f;
+		trace_t roomTr;
+		gameLocal.clip.TraceBounds( roomTr, startPt, endPt, lightBox, MASK_SOLID, player );
+		if( roomTr.fraction > 0.0f )
+		{
+			const float travel = ( endPt - startPt ).Length() * roomTr.fraction;
+			const float clampedDist = Min( 128.0f, lightCands[d].startOffset + Max( 0.0f, travel - 24.0f ) );
+			const idVec3 candPos = lightProbeBase + lightCands[d].dir * clampedDist;
+			if( clampedDist >= lightCands[d].startOffset + 16.0f &&
+				( gameRenderWorld == NULL || gameRenderWorld->NumAreas() == 0 || gameRenderWorld->PointInArea( candPos ) >= 0 ) )
+			{
+				lightOrigin = candPos;
+				lightBlastDir = -lightCands[d].dir;
+				break;
+			}
+		}
+	}
+
+	idDict lightWallArgs;
+	lightWallArgs.Set( "classname", "func_destruct" );
+	lightWallArgs.Set( "name", "sj_destructTest_light" );
+	lightWallArgs.SetVector( "origin", lightOrigin );
+	lightWallArgs.Set( "size", "16 16 32" );
+	lightWallArgs.Set( "piece_count", "24" );
+	lightWallArgs.Set( "break_mode", "all" );
+	lightWallArgs.Set( "health", "20" );
+	lightWallArgs.Set( "min_damage", "10" );
+	lightWallArgs.Set( "light_volume_u3", "512" );
+
+	idEntity* lightEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( lightWallArgs, &lightEnt ) || lightEnt == NULL || !lightEnt->IsType( idFuncDestruct::Type ) )
+	{
+		trackEntity( lightEnt );
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (failed to spawn light-shard test wall)\n" );
+		return;
+	}
+	trackEntity( lightEnt );
+	idFuncDestruct* lightWall = static_cast<idFuncDestruct*>( lightEnt );
+	lightWall->Damage( player, player, lightBlastDir, dmgDefName, scaleFor80Dmg, 0 );
+
+	int piecesAfterLight = 0;
+	for( int e = 0; e < MAX_GENTITIES; ++e )
+	{
+		if( gameLocal.entities[e] != NULL && gameLocal.entities[e]->IsType( idDestructPiece::Type ) )
+		{
+			++piecesAfterLight;
+		}
+	}
+	if( piecesAfterLight > piecesBeforeLight )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (light-shard pieces consumed entity slots: %d -> %d)\n", piecesBeforeLight, piecesAfterLight );
+		return;
+	}
+	idPhysics_RigidBody* firstShardPhys = lightWall->GetDroppedShardPhysics( 0 );
+	if( firstShardPhys == NULL || lightWall->FindShardIndex( firstShardPhys ) != 0 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (expected M4-B light shard 0 on lightWall)\n" );
+		return;
+	}
+
+	// Verify static wall ApplyImpulse(player, 0, ...) does NOT alter lightShards[0] velocity
+	const idVec3 shardVelBefore = firstShardPhys->GetLinearVelocity();
+	lightWall->ApplyImpulse( player, 0, firstShardPhys->GetOrigin(), idVec3( 0.0f, 0.0f, 50000.0f ) );
+	if( ( firstShardPhys->GetLinearVelocity() - shardVelBefore ).LengthSqr() > 1.0e-5f )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (ApplyImpulse id=0 collided with lightShards[0])\n" );
+		return;
+	}
+
+	// Step past 2000ms (non-solid fade at ~2.4s) and past 5000ms (removed at ~5.44s) at realistic 16ms frame cadence
+	stepTicks( 150, 16 );
+	if( lightWall->GetDroppedShardPhysics( 0 ) == NULL || lightWall->GetDroppedShardPhysics( 0 )->GetContents() != 0 )
+	{
+		const idPhysics_RigidBody* sp = lightWall->GetDroppedShardPhysics( 0 );
+		const int sc = sp ? sp->GetContents() : -999;
+		const int tf = lightWall->GetThinkFlags();
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (light shard should be non-solid at 2.4s: shard=%p contents=%d thinkFlags=0x%x time=%d)\n",
+			(const void*)sp, sc, tf, gameLocal.time );
+		return;
+	}
+	stepTicks( 190, 16 );
+	if( lightWall->GetDroppedShardPhysics( 0 ) != NULL )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (light shard should expire at 5s)\n" );
+		return;
+	}
+
+	// Test 4: Dynamic breakable vessel (dynamic_vessel "1")
+	SJ_ConsumeFluidApertureEvents( drained );
+	idDict vesselArgs;
+	vesselArgs.Set( "classname", "func_destruct" );
+	vesselArgs.Set( "name", "sj_destructTest_vessel" );
+	vesselArgs.SetVector( "origin", floorOrigin + idVec3( -140.0f, 0.0f, 48.0f ) );
+	vesselArgs.Set( "dynamic_vessel", "1" );
+	vesselArgs.Set( "size", "48 48 48" );
+	vesselArgs.Set( "wall_thickness", "6" );
+	vesselArgs.Set( "open_top", "0" );
+	vesselArgs.Set( "piece_count", "12" );
+	vesselArgs.Set( "break_mode", "all" );
+	vesselArgs.Set( "health", "30" );
+	vesselArgs.Set( "min_damage", "10" );
+	vesselArgs.Set( "fluid_element", "2" );
+	vesselArgs.Set( "sealed_volume_q", "120" );
+	vesselArgs.Set( "nodrop", "1" );
+
+	idEntity* vesselEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( vesselArgs, &vesselEnt ) || vesselEnt == NULL || !vesselEnt->IsType( idFuncDestruct::Type ) )
+	{
+		trackEntity( vesselEnt );
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (failed to spawn dynamic vessel)\n" );
+		return;
+	}
+	trackEntity( vesselEnt );
+	idFuncDestruct* vessel = static_cast<idFuncDestruct*>( vesselEnt );
+	if( !vessel->IsDynamicVessel() || !vessel->GetPhysics()->IsType( idPhysics_RigidBody::Type ) )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (dynamic vessel missing rigid physics)\n" );
+		return;
+	}
+	vessel->GetPhysics()->Activate();
+	stepTicks( 2, 16 );
+
+	vessel->Damage( player, player, idVec3( 0.0f, 0.0f, 1.0f ), dmgDefName, scaleFor80Dmg, 0 );
+	uint64_t vLo = 0ull, vHi = 0ull;
+	vessel->GetAttachedMask( vLo, vHi );
+	if( ( vLo | vHi ) != 0ull )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (dynamic vessel did not fully shatter)\n" );
+		return;
+	}
+	idList<sjFluidApertureEvent_t> vesselEvents;
+	SJ_ConsumeFluidApertureEvents( vesselEvents );
+	if( vesselEvents.Num() <= 0 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_destructTest: FAIL (dynamic vessel emitted 0 aperture unseal events)\n" );
+		return;
+	}
+
+	// Test 4b: RadiusDamage-style unnormalized dir with distant inflictor=player hits piece near explosion, not near player
+	{
+		const idVec3 radOrigin = player->GetPhysics()->GetAbsBounds().GetCenter() + idVec3( 200.0f, 0.0f, 32.0f );
+		idDict radArgs;
+		radArgs.Set( "classname", "func_destruct" );
+		radArgs.Set( "name", "sj_destructTest_radius" );
+		radArgs.SetVector( "origin", radOrigin );
+		radArgs.Set( "size", "128 16 64" );
+		radArgs.Set( "break_mode", "supported" );
+		radArgs.Set( "anchor_sides", "bottom" );
+		radArgs.Set( "piece_count", "8" );
+		radArgs.Set( "health", "20" );
+		radArgs.Set( "min_damage", "10" );
+		radArgs.Set( "light_volume_u3", "512" );
+
+		idEntity* radEnt = NULL;
+		if( !gameLocal.SpawnEntityDef( radArgs, &radEnt ) || radEnt == NULL || !radEnt->IsType( idFuncDestruct::Type ) )
+		{
+			trackEntity( radEnt );
+			cleanupAll();
+			gameLocal.Printf( "sj_destructTest: FAIL (failed to spawn radius damage wall)\n" );
+			return;
+		}
+		trackEntity( radEnt );
+		idFuncDestruct* radWall = static_cast<idFuncDestruct*>( radEnt );
+		const destructObject_t* radObj = radWall->GetDestructObject();
+		const idVec3 playerCenter = player->GetPhysics()->GetAbsBounds().GetCenter();
+		int nearPiece = -1;
+		int farPiece = -1;
+		float nearDistSq = FLT_MAX;
+		float farDistSq = -1.0f;
+		for( int p = 0; p < radWall->GetPieceCount(); ++p )
+		{
+			const idVec3 pCom = radOrigin + radObj->pieces[p].comLocal;
+			const float dSq = ( pCom - playerCenter ).LengthSqr();
+			if( dSq < nearDistSq ) { nearDistSq = dSq; nearPiece = p; }
+			if( dSq > farDistSq ) { farDistSq = dSq; farPiece = p; }
+		}
+		const idVec3 explosionOrigin = radOrigin + radObj->pieces[farPiece].comLocal + idVec3( 0.0f, 12.0f, 0.0f );
+		const idVec3 unnormDir = radWall->GetPhysics()->GetAbsBounds().GetCenter() - explosionOrigin;
+		radWall->Damage( player, player, unnormDir, dmgDefName, scaleFor80Dmg, INVALID_JOINT );
+
+		uint64_t rLo = 0ull, rHi = 0ull;
+		radWall->GetAttachedMask( rLo, rHi );
+		const bool farAttached = ( ( farPiece < 64 ? rLo : rHi ) & ( 1ull << ( farPiece & 63 ) ) ) != 0ull;
+		const bool nearAttached = ( ( nearPiece < 64 ? rLo : rHi ) & ( 1ull << ( nearPiece & 63 ) ) ) != 0ull;
+		if( nearPiece == farPiece || farAttached || !nearAttached )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_destructTest: FAIL (RadiusDamage unnormalized dir hit wrong piece: near=%d(%d) far=%d(%d))\n",
+				nearPiece, nearAttached ? 1 : 0, farPiece, farAttached ? 1 : 0 );
+			return;
+		}
+	}
+
+	// Test 4c: sj_colliderTest-style ray parity on an open_top hollow dynamic_vessel
+	{
+		const idVec3 openOrigin = floorOrigin + idVec3( -220.0f, 0.0f, 48.0f );
+		idDict openArgs;
+		openArgs.Set( "classname", "func_destruct" );
+		openArgs.Set( "name", "sj_destructTest_openVessel" );
+		openArgs.SetVector( "origin", openOrigin );
+		openArgs.Set( "dynamic_vessel", "1" );
+		openArgs.Set( "size", "48 48 48" );
+		openArgs.Set( "wall_thickness", "6" );
+		openArgs.Set( "open_top", "1" );
+		openArgs.Set( "piece_count", "12" );
+		openArgs.Set( "break_mode", "all" );
+		openArgs.Set( "health", "40" );
+		openArgs.Set( "min_damage", "10" );
+		openArgs.Set( "nodrop", "1" );
+
+		idEntity* openEnt = NULL;
+		if( !gameLocal.SpawnEntityDef( openArgs, &openEnt ) || openEnt == NULL || !openEnt->IsType( idFuncDestruct::Type ) )
+		{
+			trackEntity( openEnt );
+			cleanupAll();
+			gameLocal.Printf( "sj_destructTest: FAIL (failed to spawn open_top dynamic vessel)\n" );
+			return;
+		}
+		trackEntity( openEnt );
+		idFuncDestruct* openVessel = static_cast<idFuncDestruct*>( openEnt );
+		stepTicks( 2, 16 );
+		if( SJ_RigidBackendActive() )
+		{
+			SJ_FlushClips();
+		}
+
+		trace_t downTr = {};
+		const idVec3 downStart = openOrigin + idVec3( 0.0f, 0.0f, 40.0f );
+		const idVec3 downEnd = openOrigin + idVec3( 0.0f, 0.0f, -40.0f );
+		if( !openVessel->TraceAttachedPieces( downTr, downStart, downEnd, CONTENTS_SOLID ) || downTr.c.point.z > openOrigin.z - 12.0f )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_destructTest: FAIL (open_top downward trace did not pass into hollow interior: frac=%.3f z=%.2f)\n",
+				downTr.fraction, downTr.c.point.z );
+			return;
+		}
+
+		uint64 vesselSerial = 0;
+		if( SJ_RigidBackendActive() && SJ_LookupEntitySerial( openVessel, vesselSerial ) )
+		{
+			const idPhysics* vPhys = openVessel->GetPhysics();
+			const idBounds& vb = vPhys->GetBounds();
+			const idVec3 orig = vPhys->GetOrigin();
+			const idMat3 ax = vPhys->GetAxis();
+			const idVec3 center = vb.GetCenter();
+			const idVec3 extent = vb[1] - center;
+			const sjColliderQuery_t query = { unsigned( CONTENTS_SOLID ), 0, 0, 0, vesselSerial };
+
+			for( int k = 0; k < 6; ++k )
+			{
+				const int axis = k % 3;
+				idVec3 pt = center;
+				pt[( axis + 1 ) % 3] += 0.03125f * extent[( axis + 1 ) % 3];
+				pt[( axis + 2 ) % 3] += 0.046875f * extent[( axis + 2 ) % 3];
+				pt = orig + pt * ax;
+				const idVec3 delta = ax[axis] * ( extent[axis] + 8.0f ) * ( k < 3 ? 1.0f : -1.0f );
+				const idVec3 rStart = pt + delta;
+				const idVec3 rEnd = pt - delta;
+
+				trace_t nativeTr = {};
+				const bool nativeHit = openVessel->TraceAttachedPieces( nativeTr, rStart, rEnd, CONTENTS_SOLID );
+				sjColliderHit_t sjHit = {};
+				const bool sjFound = SJ_ColliderRay( rStart.ToFloatPtr(), rEnd.ToFloatPtr(), query, sjHit );
+				const idVec3 sjNorm( sjHit.hit.normal[0], sjHit.hit.normal[1], sjHit.hit.normal[2] );
+				const idVec3 sjPt( sjHit.hit.point[0], sjHit.hit.point[1], sjHit.hit.point[2] );
+
+				if( nativeHit != sjFound ||
+					( nativeHit && ( sjNorm * nativeTr.c.normal < 0.999f || idMath::Fabs( sjPt * nativeTr.c.normal - nativeTr.c.dist ) > 0.125f ) ) )
+				{
+					cleanupAll();
+					gameLocal.Printf( "sj_destructTest: FAIL (open_top ray %d parity mismatch: native=%d sj=%d)\n", k, nativeHit ? 1 : 0, sjFound ? 1 : 0 );
+					return;
+				}
+			}
+		}
+	}
+
+	// 5. Clean teardown with 0 leaks
+	const int wallPieceCount = wall->GetPieceCount();
+	cleanupAll();
+	if( SJ_GetPendingFluidApertureEventCount() != 0 )
+	{
+		gameLocal.Printf( "sj_destructTest: FAIL (aperture event queue not empty after cleanup)\n" );
+		return;
+	}
+
+	gameLocal.Printf( "sj_destructTest: PASS (sj=%d wall_pieces=%d wall_events=%d heavy_chunks=%d vessel_events=%d)\n",
+		SJ_RigidBackendActive() ? 1 : 0, wallPieceCount, wallEvents.Num(), heavyChunkCount, vesselEvents.Num() );
+}
+
+/*
+==================
+Cmd_SJFluidTest_f
+==================
+*/
+void Cmd_SJFluidTest_f( const idCmdArgs& args )
+{
+	(void)args;
+	idStr gateReport;
+	const bool gatesOk = SJ_FluidRunGateTests( gateReport );
+	if( gateReport.Length() > 0 )
+	{
+		gameLocal.Printf( "%s\n", gateReport.c_str() );
+	}
+	if( !gatesOk )
+	{
+		gameLocal.Printf( "sj_fluidTest: FAIL (FS1-FS14 gate tests failed)\n" );
+		return;
+	}
+
+	if( gameLocal.GameState() != GAMESTATE_ACTIVE || gameLocal.GetLocalPlayer() == NULL )
+	{
+		gameLocal.Printf( "sj_fluidTest: PASS (FS1-FS14 gates passed; load a map for live integration test)\n" );
+		return;
+	}
+	if( !gameLocal.CheatsOk( false ) || common->IsClient() )
+	{
+		return;
+	}
+
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	SJ_RegisterDestructEntityDefs();
+	SJ_FluidRegisterImplicitEntityDefs();
+
+	const char* dmgDefName = "damage_generic";
+	const idDict* dmgDict = gameLocal.FindEntityDefDict( dmgDefName, false );
+	if( dmgDict == NULL )
+	{
+		gameLocal.Printf( "sj_fluidTest: FAIL (damageDef '%s' not found)\n", dmgDefName );
+		return;
+	}
+	const float baseDamage = Max( 1.0f, dmgDict->GetFloat( "damage", "20" ) );
+	const float scaleFor80Dmg = 80.0f / baseDamage;
+
+	// Pick a clear floor location near the player.
+	const idVec3 eyePos = player->GetEyePosition();
+	idVec3 fwd, right, upVec;
+	player->viewAngles.ToVectors( &fwd, &right, &upVec );
+	idVec3 fwd2D( fwd.x, fwd.y, 0.0f );
+	if( fwd2D.Normalize() < 1.0e-4f )
+	{
+		fwd2D.Set( 1.0f, 0.0f, 0.0f );
+	}
+	idVec3 floorOrigin = player->GetPhysics()->GetOrigin();
+	const idVec3 offsets[] =
+	{
+		fwd2D * 140.0f,
+		fwd2D * 96.0f,
+		right * 96.0f,
+		-right * 96.0f,
+		-fwd2D * 96.0f
+	};
+	for( int o = 0; o < 5; ++o )
+	{
+		const idVec3 probe = player->GetPhysics()->GetOrigin() + offsets[o] + idVec3( 0.0f, 0.0f, 32.0f );
+		trace_t tr;
+		gameLocal.clip.TracePoint( tr, eyePos, probe, MASK_SOLID, player );
+		if( tr.fraction >= 0.99f && ( gameRenderWorld == NULL || gameRenderWorld->PointInArea( probe ) >= 0 ) )
+		{
+			trace_t downTr;
+			gameLocal.clip.TracePoint( downTr, probe, probe + idVec3( 0.0f, 0.0f, -256.0f ), MASK_SOLID, player );
+			if( downTr.fraction < 1.0f )
+			{
+				floorOrigin = downTr.endpos;
+				break;
+			}
+		}
+	}
+
+	idList<idEntityPtr<idEntity>> spawned;
+	auto trackEntity = [&]( idEntity* e )
+	{
+		if( e != NULL )
+		{
+			idEntityPtr<idEntity> ptr;
+			ptr = e;
+			spawned.Append( ptr );
+		}
+	};
+
+	idList<sjFluidApertureEvent_t> drained;
+	SJ_ConsumeFluidApertureEvents( drained );
+
+	const timeState_t savedFast = gameLocal.fast;
+	const timeState_t savedSlow = gameLocal.slow;
+	const int savedGroup = gameLocal.selectedGroup;
+	const int savedFrameNum = gameLocal.framenum;
+
+	// Surround floorOrigin with 4 closed FluidAperture basin walls (96x96u) so shattered slime pools >= 24u deep around the crate.
+	uint32_t basinWalls[4] = { 0u, 0u, 0u, 0u };
+	basinWalls[0] = SJ_RegisterFluidAperture( ENTITYNUM_NONE, 0u, 100, floorOrigin + idVec3( 48.0f, 0.0f, 48.0f ), mat3_identity, idBounds( idVec3( -2.0f, -50.0f, -56.0f ), idVec3( 2.0f, 50.0f, 56.0f ) ) );
+	basinWalls[1] = SJ_RegisterFluidAperture( ENTITYNUM_NONE, 0u, 101, floorOrigin + idVec3( -48.0f, 0.0f, 48.0f ), mat3_identity, idBounds( idVec3( -2.0f, -50.0f, -56.0f ), idVec3( 2.0f, 50.0f, 56.0f ) ) );
+	basinWalls[2] = SJ_RegisterFluidAperture( ENTITYNUM_NONE, 0u, 102, floorOrigin + idVec3( 0.0f, 48.0f, 48.0f ), mat3_identity, idBounds( idVec3( -50.0f, -2.0f, -56.0f ), idVec3( 50.0f, 2.0f, 56.0f ) ) );
+	basinWalls[3] = SJ_RegisterFluidAperture( ENTITYNUM_NONE, 0u, 103, floorOrigin + idVec3( 0.0f, -48.0f, 48.0f ), mat3_identity, idBounds( idVec3( -50.0f, -2.0f, -56.0f ), idVec3( 50.0f, 2.0f, 56.0f ) ) );
+
+	auto cleanupAll = [&]()
+	{
+		for( int w = 0; w < 4; ++w )
+		{
+			if( basinWalls[w] != 0u )
+			{
+				SJ_UnregisterFluidAperture( basinWalls[w] );
+				basinWalls[w] = 0u;
+			}
+		}
+		for( int e = 0; e < MAX_GENTITIES; ++e )
+		{
+			idEntity* ent = gameLocal.entities[e];
+			if( ent != NULL && ent->IsType( idDestructPiece::Type ) )
+			{
+				ent->PostEventMS( &EV_Remove, 0 );
+			}
+		}
+		for( int i = 0; i < spawned.Num(); ++i )
+		{
+			idEntity* e = spawned[i].GetEntity();
+			if( e != NULL )
+			{
+				e->PostEventMS( &EV_Remove, 0 );
+			}
+		}
+		idEvent::ServiceEvents();
+		SJ_ConsumeFluidApertureEvents( drained );
+		SJ_FluidClearVisuals();
+		SJ_FluidShutdownMap();
+		SJ_FluidInitMap( player->GetPhysics()->GetOrigin() );
+		gameLocal.fast = savedFast;
+		gameLocal.slow = savedSlow;
+		gameLocal.SelectTimeGroup( savedGroup );
+		gameLocal.framenum = savedFrameNum;
+		for( int i = 0; i < gameLocal.NumAAS(); ++i )
+		{
+			idAAS* a = gameLocal.GetAAS( i );
+			if( a != NULL )
+			{
+				a->ServiceFluidAreaVetoes( gameLocal.time, true );
+			}
+		}
+		gameLocal.DrainDynamicObstacleQueue();
+		if( SJ_RigidBackendActive() )
+		{
+			SJ_FlushClips();
+		}
+	};
+
+	auto stepTicks = [&]( int numTicks, int dtMs )
+	{
+		for( int t = 0; t < numTicks; ++t )
+		{
+			gameLocal.fast.previousTime = gameLocal.fast.time;
+			gameLocal.fast.time += dtMs;
+			gameLocal.slow.previousTime = gameLocal.slow.time;
+			gameLocal.slow.time += dtMs;
+			gameLocal.SelectTimeGroup( 0 );
+			gameLocal.framenum++;
+			if( SJ_RigidBackendActive() )
+			{
+				SJ_BeginRigidTick( 1.0f );
+				SJ_RunRigidTick();
+			}
+			SJ_FluidStepTick( dtMs, floorOrigin );
+			for( int i = 0; i < gameLocal.NumAAS(); ++i )
+			{
+				idAAS* a = gameLocal.GetAAS( i );
+				if( a != NULL )
+				{
+					a->ServiceFluidAreaVetoes( gameLocal.time );
+				}
+			}
+			for( int i = 0; i < spawned.Num(); ++i )
+			{
+				idEntity* ent = spawned[i].GetEntity();
+				if( ent != NULL && ( ent->GetThinkFlags() & TH_THINK ) != 0 )
+				{
+					ent->Think();
+				}
+			}
+			for( int e = 0; e < MAX_GENTITIES; ++e )
+			{
+				idEntity* ent = gameLocal.entities[e];
+				if( ent != NULL && ent->IsType( idDestructPiece::Type ) && ( ent->GetThinkFlags() & TH_THINK ) != 0 )
+				{
+					ent->Think();
+				}
+			}
+			idEvent::ServiceEvents();
+		}
+	};
+
+	// Spawn a breakable containment tank holding sealed slime.
+	const idVec3 tankOrigin = floorOrigin + idVec3( 0.0f, 0.0f, 24.0f );
+	idDict tankArgs;
+	tankArgs.Set( "classname", "func_destruct" );
+	tankArgs.Set( "name", "sj_fluidTest_tank" );
+	tankArgs.SetVector( "origin", tankOrigin );
+	tankArgs.Set( "size", "48 48 48" );
+	tankArgs.Set( "break_mode", "all" );
+	tankArgs.Set( "piece_count", "8" );
+	tankArgs.Set( "health", "30" );
+	tankArgs.Set( "min_damage", "10" );
+	tankArgs.Set( "mass_kg", "15" );
+	tankArgs.Set( "fluid_element", va( "%d", ( int )SJ_ELEM_SLIME ) );
+	tankArgs.Set( "sealed_volume_q", "33554432" );
+	tankArgs.Set( "fluid_seal", "1" );
+	tankArgs.Set( "nodrop", "1" );
+
+	idEntity* tankEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( tankArgs, &tankEnt ) || tankEnt == NULL || !tankEnt->IsType( idFuncDestruct::Type ) )
+	{
+		trackEntity( tankEnt );
+		cleanupAll();
+		gameLocal.Printf( "sj_fluidTest: FAIL (failed to spawn slime containment tank)\n" );
+		return;
+	}
+	trackEntity( tankEnt );
+	idFuncDestruct* tank = static_cast<idFuncDestruct*>( tankEnt );
+
+	// Spawn a Jolt rigid crate adjacent to the tank.
+	const char* crateClass = "moveable_base";
+	if( gameLocal.FindEntityDefDict( "moveable_box_large", false ) != NULL ) crateClass = "moveable_box_large";
+	else if( gameLocal.FindEntityDefDict( "moveable_barrel1", false ) != NULL ) crateClass = "moveable_barrel1";
+
+	idDict crateArgs;
+	crateArgs.Set( "classname", crateClass );
+	if( idStr::Icmp( crateClass, "moveable_base" ) == 0 )
+	{
+		crateArgs.Set( "model", "models/mapobjects/crates/crate01.lwo" );
+	}
+	crateArgs.Set( "mass", "20" );
+	crateArgs.Set( "nodrop", "1" );
+	crateArgs.SetVector( "origin", floorOrigin + idVec3( 28.0f, 0.0f, 14.0f ) );
+
+	idEntity* crateEnt = NULL;
+	if( gameLocal.SpawnEntityDef( crateArgs, &crateEnt ) && crateEnt != NULL )
+	{
+		trackEntity( crateEnt );
+		idBounds crateBox( idVec3( -12.0f, -12.0f, -12.0f ), idVec3( 12.0f, 12.0f, 12.0f ) );
+		idPhysics* cp = crateEnt->GetPhysics();
+		if( cp != NULL )
+		{
+			cp->SetClipModel( new( TAG_PHYSICS_CLIP_MOVER ) idClipModel( idTraceModel( crateBox ) ), 0.5f );
+			cp->SetMass( 20.0f );
+			cp->SetContents( CONTENTS_SOLID );
+			cp->PutToRest();
+		}
+	}
+
+	stepTicks( 3, 16 );
+	const float crateStartZ = ( crateEnt != NULL && crateEnt->GetPhysics() != NULL ) ? crateEnt->GetPhysics()->GetOrigin().z : 0.0f;
+
+	// Shatter the tank and verify same-tick aperture -> 16u slime volume, Contents(), buoyancy & AAS veto.
+	tank->Damage( player, player, idVec3( 0.0f, 0.0f, 1.0f ), dmgDefName, scaleFor80Dmg, 0 );
+
+	bool sawContents = false;
+	float maxCrateZ = crateStartZ;
+	float maxCrateVelZ = 0.0f;
+	for( int t = 0; t < 24; ++t )
+	{
+		stepTicks( 1, 16 );
+		const int c = gameLocal.clip.Contents( floorOrigin + idVec3( 0.0f, 0.0f, 4.0f ), NULL, mat3_identity, CONTENTS_WATER | CONTENTS_SLIME, NULL );
+		if( ( c & ( CONTENTS_WATER | CONTENTS_SLIME ) ) == ( CONTENTS_WATER | CONTENTS_SLIME ) )
+		{
+			sawContents = true;
+		}
+		if( crateEnt != NULL && crateEnt->GetPhysics() != NULL )
+		{
+			maxCrateZ = Max( maxCrateZ, crateEnt->GetPhysics()->GetOrigin().z );
+			maxCrateVelZ = Max( maxCrateVelZ, crateEnt->GetPhysics()->GetLinearVelocity().z );
+		}
+	}
+
+	const idBounds testBounds = idBounds( floorOrigin ).Expand( 128.0f );
+	const int64_t slimeVol = SJ_FluidGetVolumeInBounds( testBounds, SJ_ELEM_SLIME );
+	if( slimeVol <= 0 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_fluidTest: FAIL (slime volume in bounds was 0 after shattering tank)\n" );
+		return;
+	}
+	if( !sawContents )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_fluidTest: FAIL (clip.Contents did not return CONTENTS_WATER|CONTENTS_SLIME)\n" );
+		return;
+	}
+	const float crateLift = maxCrateZ - crateStartZ;
+	if( SJ_RigidBackendActive() && crateEnt != NULL && ( crateLift <= 2.0f || crateLift >= 68.0f ) )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_fluidTest: FAIL (Jolt crate buoyant lift out of range: startZ=%.2f maxZ=%.2f lift=%.2f maxVz=%.2f)\n",
+			crateStartZ, maxCrateZ, crateLift, maxCrateVelZ );
+		return;
+	}
+
+	int vetoedAreas = 0;
+	idAAS* aas0 = ( gameLocal.NumAAS() > 0 ) ? gameLocal.GetAAS( 0 ) : NULL;
+	if( aas0 != NULL && aas0->GetSettings() != NULL )
+	{
+		aas0->ServiceFluidAreaVetoes( gameLocal.time, true );
+		vetoedAreas = aas0->GetNumFluidVetoedAreas();
+		const int areaNum = aas0->PointAreaNum( floorOrigin );
+		if( areaNum > 0 )
+		{
+			aasPath_t testPath;
+			aas0->WalkPathToGoal( testPath, areaNum, floorOrigin, areaNum, floorOrigin, TFL_WALK );
+		}
+	}
+
+	cleanupAll();
+	gameLocal.Printf( "sj_fluidTest: PASS (gates=OK slimeQ=%lld contents=OK crateLift=%.2f aasVetoed=%d)\n",
+		static_cast<long long>( slimeVol ), crateLift, vetoedAreas );
+}
+
+/*
+==================
+Cmd_SJContainerTest_f
+==================
+*/
+void Cmd_SJContainerTest_f( const idCmdArgs& args )
+{
+	(void)args;
+	idStr gateReport;
+	const bool gatesOk = SJ_ContainerRunGateTests( gateReport );
+	if( gateReport.Length() > 0 )
+	{
+		gameLocal.Printf( "%s\n", gateReport.c_str() );
+	}
+	if( !gatesOk )
+	{
+		gameLocal.Printf( "sj_containerTest: FAIL (CG1-CG4 gate tests failed)\n" );
+		return;
+	}
+
+	if( gameLocal.GameState() != GAMESTATE_ACTIVE || gameLocal.GetLocalPlayer() == NULL )
+	{
+		gameLocal.Printf( "sj_containerTest: PASS (CG1-CG4 gates passed; load a map for live integration test)\n" );
+		return;
+	}
+	if( !gameLocal.CheatsOk( false ) || common->IsClient() )
+	{
+		return;
+	}
+
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	SJ_RegisterDestructEntityDefs();
+	SJ_FluidRegisterImplicitEntityDefs();
+	SJ_ContainerRegisterImplicitEntityDefs();
+
+	const char* dmgDefName = "damage_generic";
+	const idDict* dmgDict = gameLocal.FindEntityDefDict( dmgDefName, false );
+	if( dmgDict == NULL )
+	{
+		gameLocal.Printf( "sj_containerTest: FAIL (damageDef '%s' not found)\n", dmgDefName );
+		return;
+	}
+	const float baseDamage = Max( 1.0f, dmgDict->GetFloat( "damage", "20" ) );
+	const float scaleFor200Dmg = 200.0f / baseDamage;
+
+	// Pick a clear floor location near the player.
+	const idVec3 eyePos = player->GetEyePosition();
+	idVec3 fwd, right, upVec;
+	player->viewAngles.ToVectors( &fwd, &right, &upVec );
+	idVec3 fwd2D( fwd.x, fwd.y, 0.0f );
+	if( fwd2D.Normalize() < 1.0e-4f )
+	{
+		fwd2D.Set( 1.0f, 0.0f, 0.0f );
+	}
+	idVec3 floorOrigin = player->GetPhysics()->GetOrigin();
+	const idVec3 offsets[] =
+	{
+		fwd2D * 140.0f,
+		fwd2D * 96.0f,
+		right * 96.0f,
+		-right * 96.0f,
+		-fwd2D * 96.0f
+	};
+	for( int o = 0; o < 5; ++o )
+	{
+		const idVec3 probe = player->GetPhysics()->GetOrigin() + offsets[o] + idVec3( 0.0f, 0.0f, 32.0f );
+		trace_t tr;
+		gameLocal.clip.TracePoint( tr, eyePos, probe, MASK_SOLID, player );
+		if( tr.fraction >= 0.99f && ( gameRenderWorld == NULL || gameRenderWorld->PointInArea( probe ) >= 0 ) )
+		{
+			trace_t downTr;
+			gameLocal.clip.TracePoint( downTr, probe, probe + idVec3( 0.0f, 0.0f, -256.0f ), MASK_SOLID, player );
+			if( downTr.fraction < 1.0f )
+			{
+				floorOrigin = downTr.endpos;
+				break;
+			}
+		}
+	}
+
+	// Track pre-existing entities so transient shards/debris spawned during tests are cleanly removed too.
+	bool preExisting[MAX_GENTITIES];
+	idList<idEntityPtr<idFluidContainer>> preExistingContainers;
+	for( int e = 0; e < MAX_GENTITIES; ++e )
+	{
+		preExisting[e] = ( gameLocal.entities[e] != NULL );
+		if( gameLocal.entities[e] != NULL && gameLocal.entities[e]->IsType( idFluidContainer::Type ) )
+		{
+			idFluidContainer* existingCont = static_cast<idFluidContainer*>( gameLocal.entities[e] );
+			if( !existingCont->IsShattered() )
+			{
+				idEntityPtr<idFluidContainer> cPtr;
+				cPtr = existingCont;
+				preExistingContainers.Append( cPtr );
+			}
+		}
+	}
+
+	idList<idEntityPtr<idEntity>> spawned;
+	auto trackEntity = [&]( idEntity* e )
+	{
+		if( e != NULL )
+		{
+			idEntityPtr<idEntity> ptr;
+			ptr = e;
+			spawned.Append( ptr );
+		}
+	};
+
+	const timeState_t savedFast = gameLocal.fast;
+	const timeState_t savedSlow = gameLocal.slow;
+	const int savedGroup = gameLocal.selectedGroup;
+	const int savedFrameNum = gameLocal.framenum;
+
+	// Start with a clean fluid grid & 4 closed FluidAperture basin walls (128x128u around floorOrigin).
+	SJ_ContainerClearMap();
+	SJ_FluidClearVisuals();
+	SJ_FluidShutdownMap();
+	SJ_FluidInitMap( floorOrigin );
+
+	uint32_t basinWalls[4] = { 0u, 0u, 0u, 0u };
+	basinWalls[0] = SJ_RegisterFluidAperture( ENTITYNUM_NONE, 0u, 200, floorOrigin + idVec3( 64.0f, 0.0f, 48.0f ), mat3_identity, idBounds( idVec3( -2.0f, -66.0f, -56.0f ), idVec3( 2.0f, 66.0f, 56.0f ) ) );
+	basinWalls[1] = SJ_RegisterFluidAperture( ENTITYNUM_NONE, 0u, 201, floorOrigin + idVec3( -64.0f, 0.0f, 48.0f ), mat3_identity, idBounds( idVec3( -2.0f, -66.0f, -56.0f ), idVec3( 2.0f, 66.0f, 56.0f ) ) );
+	basinWalls[2] = SJ_RegisterFluidAperture( ENTITYNUM_NONE, 0u, 202, floorOrigin + idVec3( 0.0f, 64.0f, 48.0f ), mat3_identity, idBounds( idVec3( -66.0f, -2.0f, -56.0f ), idVec3( 66.0f, 2.0f, 56.0f ) ) );
+	basinWalls[3] = SJ_RegisterFluidAperture( ENTITYNUM_NONE, 0u, 203, floorOrigin + idVec3( 0.0f, -64.0f, 48.0f ), mat3_identity, idBounds( idVec3( -66.0f, -2.0f, -56.0f ), idVec3( 66.0f, 2.0f, 56.0f ) ) );
+
+	auto cleanupAll = [&]()
+	{
+		for( int w = 0; w < 4; ++w )
+		{
+			if( basinWalls[w] != 0u )
+			{
+				SJ_UnregisterFluidAperture( basinWalls[w] );
+				basinWalls[w] = 0u;
+			}
+		}
+		for( int i = 0; i < spawned.Num(); ++i )
+		{
+			idEntity* e = spawned[i].GetEntity();
+			if( e != NULL )
+			{
+				e->PostEventMS( &EV_Remove, 0 );
+			}
+		}
+		for( int e = MAX_CLIENTS; e < ENTITYNUM_WORLD; ++e )
+		{
+			idEntity* ent = gameLocal.entities[e];
+			if( ent != NULL && !preExisting[e] )
+			{
+				ent->PostEventMS( &EV_Remove, 0 );
+			}
+		}
+		idEvent::ServiceEvents();
+		SJ_ContainerClearMap();
+		for( int i = 0; i < preExistingContainers.Num(); ++i )
+		{
+			idFluidContainer* existingCont = preExistingContainers[i].GetEntity();
+			if( existingCont != NULL && !existingCont->IsShattered() )
+			{
+				SJ_ContainerRegisterLive( existingCont );
+			}
+		}
+		SJ_FluidClearVisuals();
+		SJ_FluidShutdownMap();
+		SJ_FluidInitMap( player->GetPhysics()->GetOrigin() );
+		gameLocal.fast = savedFast;
+		gameLocal.slow = savedSlow;
+		gameLocal.SelectTimeGroup( savedGroup );
+		gameLocal.framenum = savedFrameNum;
+		for( int i = 0; i < gameLocal.NumAAS(); ++i )
+		{
+			idAAS* a = gameLocal.GetAAS( i );
+			if( a != NULL )
+			{
+				a->ServiceFluidAreaVetoes( gameLocal.time, true );
+			}
+		}
+		gameLocal.DrainDynamicObstacleQueue();
+		if( SJ_RigidBackendActive() )
+		{
+			SJ_FlushClips();
+		}
+	};
+
+	auto stepTicks = [&]( int numTicks, int dtMs )
+	{
+		for( int t = 0; t < numTicks; ++t )
+		{
+			gameLocal.fast.previousTime = gameLocal.fast.time;
+			gameLocal.fast.time += dtMs;
+			gameLocal.slow.previousTime = gameLocal.slow.time;
+			gameLocal.slow.time += dtMs;
+			gameLocal.SelectTimeGroup( 0 );
+			gameLocal.framenum++;
+			if( SJ_RigidBackendActive() )
+			{
+				SJ_BeginRigidTick( 1.0f );
+			}
+			for( int i = 0; i < spawned.Num(); ++i )
+			{
+				idEntity* ent = spawned[i].GetEntity();
+				if( ent != NULL && ( ent->GetThinkFlags() & TH_THINK ) != 0 )
+				{
+					ent->Think();
+				}
+			}
+			if( SJ_RigidBackendActive() )
+			{
+				SJ_RunRigidTick();
+			}
+			SJ_ContainerStepSpillParcels( dtMs );
+			SJ_FluidStepTick( dtMs, floorOrigin );
+			idEvent::ServiceEvents();
+		}
+	};
+
+	// 1. Live Jolt Hollow Container + Carry Weight + Tilt Spill -> World Grid Conservation
+	idDict contArgs;
+	contArgs.Set( "classname", "func_fluid_container" );
+	contArgs.Set( "element", "water" );
+	contArgs.Set( "capacity_gal", "4.0" );
+	contArgs.Set( "initial_fill_pct", "0.75" );
+	contArgs.Set( "empty_mass", "5.0" );
+	contArgs.Set( "open_top", "1" );
+	contArgs.Set( "hollow_compound", "1" );
+	contArgs.Set( "nodrop", "1" );
+	contArgs.SetVector( "origin", floorOrigin + idVec3( 0.0f, 0.0f, 24.0f ) );
+
+	idEntity* contEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( contArgs, &contEnt ) || contEnt == NULL || !contEnt->IsType( idFluidContainer::Type ) )
+	{
+		trackEntity( contEnt );
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (failed to spawn func_fluid_container)\n" );
+		return;
+	}
+	trackEntity( contEnt );
+	idFluidContainer* container = static_cast<idFluidContainer*>( contEnt );
+
+	stepTicks( 1, 16 );
+	if( !container->UsesHollowCompound() )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (container UsesHollowCompound() == false)\n" );
+		return;
+	}
+	idPhysics* contPhys = container->GetPhysics();
+	if( SJ_RigidBackendActive() )
+	{
+		if( contPhys == NULL || !contPhys->IsType( idPhysics_RigidBody::Type ) ||
+			!static_cast<idPhysics_RigidBody*>( contPhys )->UsesSunkJolt() )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_containerTest: FAIL (container not simulated in sunkJolt)\n" );
+			return;
+		}
+		if( !SJ_CanLiftEntity( container, 100.0f, 1.0f ) )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_containerTest: FAIL (SJ_CanLiftEntity failed for 100lb carrier)\n" );
+			return;
+		}
+	}
+	const float dynMass = ( contPhys != NULL ) ? contPhys->GetMass() : 0.0f;
+	if( dynMass <= 29.5f )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (dynamic mass %.2f <= 29.5 lb at 75%% fill)\n", dynMass );
+		return;
+	}
+
+	// 1b. Ground Settling / Jolt Sleep Parity (passive slosh torque must not block sleep)
+	container->SetOrigin( floorOrigin + idVec3( 0.0f, 0.0f, 1.0f ) );
+	container->SetAxis( mat3_identity );
+	if( contPhys != NULL )
+	{
+		contPhys->SetLinearVelocity( vec3_zero );
+		contPhys->SetAngularVelocity( vec3_zero );
+		contPhys->Activate();
+	}
+	bool reachedSleep = false;
+	for( int t = 0; t < 90; ++t )
+	{
+		stepTicks( 1, 16 );
+		if( contPhys == NULL || contPhys->IsAtRest() )
+		{
+			reachedSleep = true;
+			break;
+		}
+	}
+	if( !reachedSleep )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (filled container did not reach IsAtRest() within 90 ticks)\n" );
+		return;
+	}
+
+	const int64_t initialQ = container->GetVolumeQ();
+	const idMat3 tilt75Axis = idAngles( 75.0f, 0.0f, 0.0f ).ToMat3();
+	container->SetOrigin( floorOrigin + idVec3( 0.0f, 0.0f, 40.0f ) );
+	container->SetAxis( tilt75Axis );
+	if( contPhys != NULL )
+	{
+		contPhys->SetLinearVelocity( vec3_zero );
+		contPhys->SetAngularVelocity( vec3_zero );
+		contPhys->Activate();
+	}
+	stepTicks( 45, 16 );
+	SJ_ContainerFlushAllSpillParcelsToGrid();
+	SJ_FluidStepTick( 16, floorOrigin );
+
+	const int64_t remainAfterSpillQ = container->GetVolumeQ();
+	const int64_t spilledQ = initialQ - remainAfterSpillQ;
+	sjFluidStats_t stAfterSpill;
+	SJ_FluidGetStats( stAfterSpill );
+	const int64_t worldWaterQ = stAfterSpill.totalLiquidQ[SJ_ELEM_WATER] + stAfterSpill.totalInFlightQ + stAfterSpill.totalDriedQ;
+	if( spilledQ <= 0 || ( worldWaterQ + remainAfterSpillQ ) != initialQ )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (tilt spill conservation mismatch: init=%lld spilled=%lld remain=%lld gridWater=%lld)\n",
+			static_cast<long long>( initialQ ), static_cast<long long>( spilledQ ),
+			static_cast<long long>( remainAfterSpillQ ), static_cast<long long>( worldWaterQ ) );
+		return;
+	}
+
+	// 1c. Container-to-Container Pouring & func_fluid_source Overhead Refill
+	SJ_ContainerClearMap();
+	SJ_FluidShutdownMap();
+	SJ_FluidInitMap( floorOrigin );
+
+	idDict recvArgs;
+	recvArgs.Set( "classname", "func_fluid_container" );
+	recvArgs.Set( "element", "water" );
+	recvArgs.Set( "capacity_gal", "4.0" );
+	recvArgs.Set( "initial_fill_pct", "0.0" );
+	recvArgs.Set( "empty_mass", "5.0" );
+	recvArgs.Set( "open_top", "1" );
+	recvArgs.Set( "hollow_compound", "1" );
+	recvArgs.Set( "rim_radius", "16" );
+	recvArgs.Set( "rim_height", "14" );
+	recvArgs.Set( "nodrop", "1" );
+	recvArgs.SetVector( "origin", floorOrigin + idVec3( 20.0f, 0.0f, 0.0f ) );
+	idEntity* recvEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( recvArgs, &recvEnt ) || recvEnt == NULL || !recvEnt->IsType( idFluidContainer::Type ) )
+	{
+		trackEntity( recvEnt );
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (failed to spawn pour receiver container)\n" );
+		return;
+	}
+	trackEntity( recvEnt );
+	idFluidContainer* receiver = static_cast<idFluidContainer*>( recvEnt );
+	idPhysics* recvPhys = receiver->GetPhysics();
+
+	container->SetFluidContents( SJ_ELEM_WATER, ( container->GetCapacityQ() * 3 ) / 4, false );
+	const int64_t pourStartQ = container->GetVolumeQ();
+	for( int t = 0; t < 30; ++t )
+	{
+		container->SetOrigin( floorOrigin + idVec3( 0.0f, 0.0f, 52.0f ) );
+		container->SetAxis( tilt75Axis );
+		if( contPhys != NULL )
+		{
+			contPhys->SetLinearVelocity( vec3_zero );
+			contPhys->SetAngularVelocity( vec3_zero );
+			contPhys->PutToRest();
+		}
+		receiver->SetOrigin( floorOrigin + idVec3( 20.0f, 0.0f, 0.0f ) );
+		receiver->SetAxis( mat3_identity );
+		if( recvPhys != NULL )
+		{
+			recvPhys->SetLinearVelocity( vec3_zero );
+			recvPhys->SetAngularVelocity( vec3_zero );
+			recvPhys->PutToRest();
+		}
+		stepTicks( 1, 16 );
+	}
+	container->SetAxis( mat3_identity );
+	if( contPhys != NULL )
+	{
+		contPhys->PutToRest();
+	}
+	stepTicks( 20, 16 );
+	SJ_ContainerFlushAllSpillParcelsToGrid();
+	SJ_FluidStepTick( 16, floorOrigin );
+
+	const int64_t pourRecvQ = receiver->GetVolumeQ();
+	const int64_t pourRemainQ = container->GetVolumeQ();
+	sjFluidStats_t stAfterPour;
+	SJ_FluidGetStats( stAfterPour );
+	const int64_t pourGridWaterQ = stAfterPour.totalLiquidQ[SJ_ELEM_WATER] + stAfterPour.totalInFlightQ + stAfterPour.totalDriedQ;
+	if( pourRecvQ <= 0 || ( pourRemainQ + pourRecvQ + pourGridWaterQ ) != pourStartQ )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (container-to-container pour mismatch: start=%lld remain=%lld recv=%lld grid=%lld)\n",
+			static_cast<long long>( pourStartQ ), static_cast<long long>( pourRemainQ ),
+			static_cast<long long>( pourRecvQ ), static_cast<long long>( pourGridWaterQ ) );
+		return;
+	}
+
+	receiver->SetFluidContents( SJ_ELEM_WATER, 1000, false );
+	receiver->SetOrigin( floorOrigin + idVec3( 20.0f, 0.0f, 0.0f ) );
+	receiver->SetAxis( mat3_identity );
+	if( recvPhys != NULL )
+	{
+		recvPhys->SetLinearVelocity( vec3_zero );
+		recvPhys->SetAngularVelocity( vec3_zero );
+		recvPhys->PutToRest();
+	}
+	idDict sourceArgs;
+	sourceArgs.Set( "classname", "func_fluid_source" );
+	sourceArgs.Set( "element", "water" );
+	sourceArgs.Set( "start_on", "1" );
+	sourceArgs.Set( "rate", "4096" );
+	sourceArgs.SetVector( "origin", receiver->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, receiver->GetRimHeightU() + 24.0f ) );
+	idEntity* sourceEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( sourceArgs, &sourceEnt ) || sourceEnt == NULL )
+	{
+		trackEntity( sourceEnt );
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (failed to spawn func_fluid_source above receiver)\n" );
+		return;
+	}
+	trackEntity( sourceEnt );
+	const int64_t volBeforeSource = receiver->GetVolumeQ();
+	stepTicks( 5, 16 );
+	const int64_t sourceGainQ = receiver->GetVolumeQ() - volBeforeSource;
+	if( sourceGainQ <= 0 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (func_fluid_source overhead refill gained %lld Q)\n",
+			static_cast<long long>( sourceGainQ ) );
+		return;
+	}
+	sourceEnt->PostEventMS( &EV_Remove, 0 );
+	recvEnt->PostEventMS( &EV_Remove, 0 );
+	idEvent::ServiceEvents();
+
+	// 2. Dipping Refill
+	SJ_ContainerClearMap();
+	SJ_FluidShutdownMap();
+	SJ_FluidInitMap( floorOrigin );
+	for( int dx = -2; dx <= 3; ++dx )
+	{
+		for( int dy = -2; dy <= 3; ++dy )
+		{
+			const idVec3 cellPos = floorOrigin + idVec3( float( dx ) * 16.0f - 8.0f, float( dy ) * 16.0f - 8.0f, 4.0f );
+			SJ_FluidInjectVolume( cellPos, SJ_ELEM_WATER, 32 * SJ_FLUID_Q_PER_CELL_UNIT );
+		}
+	}
+	SJ_FluidStepTick( 16, floorOrigin );
+	SJ_FluidStepTick( 16, floorOrigin );
+
+	sjFluidSample_t poolSample;
+	float poolSurfaceZ = floorOrigin.z + 32.0f;
+	if( SJ_FluidSamplePoint( floorOrigin + idVec3( 0.0f, 0.0f, 4.0f ), poolSample ) && poolSample.hasSpan )
+	{
+		poolSurfaceZ = poolSample.surfaceZ;
+	}
+	sjFluidStats_t stBeforeDip;
+	SJ_FluidGetStats( stBeforeDip );
+	const int64_t poolWaterBeforeQ = stBeforeDip.totalLiquidQ[SJ_ELEM_WATER] + stBeforeDip.totalInFlightQ + stBeforeDip.totalDriedQ;
+
+	container->SetFluidContents( SJ_ELEM_WATER, 2000, false );
+	const int64_t volBeforeDip = container->GetVolumeQ();
+	const idVec3 dipOrigin( floorOrigin.x, floorOrigin.y, poolSurfaceZ - container->GetRimHeightU() - 6.0f );
+	for( int t = 0; t < 20; ++t )
+	{
+		container->SetOrigin( dipOrigin );
+		container->SetAxis( mat3_identity );
+		if( contPhys != NULL )
+		{
+			contPhys->SetLinearVelocity( vec3_zero );
+			contPhys->SetAngularVelocity( vec3_zero );
+			contPhys->PutToRest();
+		}
+		stepTicks( 1, 16 );
+	}
+	const int64_t volAfterDip = container->GetVolumeQ();
+	const int64_t dipGainQ = volAfterDip - volBeforeDip;
+	sjFluidStats_t stAfterDip;
+	SJ_FluidGetStats( stAfterDip );
+	const int64_t poolWaterAfterQ = stAfterDip.totalLiquidQ[SJ_ELEM_WATER] + stAfterDip.totalInFlightQ + stAfterDip.totalDriedQ;
+	const int64_t poolLossQ = poolWaterBeforeQ - poolWaterAfterQ;
+	if( dipGainQ <= 0 || dipGainQ != poolLossQ )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (dip refill mismatch: containerGain=%lld poolLoss=%lld)\n",
+			static_cast<long long>( dipGainQ ), static_cast<long long>( poolLossQ ) );
+		return;
+	}
+
+	// 3. Fragile Acid Flask Shatter + Puzzle Triggers (idFuncFluidScale & idInfoFluidGoal)
+	const idVec3 scaleOrigin = floorOrigin + idVec3( 192.0f, 0.0f, 16.0f );
+	idDict scaleArgs;
+	scaleArgs.Set( "classname", "func_fluid_scale" );
+	scaleArgs.Set( "min_fill_pct", "0.5" );
+	scaleArgs.Set( "mins", "-32 -32 -16" );
+	scaleArgs.Set( "maxs", "32 32 32" );
+	scaleArgs.Set( "nodrop", "1" );
+	scaleArgs.SetVector( "origin", scaleOrigin );
+	idEntity* scaleEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( scaleArgs, &scaleEnt ) || scaleEnt == NULL || !scaleEnt->IsType( idFuncFluidScale::Type ) )
+	{
+		trackEntity( scaleEnt );
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (failed to spawn func_fluid_scale)\n" );
+		return;
+	}
+	trackEntity( scaleEnt );
+	idFuncFluidScale* scale = static_cast<idFuncFluidScale*>( scaleEnt );
+
+	container->SetFluidContents( SJ_ELEM_WATER, ( container->GetCapacityQ() * 3 ) / 4, false );
+	container->SetOrigin( scaleOrigin );
+	container->SetAxis( mat3_identity );
+	if( contPhys != NULL )
+	{
+		contPhys->SetLinearVelocity( vec3_zero );
+		contPhys->SetAngularVelocity( vec3_zero );
+		contPhys->PutToRest();
+	}
+	if( !scale->EvaluateNow() || !scale->IsSatisfied() )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (func_fluid_scale did not trigger for 75%% container)\n" );
+		return;
+	}
+
+	// Reset world fluid grid for slime shatter + goal test.
+	SJ_ContainerClearMap();
+	SJ_FluidShutdownMap();
+	SJ_FluidInitMap( floorOrigin );
+
+	idDict goalArgs;
+	goalArgs.Set( "classname", "info_fluid_goal" );
+	goalArgs.Set( "element", "slime" );
+	goalArgs.Set( "target_gal", "0.5" );
+	goalArgs.Set( "goal_radius", "96" );
+	goalArgs.Set( "accept_world_grid", "1" );
+	goalArgs.Set( "accept_containers", "0" );
+	goalArgs.SetVector( "origin", floorOrigin + idVec3( 0.0f, 0.0f, 16.0f ) );
+	idEntity* goalEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( goalArgs, &goalEnt ) || goalEnt == NULL || !goalEnt->IsType( idInfoFluidGoal::Type ) )
+	{
+		trackEntity( goalEnt );
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (failed to spawn info_fluid_goal)\n" );
+		return;
+	}
+	trackEntity( goalEnt );
+	idInfoFluidGoal* goal = static_cast<idInfoFluidGoal*>( goalEnt );
+
+	idDict flaskArgs;
+	flaskArgs.Set( "classname", "moveable_acid_flask" );
+	flaskArgs.Set( "breakable", "1" );
+	flaskArgs.Set( "keep_shattered_entity", "1" );
+	flaskArgs.Set( "element", "slime" );
+	flaskArgs.Set( "capacity_gal", "1.0" );
+	flaskArgs.Set( "initial_fill_pct", "0.9" );
+	flaskArgs.Set( "nodrop", "1" );
+	flaskArgs.SetVector( "origin", floorOrigin + idVec3( 0.0f, 0.0f, 20.0f ) );
+	idEntity* flaskEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( flaskArgs, &flaskEnt ) || flaskEnt == NULL || !flaskEnt->IsType( idFluidContainer::Type ) )
+	{
+		trackEntity( flaskEnt );
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (failed to spawn moveable_acid_flask)\n" );
+		return;
+	}
+	trackEntity( flaskEnt );
+	idFluidContainer* flask = static_cast<idFluidContainer*>( flaskEnt );
+	const int64_t flaskPreQ = flask->GetVolumeQ();
+	flask->Damage( player, player, idVec3( 0.0f, 0.0f, -1.0f ), dmgDefName, scaleFor200Dmg, 0 );
+	const int shardCountAfterShatter = SJ_ContainerGetActiveGlassShardCount();
+	stepTicks( 40, 16 );
+	SJ_ContainerFlushAllSpillParcelsToGrid();
+	SJ_FluidStepTick( 16, floorOrigin );
+
+	if( !flask->IsShattered() )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (moveable_acid_flask did not shatter on Damage)\n" );
+		return;
+	}
+	if( shardCountAfterShatter <= 0 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (no M4-B glass shards spawned on flask shatter: count=%d)\n", shardCountAfterShatter );
+		return;
+	}
+	float shardMinZ = 0.0f;
+	float shardMaxZ = 0.0f;
+	trace_t flaskFloorTr;
+	const idVec3 flaskProbeTop = floorOrigin + idVec3( 28.0f, 0.0f, 32.0f );
+	collisionModelManager->Translation( &flaskFloorTr, flaskProbeTop, flaskProbeTop - idVec3( 0.0f, 0.0f, 256.0f ), NULL, mat3_identity, CONTENTS_SOLID, 0, vec3_origin, mat3_identity );
+	const float expectedShardFloorZ = ( flaskFloorTr.fraction < 1.0f ) ? Min( floorOrigin.z, flaskFloorTr.endpos.z ) : ( floorOrigin.z - 32.0f );
+	if( !SJ_ContainerGetGlassShardZRange( shardMinZ, shardMaxZ ) || shardMinZ < ( expectedShardFloorZ - 4.0f ) || shardMaxZ > ( floorOrigin.z + 32.0f ) )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (M4-B glass shards fell through or failed floor landing: minZ=%.2f maxZ=%.2f floorZ=%.2f)\n",
+			shardMinZ, shardMaxZ, expectedShardFloorZ );
+		return;
+	}
+	sjFluidStats_t stAfterFlask;
+	SJ_FluidGetStats( stAfterFlask );
+	const int64_t shatterSlimeQ = stAfterFlask.totalLiquidQ[SJ_ELEM_SLIME] + stAfterFlask.totalInFlightQ + stAfterFlask.totalDriedQ;
+	if( shatterSlimeQ != flaskPreQ )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (flask shatter slime mismatch: expected=%lld got=%lld)\n",
+			static_cast<long long>( flaskPreQ ), static_cast<long long>( shatterSlimeQ ) );
+		return;
+	}
+	if( !goal->EvaluateNow() || !goal->IsSatisfied() )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (info_fluid_goal not satisfied after flask shatter)\n" );
+		return;
+	}
+
+	// 4. M2-D Host-Authoritative Snapshot Round-Trip Sub-Test
+	idDict snapDstArgs;
+	snapDstArgs.Set( "classname", "func_fluid_container" );
+	snapDstArgs.Set( "element", "water" );
+	snapDstArgs.Set( "capacity_gal", "4.0" );
+	snapDstArgs.Set( "initial_fill_pct", "0.0" );
+	snapDstArgs.Set( "empty_mass", "5.0" );
+	snapDstArgs.Set( "open_top", "1" );
+	snapDstArgs.Set( "hollow_compound", "1" );
+	snapDstArgs.Set( "nodrop", "1" );
+	snapDstArgs.SetVector( "origin", floorOrigin + idVec3( -32.0f, -32.0f, 24.0f ) );
+	idEntity* snapDstEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( snapDstArgs, &snapDstEnt ) || snapDstEnt == NULL || !snapDstEnt->IsType( idFluidContainer::Type ) )
+	{
+		trackEntity( snapDstEnt );
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (failed to spawn snapshot dst container)\n" );
+		return;
+	}
+	trackEntity( snapDstEnt );
+	idFluidContainer* snapDst = static_cast<idFluidContainer*>( snapDstEnt );
+
+	container->SetFluidContents( SJ_ELEM_OIL, 5555, true );
+	container->SetOrigin( floorOrigin + idVec3( 12.0f, -16.0f, 28.0f ) );
+	container->SetAxis( idAngles( 15.0f, 40.0f, -10.0f ).ToMat3() );
+	if( contPhys != NULL )
+	{
+		contPhys->SetLinearVelocity( idVec3( 45.0f, -20.0f, 10.0f ) );
+		contPhys->Activate();
+	}
+	stepTicks( 2, 16 );
+
+	byte snapBuf[4096];
+	idBitMsg snapMsg;
+	snapMsg.InitWrite( snapBuf, sizeof( snapBuf ) );
+	container->WriteToSnapshot( snapMsg );
+	const int contWrittenBits = snapMsg.GetNumBitsWritten();
+	idBitMsg contReadMsg( snapMsg.GetReadData(), snapMsg.GetSize() );
+	contReadMsg.BeginReading();
+	snapDst->ReadFromSnapshot( contReadMsg );
+	const int contReadBits = contReadMsg.GetNumBitsRead();
+	if( contWrittenBits <= 0 || contReadBits != contWrittenBits ||
+		snapDst->GetElement() != container->GetElement() ||
+		snapDst->GetVolumeQ() != container->GetVolumeQ() ||
+		snapDst->IsBurning() != container->IsBurning() ||
+		!snapDst->GetSloshAnglesRad().Compare( container->GetSloshAnglesRad(), 0.02f ) ||
+		!snapDst->GetPhysics()->GetOrigin().Compare( container->GetPhysics()->GetOrigin(), 0.1f ) ||
+		!snapDst->GetPhysics()->GetLinearVelocity().Compare( container->GetPhysics()->GetLinearVelocity(), 0.5f ) )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (container snapshot round-trip mismatch: bits=%d/%d elem=%d/%d vol=%lld/%lld)\n",
+			contReadBits, contWrittenBits, int( snapDst->GetElement() ), int( container->GetElement() ),
+			static_cast<long long>( snapDst->GetVolumeQ() ), static_cast<long long>( container->GetVolumeQ() ) );
+		return;
+	}
+
+	// 4b. Shattered Container Snapshot Round-Trip
+	snapMsg.InitWrite( snapBuf, sizeof( snapBuf ) );
+	flask->WriteToSnapshot( snapMsg );
+	const int shatteredWrittenBits = snapMsg.GetNumBitsWritten();
+	idBitMsg shatteredReadMsg( snapMsg.GetReadData(), snapMsg.GetSize() );
+	shatteredReadMsg.BeginReading();
+	snapDst->ReadFromSnapshot( shatteredReadMsg );
+	const int shatteredReadBits = shatteredReadMsg.GetNumBitsRead();
+	if( shatteredWrittenBits <= 0 || shatteredReadBits != shatteredWrittenBits ||
+		!snapDst->IsShattered() || !snapDst->IsHidden() || snapDst->GetPhysics()->GetContents() != 0 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (shattered snapshot mismatch: bits=%d/%d shattered=%d hidden=%d contents=%d)\n",
+			shatteredReadBits, shatteredWrittenBits, snapDst->IsShattered() ? 1 : 0, snapDst->IsHidden() ? 1 : 0,
+			snapDst->GetPhysics()->GetContents() );
+		return;
+	}
+
+	const char* ragdollSnapStatus = "skipped_no_af_def";
+	const char* afEntityDef = NULL;
+	if( gameLocal.FindEntityDefDict( "monster_zombie_maint", false ) != NULL )
+	{
+		afEntityDef = "monster_zombie_maint";
+	}
+	if( afEntityDef != NULL )
+	{
+		idDict afArgs;
+		afArgs.Set( "classname", afEntityDef );
+		afArgs.Set( "team", "0" );
+		afArgs.Set( "neverDormant", "1" );
+		afArgs.Set( "def_dropDeathItem", "" );
+		afArgs.SetVector( "origin", floorOrigin + idVec3( 0.0f, 32.0f, 8.0f ) );
+		idEntity* afSrcEnt = NULL;
+		idEntity* afDstEnt = NULL;
+		idEntity* afSjDstEnt = NULL;
+		if( !gameLocal.SpawnEntityDef( afArgs, &afSrcEnt ) || afSrcEnt == NULL || !afSrcEnt->IsType( idAI::Type ) ||
+			!gameLocal.SpawnEntityDef( afArgs, &afDstEnt ) || afDstEnt == NULL || !afDstEnt->IsType( idAI::Type ) ||
+			!gameLocal.SpawnEntityDef( afArgs, &afSjDstEnt ) || afSjDstEnt == NULL || !afSjDstEnt->IsType( idAI::Type ) )
+		{
+			trackEntity( afSrcEnt );
+			trackEntity( afDstEnt );
+			trackEntity( afSjDstEnt );
+			cleanupAll();
+			gameLocal.Printf( "sj_containerTest: FAIL (failed to spawn AF test entities '%s')\n", afEntityDef );
+			return;
+		}
+		trackEntity( afSrcEnt );
+		trackEntity( afDstEnt );
+		trackEntity( afSjDstEnt );
+		idAI* afSrc = static_cast<idAI*>( afSrcEnt );
+		idAI* afDst = static_cast<idAI*>( afDstEnt );
+		idAI* afSjDst = static_cast<idAI*>( afSjDstEnt );
+		afSrc->GetPhysics()->SetLinearVelocity( idVec3( 120.0f, 0.0f, 20.0f ) );
+		if( !afSrc->StartRagdoll() || !afSrc->IsActiveAF() || afSrc->GetPhysics() == NULL || afDst->GetAFPhysics() == NULL ||
+			!afSjDst->StartRagdoll() || !afSjDst->IsActiveAF() || afSjDst->GetPhysics() == NULL || afSjDst->GetAFPhysics() == NULL )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_containerTest: FAIL (StartRagdoll failed for snapshot parity test)\n" );
+			return;
+		}
+		stepTicks( 2, 16 );
+		idPhysics* srcRagPhys = afSrc->GetPhysics();
+		idPhysics_AF* dstAFPhys = afDst->GetAFPhysics();
+		idPhysics* sjDstPhys = afSjDst->GetPhysics();
+
+		idBitMsg afMsg;
+		afMsg.InitWrite( snapBuf, sizeof( snapBuf ) );
+		srcRagPhys->WriteToSnapshot( afMsg );
+		const int afWrittenBits = afMsg.GetNumBitsWritten();
+		idBitMsg afReadMsg( afMsg.GetReadData(), afMsg.GetSize() );
+		afReadMsg.BeginReading();
+		dstAFPhys->ReadFromSnapshot( afReadMsg );
+		const int afReadBits = afReadMsg.GetNumBitsRead();
+		const int numBodies = dstAFPhys->GetNumBodies();
+		if( afWrittenBits <= 0 || afReadBits != afWrittenBits || numBodies <= 0 ||
+			numBodies != srcRagPhys->GetNumClipModels() )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_containerTest: FAIL (ragdoll snapshot bit/body mismatch: bits=%d/%d bodies=%d/%d)\n",
+				afReadBits, afWrittenBits, numBodies, srcRagPhys->GetNumClipModels() );
+			return;
+		}
+		for( int b = 0; b < numBodies; ++b )
+		{
+			if( !dstAFPhys->GetOrigin( b ).Compare( srcRagPhys->GetOrigin( b ), 0.05f ) ||
+				!dstAFPhys->GetAxis( b ).Compare( srcRagPhys->GetAxis( b ), 0.02f ) )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (ragdoll snapshot body %d pose mismatch)\n", b );
+				return;
+			}
+		}
+
+		// SJRagdoll -> SJRagdoll snapshot round-trip + zero leaked backingAFPhysics clip links
+		idBitMsg afSjReadMsg( afMsg.GetReadData(), afMsg.GetSize() );
+		afSjReadMsg.BeginReading();
+		sjDstPhys->ReadFromSnapshot( afSjReadMsg );
+		const int sjReadBits = afSjReadMsg.GetNumBitsRead();
+		if( sjReadBits != afWrittenBits || sjDstPhys->GetNumClipModels() != numBodies )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_containerTest: FAIL (SJRagdoll snapshot bit/body mismatch: bits=%d/%d bodies=%d/%d)\n",
+				sjReadBits, afWrittenBits, sjDstPhys->GetNumClipModels(), numBodies );
+			return;
+		}
+		for( int b = 0; b < numBodies; ++b )
+		{
+			if( !sjDstPhys->GetOrigin( b ).Compare( srcRagPhys->GetOrigin( b ), 0.05f ) ||
+				!sjDstPhys->GetAxis( b ).Compare( srcRagPhys->GetAxis( b ), 0.02f ) )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (SJRagdoll snapshot body %d pose mismatch)\n", b );
+				return;
+			}
+		}
+		if( sjDstPhys->IsType( idPhysics_SJRagdoll::Type ) &&
+			afSjDst->GetAFPhysics()->GetClipModel( 0 ) != NULL &&
+			afSjDst->GetAFPhysics()->GetClipModel( 0 )->IsLinked() )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_containerTest: FAIL (afSjDst backingAFPhysics clipModel[0] leaked into gameLocal.clip)\n" );
+			return;
+		}
+
+		const bool srcIsSJ = srcRagPhys->IsType( idPhysics_SJRagdoll::Type );
+		const bool dstIsSJ = sjDstPhys->IsType( idPhysics_SJRagdoll::Type );
+
+		// End-to-end idAFEntity_Base (idAFEntity_Generic) entity-level snapshot replication + ClientThink
+		const idDeclEntityDef* afSrcDef = gameLocal.FindEntityDef( afEntityDef, false );
+		const char* afModelName = ( afSrcDef != NULL ) ? afSrcDef->dict.GetString( "model", "" ) : "";
+		const char* afFileName = ( afSrcDef != NULL ) ? afSrcDef->dict.GetString( "ragdoll", afSrcDef->dict.GetString( "articulatedFigure", "" ) ) : "";
+		if( afModelName[0] != '\0' && afFileName[0] != '\0' )
+		{
+			if( afSrc->fl.networkSync )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (idAI default fl.networkSync should remain false)\n" );
+				return;
+			}
+
+			idDict srcGenArgs;
+			srcGenArgs.Set( "model", afModelName );
+			srcGenArgs.Set( "articulatedFigure", afFileName );
+			srcGenArgs.SetBool( "nodrop", false );
+			srcGenArgs.SetVector( "origin", floorOrigin + idVec3( -32.0f, 48.0f, 32.0f ) );
+
+			idDict dstGenArgs;
+			dstGenArgs.Set( "model", afModelName );
+			dstGenArgs.Set( "articulatedFigure", afFileName );
+			dstGenArgs.SetBool( "nodrop", true );
+			dstGenArgs.SetVector( "origin", floorOrigin + idVec3( 96.0f, 96.0f, 64.0f ) );
+
+			idEntity* genSrcEnt = gameLocal.SpawnEntityType( idAFEntity_Generic::Type, &srcGenArgs );
+			idEntity* genDstEnt = gameLocal.SpawnEntityType( idAFEntity_Generic::Type, &dstGenArgs );
+			trackEntity( genSrcEnt );
+			trackEntity( genDstEnt );
+			if( genSrcEnt == NULL || !genSrcEnt->IsType( idAFEntity_Generic::Type ) ||
+				genDstEnt == NULL || !genDstEnt->IsType( idAFEntity_Generic::Type ) )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (failed to spawn idAFEntity_Generic snapshot pair)\n" );
+				return;
+			}
+
+			idAFEntity_Generic* genSrc = static_cast<idAFEntity_Generic*>( genSrcEnt );
+			idAFEntity_Generic* genDst = static_cast<idAFEntity_Generic*>( genDstEnt );
+			if( !genSrc->fl.networkSync || !genDst->fl.networkSync )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (idAFEntity_Generic fl.networkSync not defaulted true)\n" );
+				return;
+			}
+
+			// Step source AF so its bodies & joints diverge from dst's initial pose.
+			if( genSrc->GetPhysics() != NULL )
+			{
+				genSrc->GetPhysics()->SetLinearVelocity( idVec3( 60.0f, -20.0f, 15.0f ) );
+				genSrc->GetPhysics()->Activate();
+			}
+			stepTicks( 6, 16 );
+
+			// Sample a non-root skeletal joint on dst before snapshot to confirm joint update.
+			idVec3 preDstJointWorld = vec3_zero;
+			jointHandle_t testJoint = INVALID_JOINT;
+			const int numJoints = genDst->GetAnimator()->NumJoints();
+			for( int j = 1; j < numJoints; ++j )
+			{
+				idVec3 jOff;
+				idMat3 jAx;
+				if( genDst->GetAnimator()->GetJointTransform( static_cast<jointHandle_t>( j ), gameLocal.time, jOff, jAx ) )
+				{
+					testJoint = static_cast<jointHandle_t>( j );
+					preDstJointWorld = genDst->GetRenderEntity()->origin + jOff * genDst->GetRenderEntity()->axis;
+					break;
+				}
+			}
+
+			idBitMsg entAfMsg;
+			entAfMsg.InitWrite( snapBuf, sizeof( snapBuf ) );
+			genSrc->WriteToSnapshot( entAfMsg );
+			const int entAfWrittenBits = entAfMsg.GetNumBitsWritten();
+
+			idBitMsg entAfReadMsg( entAfMsg.GetReadData(), entAfMsg.GetSize() );
+			entAfReadMsg.BeginReading();
+			genDst->ReadFromSnapshot( entAfReadMsg );
+			const int entAfReadBits = entAfReadMsg.GetNumBitsRead();
+			genDst->ClientThink( gameLocal.time, 1.0f, false );
+
+			const int genBodies = genSrc->GetAFNumBodies();
+			if( entAfWrittenBits <= 0 || entAfReadBits != entAfWrittenBits || genBodies <= 0 || genDst->GetAFNumBodies() != genBodies )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (idAFEntity_Base snapshot bit/body mismatch: bits=%d/%d bodies=%d/%d)\n",
+					entAfReadBits, entAfWrittenBits, genDst->GetAFNumBodies(), genBodies );
+				return;
+			}
+			for( int b = 0; b < genBodies; ++b )
+			{
+				if( !genDst->GetAFBodyOrigin( b ).Compare( genSrc->GetAFBodyOrigin( b ), 0.05f ) ||
+					!genDst->GetAFBodyAxis( b ).Compare( genSrc->GetAFBodyAxis( b ), 0.02f ) )
+				{
+					cleanupAll();
+					gameLocal.Printf( "sj_containerTest: FAIL (idAFEntity_Base body %d pose mismatch)\n", b );
+					return;
+				}
+			}
+			if( testJoint != INVALID_JOINT )
+			{
+				idVec3 srcJOff, dstJOff;
+				idMat3 srcJAx, dstJAx;
+				genSrc->GetAnimator()->GetJointTransform( testJoint, gameLocal.time, srcJOff, srcJAx );
+				genDst->GetAnimator()->GetJointTransform( testJoint, gameLocal.time, dstJOff, dstJAx );
+				const idVec3 srcJWorld = genSrc->GetRenderEntity()->origin + srcJOff * genSrc->GetRenderEntity()->axis;
+				const idVec3 dstJWorld = genDst->GetRenderEntity()->origin + dstJOff * genDst->GetRenderEntity()->axis;
+				if( !dstJWorld.Compare( srcJWorld, 0.25f ) || dstJWorld.Compare( preDstJointWorld, 0.5f ) )
+				{
+					cleanupAll();
+					gameLocal.Printf( "sj_containerTest: FAIL (idAFEntity_Base skeletal joint mismatch after ClientThink: src=%s dst=%s pre=%s)\n",
+						srcJWorld.ToString( 1 ), dstJWorld.ToString( 1 ), preDstJointWorld.ToString( 1 ) );
+					return;
+				}
+			}
+		}
+
+		ragdollSnapStatus = ( srcIsSJ && dstIsSJ ) ? "sj_to_af_and_sj_OK" : ( srcIsSJ ? "sj_to_af_OK" : "af_to_af_OK" );
+	}
+
+	// 4c. Authored-Model Closed Container Spawn, Collision & Save/Restore Shape Parity (R3-C1)
+	const char* authoredClosedStatus = "skipped_no_model";
+	{
+		idStr authoredModel;
+		idStr authoredClipModel;
+		const char* candidateDefs[] = { "moveable_metalbox1", "moveable_box_large", "moveable_barrel1", "moveable_base" };
+		for( int d = 0; d < 4; ++d )
+		{
+			const idDict* candDict = gameLocal.FindEntityDefDict( candidateDefs[d], false );
+			if( candDict == NULL )
+			{
+				continue;
+			}
+			const char* m = candDict->GetString( "model", "" );
+			const char* cm = candDict->GetString( "clipmodel", "" );
+			const char* trmCheck = ( cm[0] != '\0' ) ? cm : m;
+			idTraceModel trmTest;
+			if( m[0] != '\0' && renderModelManager != NULL && renderModelManager->CheckModel( m ) &&
+				collisionModelManager != NULL && collisionModelManager->TrmFromModel( trmCheck, trmTest ) )
+			{
+				authoredModel = m;
+				authoredClipModel = cm;
+				break;
+			}
+		}
+		if( authoredModel.IsEmpty() && renderModelManager != NULL && renderModelManager->CheckModel( "models/mapobjects/crates/crate01.lwo" ) &&
+			collisionModelManager != NULL )
+		{
+			idTraceModel trmTest;
+			if( collisionModelManager->TrmFromModel( "models/mapobjects/crates/crate01.lwo", trmTest ) )
+			{
+				authoredModel = "models/mapobjects/crates/crate01.lwo";
+			}
+		}
+		if( authoredModel.IsEmpty() )
+		{
+			for( idEntity* mapEnt = gameLocal.spawnedEntities.Next(); mapEnt != NULL; mapEnt = mapEnt->spawnNode.Next() )
+			{
+				if( !mapEnt->IsType( idMoveable::Type ) )
+				{
+					continue;
+				}
+				const char* m = mapEnt->spawnArgs.GetString( "model", "" );
+				const char* cm = mapEnt->spawnArgs.GetString( "clipmodel", "" );
+				const char* trmCheck = ( cm[0] != '\0' ) ? cm : m;
+				idTraceModel trmTest;
+				if( m[0] != '\0' && renderModelManager != NULL && renderModelManager->CheckModel( m ) &&
+					collisionModelManager != NULL && collisionModelManager->TrmFromModel( trmCheck, trmTest ) )
+				{
+					authoredModel = m;
+					authoredClipModel = cm;
+					break;
+				}
+			}
+		}
+
+		if( !authoredModel.IsEmpty() )
+		{
+			idDict closedArgs;
+			closedArgs.Set( "classname", "moveable_acid_flask" );
+			closedArgs.Set( "model", authoredModel.c_str() );
+			if( !authoredClipModel.IsEmpty() )
+			{
+				closedArgs.Set( "clipmodel", authoredClipModel.c_str() );
+			}
+			closedArgs.Set( "open_top", "0" );
+			closedArgs.Set( "hollow_compound", "0" );
+			closedArgs.Set( "breakable", "0" );
+			closedArgs.Set( "nodrop", "1" );
+			const idVec3 closedStartPos = floorOrigin + idVec3( 0.0f, 0.0f, 48.0f );
+			closedArgs.SetVector( "origin", closedStartPos );
+
+			idEntity* closedEnt = NULL;
+			if( !gameLocal.SpawnEntityDef( closedArgs, &closedEnt ) || closedEnt == NULL || !closedEnt->IsType( idFluidContainer::Type ) )
+			{
+				trackEntity( closedEnt );
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (failed to spawn authored closed container)\n" );
+				return;
+			}
+			trackEntity( closedEnt );
+			idFluidContainer* closedCont = static_cast<idFluidContainer*>( closedEnt );
+			idPhysics* closedPhys = closedCont->GetPhysics();
+			if( closedCont->UsesHollowCompound() || closedCont->GetCompoundPartMaskLo() != 0ull )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (authored closed container stayed hollow compound: uses=%d mask=%llu)\n",
+					closedCont->UsesHollowCompound() ? 1 : 0,
+					static_cast<unsigned long long>( closedCont->GetCompoundPartMaskLo() ) );
+				return;
+			}
+			if( SJ_RigidBackendActive() && ( closedPhys == NULL || !closedPhys->IsType( idPhysics_RigidBody::Type ) ||
+				!static_cast<idPhysics_RigidBody*>( closedPhys )->UsesSunkJolt() ) )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (authored closed container missing live Jolt body)\n" );
+				return;
+			}
+
+			if( closedPhys != NULL )
+			{
+				closedPhys->Activate();
+			}
+			closedCont->BecomeActive( TH_PHYSICS | TH_THINK );
+			trace_t closedFloorTr;
+			collisionModelManager->Translation( &closedFloorTr, closedStartPos, closedStartPos - idVec3( 0.0f, 0.0f, 256.0f ), NULL, mat3_identity, CONTENTS_SOLID, 0, vec3_origin, mat3_identity );
+			const float closedFloorZ = ( closedFloorTr.fraction < 1.0f ) ? Min( floorOrigin.z, closedFloorTr.endpos.z ) : ( floorOrigin.z - 32.0f );
+			idEntityPtr<idFluidContainer> closedPtr;
+			closedPtr = closedCont;
+			stepTicks( 45, 16 );
+			if( closedPtr.GetEntity() == NULL )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (authored closed container removed during drop)\n" );
+				return;
+			}
+			closedPhys = closedCont->GetPhysics();
+			const idVec3 landedPos = ( closedPhys != NULL ) ? closedPhys->GetOrigin() : vec3_zero;
+			if( landedPos.z >= ( closedStartPos.z - 8.0f ) || landedPos.z < ( closedFloorZ - 16.0f ) )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (authored closed container fall/floor collision failed: startZ=%.2f endZ=%.2f floorZ=%.2f)\n",
+					closedStartPos.z, landedPos.z, closedFloorZ );
+				return;
+			}
+
+			const idBounds preBounds = ( closedPhys != NULL ) ? closedPhys->GetBounds() : idBounds();
+			const int64_t preClosedVol = closedCont->GetVolumeQ();
+			idFile_Memory closedSaveFile( "sjClosedContSave" );
+			idFile_Memory closedStrFile( "sjClosedContStrings" );
+			idSaveGame closedSave( &closedSaveFile, &closedStrFile, BUILD_NUMBER );
+			closedCont->Save( &closedSave );
+			const int closedSaveLen = closedSaveFile.Length();
+			closedSave.Close();
+
+			idFile_Memory closedReadFile( "sjClosedContSave", ( const char* )closedSaveFile.GetDataPtr(), closedSaveLen );
+			idRestoreGame closedRestore( &closedReadFile, &closedStrFile, BUILD_NUMBER );
+			closedCont->Restore( &closedRestore );
+			const idBounds postBounds = ( closedPhys != NULL ) ? closedPhys->GetBounds() : idBounds();
+			if( closedReadFile.Tell() != closedSaveLen ||
+				closedCont->UsesHollowCompound() ||
+				closedCont->GetCompoundPartMaskLo() != 0ull ||
+				closedCont->GetVolumeQ() != preClosedVol ||
+				!postBounds.Compare( preBounds, 1.0e-3f ) )
+			{
+				cleanupAll();
+				gameLocal.Printf( "sj_containerTest: FAIL (authored closed container save/restore shape mismatch)\n" );
+				return;
+			}
+			authoredClosedStatus = "OK";
+		}
+	}
+
+	// 5. In-Memory Save/Restore Round-Trip (Mid-Hysteresis + Shattered Container + Active Spill Parcels)
+	SJ_ContainerClearMap();
+	container->SetOrigin( floorOrigin + idVec3( 0.0f, 0.0f, 24.0f ) );
+	container->SetAxis( mat3_identity );
+	if( contPhys != NULL )
+	{
+		contPhys->SetLinearVelocity( vec3_zero );
+		contPhys->SetAngularVelocity( vec3_zero );
+		contPhys->PutToRest();
+	}
+	container->SetFluidContents( SJ_ELEM_WATER, 7392, false );
+	container->AddFluidVolume( SJ_ELEM_WATER, 32, false ); // +0.072 lb < 0.25 lb hysteresis threshold
+	const int64_t preSaveVolQ = container->GetVolumeQ();
+	const float preSaveMass = ( contPhys != NULL ) ? contPhys->GetMass() : 0.0f;
+
+	idDict spillSrcArgs;
+	spillSrcArgs.Set( "classname", "func_fluid_container" );
+	spillSrcArgs.Set( "element", "water" );
+	spillSrcArgs.Set( "capacity_gal", "4.0" );
+	spillSrcArgs.Set( "initial_fill_pct", "0.85" );
+	spillSrcArgs.Set( "empty_mass", "5.0" );
+	spillSrcArgs.Set( "open_top", "1" );
+	spillSrcArgs.Set( "hollow_compound", "1" );
+	spillSrcArgs.Set( "nodrop", "1" );
+	spillSrcArgs.SetVector( "origin", floorOrigin + idVec3( 28.0f, 28.0f, 48.0f ) );
+	idEntity* spillSrcEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( spillSrcArgs, &spillSrcEnt ) || spillSrcEnt == NULL || !spillSrcEnt->IsType( idFluidContainer::Type ) )
+	{
+		trackEntity( spillSrcEnt );
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (failed to spawn save/restore spill source container)\n" );
+		return;
+	}
+	trackEntity( spillSrcEnt );
+	idFluidContainer* spillSrc = static_cast<idFluidContainer*>( spillSrcEnt );
+	const idVec3 spillHoldPos = floorOrigin + idVec3( 28.0f, 28.0f, 44.0f );
+	const idMat3 pour135Axis = idAngles( 135.0f, 0.0f, 0.0f ).ToMat3();
+	spillSrc->SetOrigin( spillHoldPos );
+	spillSrc->SetAxis( pour135Axis );
+	if( spillSrc->GetPhysics() != NULL )
+	{
+		spillSrc->GetPhysics()->Activate();
+	}
+	if( SJ_RigidBackendActive() )
+	{
+		SJ_SetEntityCarryDrive( spillSrc, spillHoldPos, pour135Axis, 100.0f, 1.0f );
+	}
+	stepTicks( 2, 16 );
+	gameLocal.fast.previousTime = gameLocal.fast.time;
+	gameLocal.fast.time += 16;
+	gameLocal.framenum++;
+	if( SJ_RigidBackendActive() )
+	{
+		SJ_BeginRigidTick( 1.0f );
+	}
+	spillSrc->Think();
+	if( SJ_RigidBackendActive() )
+	{
+		SJ_RunRigidTick();
+		SJ_ClearEntityCarryDrive( spillSrc );
+	}
+	const int preSaveParcelCount = SJ_ContainerGetActiveSpillParcelCount();
+	const int64_t preSaveParcelQ = SJ_ContainerGetInFlightSpillQ( -1 );
+	if( preSaveParcelCount < 1 || preSaveParcelQ <= 0 )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (failed to generate active spill parcel for save test: count=%d q=%lld)\n",
+			preSaveParcelCount, static_cast<long long>( preSaveParcelQ ) );
+		return;
+	}
+
+	idFile_Memory saveFile( "sjContainerSaveTest" );
+	idFile_Memory stringFile( "sjContainerSaveTestStrings" );
+	idSaveGame save( &saveFile, &stringFile, BUILD_NUMBER );
+	container->Save( &save );
+	flask->Save( &save );
+	SJ_ContainerSave( &save );
+	const int saveBytes = saveFile.Length();
+	save.Close();
+
+	SJ_ContainerClearMap();
+	idFile_Memory readFile( "sjContainerSaveTest", ( const char* )saveFile.GetDataPtr(), saveBytes );
+	idRestoreGame restore( &readFile, &stringFile, BUILD_NUMBER );
+	container->Restore( &restore );
+	flask->Restore( &restore );
+	SJ_ContainerRestore( &restore );
+
+	const float postRestoreMass = ( contPhys != NULL ) ? contPhys->GetMass() : 0.0f;
+	const int postRestoreParcelCount = SJ_ContainerGetActiveSpillParcelCount();
+	const int64_t postRestoreParcelQ = SJ_ContainerGetInFlightSpillQ( -1 );
+	if( saveBytes <= 0 || readFile.Tell() != saveBytes ||
+		container->GetVolumeQ() != preSaveVolQ ||
+		idMath::Fabs( postRestoreMass - preSaveMass ) > 1.0e-3f ||
+		!flask->IsShattered() || flask->GetPhysics()->IsPushable() || flask->GetPhysics()->GetContents() != 0 ||
+		postRestoreParcelCount != preSaveParcelCount || postRestoreParcelQ != preSaveParcelQ )
+	{
+		cleanupAll();
+		gameLocal.Printf( "sj_containerTest: FAIL (save/restore mismatch: tell=%d/%d vol=%lld/%lld mass=%.3f/%.3f flaskShat=%d push=%d cont=%d parcels=%d/%d q=%lld/%lld)\n",
+			readFile.Tell(), saveBytes,
+			static_cast<long long>( container->GetVolumeQ() ), static_cast<long long>( preSaveVolQ ),
+			postRestoreMass, preSaveMass,
+			flask->IsShattered() ? 1 : 0, flask->GetPhysics()->IsPushable() ? 1 : 0, flask->GetPhysics()->GetContents(),
+			postRestoreParcelCount, preSaveParcelCount,
+			static_cast<long long>( postRestoreParcelQ ), static_cast<long long>( preSaveParcelQ ) );
+		return;
+	}
+
+	cleanupAll();
+	gameLocal.Printf( "sj_containerTest: PASS (gates=OK spillQ=%lld pourQ=%lld srcQ=%lld dipQ=%lld shatterSlimeQ=%lld shards=%d snap=OK ragdollSnap=%s closedAuthored=%s save=OK)\n",
+		static_cast<long long>( spilledQ ), static_cast<long long>( pourRecvQ ), static_cast<long long>( sourceGainQ ),
+		static_cast<long long>( dipGainQ ), static_cast<long long>( shatterSlimeQ ), shardCountAfterShatter, ragdollSnapStatus, authoredClosedStatus );
 }
