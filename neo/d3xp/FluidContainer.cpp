@@ -65,6 +65,7 @@ int						g_activeGlassShardCount = 0;
 idRenderModel*			g_glassShardModel = NULL;
 renderEntity_t			g_glassShardRE = {};
 qhandle_t				g_glassShardDefHandle = -1;
+const idMaterial*		g_glassShardMat = NULL;
 const idMaterial*		g_containerLiquidMats[SJ_NUM_LIQUID_ELEMS] = {};
 
 void RegisterLiveContainer( idFluidContainer* container )
@@ -210,7 +211,7 @@ const char* GetContainerLiquidMaterialName( sjFluidElement_t elem )
 const idMaterial* GetCachedContainerLiquidMaterial( sjFluidElement_t elem )
 {
 	const int idx = ( elem >= 0 && elem < SJ_NUM_LIQUID_ELEMS ) ? static_cast<int>( elem ) : static_cast<int>( SJ_ELEM_WATER );
-	if( g_containerLiquidMats[idx] == NULL && declManager != NULL )
+	if( ( g_containerLiquidMats[idx] == NULL || g_containerLiquidMats[idx]->GetState() == DS_DEFAULTED ) && declManager != NULL )
 	{
 		SJ_FluidInitDecls();
 		g_containerLiquidMats[idx] = declManager->FindMaterial( GetContainerLiquidMaterialName( static_cast<sjFluidElement_t>( idx ) ), true );
@@ -221,24 +222,33 @@ const idMaterial* GetCachedContainerLiquidMaterial( sjFluidElement_t elem )
 void SetDrawVertBasis( idDrawVert& dv, const idVec3& normal )
 {
 	idVec3 n = normal;
-	if( n.Normalize() <= 1.0e-6f )
+	if( !std::isfinite( n.x ) || !std::isfinite( n.y ) || !std::isfinite( n.z ) || n.Normalize() <= 1.0e-6f )
 	{
 		n.Set( 0.0f, 0.0f, 1.0f );
 	}
 	dv.SetNormal( n );
 
 	idVec3 tang( 1.0f, 0.0f, 0.0f );
-	if( idMath::Fabs( n.x ) > 0.9f )
+	if( idMath::Fabs( n.x ) <= 0.99f )
 	{
-		tang.Set( 0.0f, 1.0f, 0.0f );
+		tang -= n * ( n * tang );
 	}
-	tang -= n * ( n * tang );
-	if( tang.Normalize() <= 1.0e-6f )
+	if( idMath::Fabs( n.x ) > 0.99f || tang.Normalize() <= 1.0e-4f )
 	{
 		tang.Set( 0.0f, 1.0f, 0.0f );
+		tang -= n * ( n * tang );
+		if( tang.Normalize() <= 1.0e-6f )
+		{
+			tang.Set( 0.0f, 1.0f, 0.0f );
+		}
+	}
+	idVec3 bitang = n.Cross( tang );
+	if( bitang.Normalize() <= 1.0e-6f )
+	{
+		bitang.Set( 0.0f, 1.0f, 0.0f );
 	}
 	dv.SetTangent( tang );
-	dv.SetBiTangent( n.Cross( tang ) );
+	dv.SetBiTangent( bitang );
 }
 
 // ---------------------------------------------------------------------------
@@ -689,6 +699,79 @@ void ApplyFluidSplashHazardToActor(
 	hitEnt->Damage( inflictor, attackerEnt, safeDir, dmgDefName, dmgScale, INVALID_JOINT );
 }
 
+const idMaterial* GetGlassShardMaterial()
+{
+	if( g_glassShardMat != NULL && !( g_glassShardMat->IsImplicit() && g_glassShardMat->GetState() == DS_DEFAULTED ) )
+	{
+		return g_glassShardMat;
+	}
+	if( declManager == NULL )
+	{
+		return NULL;
+	}
+
+	static const char* const glassShardMatText =
+		"material _sj_glass_shard\n"
+		"{\n"
+		"\ttranslucent\n"
+		"\tnonsolid\n"
+		"\tnoShadows\n"
+		"\tnoSelfShadow\n"
+		"\ttwoSided\n"
+		"\t{\n"
+		"\t\tblend\tblend\n"
+		"\t\tmap\t_white\n"
+		"\t\tvertexColor\n"
+		"\t}\n"
+		"\t{\n"
+		"\t\tblend\tadd\n"
+		"\t\tcubeMap\tenv/gen2\n"
+		"\t\ttexgen\treflect\n"
+		"\t\trgb\t0.18\n"
+		"\t}\n"
+		"}\n";
+
+	const char* const name = "_sj_glass_shard";
+	const idMaterial* existing = declManager->FindMaterial( name, false );
+	if( existing == NULL )
+	{
+		const idDecl* decl = declManager->FindDeclWithoutParsing( DECL_MATERIAL, name, true );
+		if( decl == NULL )
+		{
+			const int count = declManager->GetNumDecls( DECL_MATERIAL );
+			if( count > 0 )
+			{
+				decl = declManager->DeclByIndex( DECL_MATERIAL, count - 1, false );
+			}
+		}
+		if( decl != NULL && idStr::Icmp( decl->GetName(), name ) == 0 )
+		{
+			idDecl* mutableDecl = const_cast<idDecl*>( decl );
+			mutableDecl->SetText( glassShardMatText );
+			mutableDecl->Invalidate();
+			existing = static_cast<const idMaterial*>( declManager->FindType( DECL_MATERIAL, name, false ) );
+		}
+		if( existing == NULL )
+		{
+			existing = declManager->FindMaterial( name, true );
+		}
+	}
+	if( existing != NULL && existing->IsImplicit() && existing->GetState() == DS_DEFAULTED )
+	{
+		idDecl* mutableDecl = const_cast<idDecl*>( static_cast<const idDecl*>( existing ) );
+		mutableDecl->SetText( glassShardMatText );
+		mutableDecl->Invalidate();
+		mutableDecl->EnsureNotPurged();
+		existing = declManager->FindMaterial( name, true );
+	}
+	if( existing == NULL )
+	{
+		existing = declManager->FindMaterial( "_default", true );
+	}
+	g_glassShardMat = existing;
+	return g_glassShardMat;
+}
+
 void UpdateGlassShardRenderModel()
 {
 	int activeCount = 0;
@@ -710,11 +793,7 @@ void UpdateGlassShardRenderModel()
 		return;
 	}
 
-	const idMaterial* mat = declManager->FindMaterial( "_sj_fluid_water", false );
-	if( mat == NULL )
-	{
-		mat = declManager->FindMaterial( "_default", true );
-	}
+	const idMaterial* mat = GetGlassShardMaterial();
 	if( mat == NULL )
 	{
 		FreeGlassShardRenderDef();
@@ -741,10 +820,11 @@ void UpdateGlassShardRenderModel()
 		idVec3(  0.0f, -1.0f,  0.0f ),
 		idVec3(  0.0f,  0.0f, -1.0f )
 	};
+	// CW front-face winding so (c - a) x (b - a) points strictly outward from octahedron center.
 	static const int kOctaTris[8][3] =
 	{
-		{ 0, 1, 2 }, { 0, 2, 3 }, { 0, 3, 4 }, { 0, 4, 1 },
-		{ 5, 2, 1 }, { 5, 3, 2 }, { 5, 4, 3 }, { 5, 1, 4 }
+		{ 0, 2, 1 }, { 0, 3, 2 }, { 0, 4, 3 }, { 0, 1, 4 },
+		{ 5, 1, 2 }, { 5, 2, 3 }, { 5, 3, 4 }, { 5, 4, 1 }
 	};
 
 	int vBase = 0;
@@ -2893,16 +2973,27 @@ void idFluidContainer::UpdateLiquidSurfaceVisual( bool forceRebuild )
 	if( geomDirty )
 	{
 		constexpr int kSides = 12;
-		const float wallT = Min( SJ_CONTAINER_WALL_THICKNESS_U, 0.25f * rimRadiusU );
-		const float radius = Max( 1.0f, rimRadiusU - wallT - 0.15f );
-		const float minZ = localBottomZ + 0.25f;
-		const float maxZ = Max( minZ + 0.1f, localBottomZ + rimHeightU - 0.1f );
-		const float fillZ = localBottomZ + GetFillFraction() * rimHeightU;
-		const float tanX = std::tan( idMath::ClampFloat( -1.25f, 1.25f, thetaX ) );
-		const float tanY = std::tan( idMath::ClampFloat( -1.25f, 1.25f, thetaY ) );
+		constexpr float kContainerFluidInvUvScale = 1.0f / 128.0f; // world-scale UVs (1.0 UV = 128u) matching FluidVisuals
+		const float safeRimRadius = ( std::isfinite( rimRadiusU ) && rimRadiusU > 2.0f ) ? rimRadiusU : 2.0f;
+		const float safeRimHeight = ( std::isfinite( rimHeightU ) && rimHeightU > 1.0f ) ? rimHeightU : 1.0f;
+		const float safeBotZ = std::isfinite( localBottomZ ) ? localBottomZ : 0.0f;
+		const float wallT = Min( SJ_CONTAINER_WALL_THICKNESS_U, 0.25f * safeRimRadius );
+		const float radius = Max( 1.0f, safeRimRadius - wallT - 0.15f );
+		const float minZ = safeBotZ + 0.25f;
+		const float maxZ = Max( minZ + 0.1f, safeBotZ + safeRimHeight - 0.1f );
+		const float fillFrac = idMath::ClampFloat( 0.0f, 1.0f, GetFillFraction() );
+		const float fillZ = safeBotZ + fillFrac * safeRimHeight;
+		const float safeThetaX = std::isfinite( thetaX ) ? idMath::ClampFloat( -1.25f, 1.25f, thetaX ) : 0.0f;
+		const float safeThetaY = std::isfinite( thetaY ) ? idMath::ClampFloat( -1.25f, 1.25f, thetaY ) : 0.0f;
+		const float tanX = std::tan( safeThetaX );
+		const float tanY = std::tan( safeThetaY );
 
 		idVec3 surfNormal( -tanX, -tanY, 1.0f );
-		surfNormal.Normalize();
+		if( !std::isfinite( surfNormal.x ) || !std::isfinite( surfNormal.y ) || !std::isfinite( surfNormal.z ) ||
+			surfNormal.Normalize() <= 1.0e-6f )
+		{
+			surfNormal.Set( 0.0f, 0.0f, 1.0f );
+		}
 
 		const int numVerts = kSides + 1;
 		const int numIndexes = kSides * 3;
@@ -2921,13 +3012,48 @@ void idFluidContainer::UpdateLiquidSurfaceVisual( bool forceRebuild )
 			kRingInit = true;
 		}
 
-		auto fillDiscVerts = [&]( idDrawVert* verts, const idVec3& nrm )
+		const float uvRad = Max( 1.0e-3f, radius * kContainerFluidInvUvScale );
+
+		idVec3 discTang( 1.0f, 0.0f, 0.0f );
+		discTang -= surfNormal * ( surfNormal * discTang );
+		if( discTang.Normalize() <= 1.0e-4f )
 		{
+			discTang.Set( 0.0f, 1.0f, 0.0f );
+			discTang -= surfNormal * ( surfNormal * discTang );
+			if( discTang.Normalize() <= 1.0e-6f )
+			{
+				discTang.Set( 0.0f, 1.0f, 0.0f );
+			}
+		}
+		idVec3 discBitang = surfNormal.Cross( discTang );
+		if( discBitang.Normalize() <= 1.0e-6f )
+		{
+			discBitang.Set( 0.0f, 1.0f, 0.0f );
+		}
+
+		idBounds expectedDiscBounds;
+		expectedDiscBounds.Clear();
+		const float centerZ = idMath::ClampFloat( minZ, maxZ, fillZ );
+		expectedDiscBounds.AddPoint( idVec3( 0.0f, 0.0f, centerZ ) );
+		for( int i = 0; i < kSides; ++i )
+		{
+			const float ca = kCosRing[i];
+			const float sa = kSinRing[i];
+			const float zClipped = idMath::ClampFloat( minZ, maxZ, fillZ + radius * ( ca * tanX + sa * tanY ) );
+			expectedDiscBounds.AddPoint( idVec3( radius * ca, radius * sa, zClipped ) );
+		}
+
+		auto fillDiscVerts = [&]( idDrawVert* verts, bool backSide )
+		{
+			const idVec3 vertNormal = backSide ? -surfNormal : surfNormal;
+
 			idDrawVert& centerVert = verts[0];
 			centerVert.Clear();
-			centerVert.xyz.Set( 0.0f, 0.0f, idMath::ClampFloat( minZ, maxZ, fillZ ) );
-			centerVert.SetTexCoord( 0.5f, 0.5f );
-			SetDrawVertBasis( centerVert, nrm );
+			centerVert.xyz.Set( 0.0f, 0.0f, centerZ );
+			centerVert.SetTexCoord( 0.0f, 0.0f );
+			centerVert.SetNormal( vertNormal );
+			centerVert.SetTangent( discTang );
+			centerVert.SetBiTangent( discBitang );
 			centerVert.color[0] = 255;
 			centerVert.color[1] = 255;
 			centerVert.color[2] = 255;
@@ -2942,8 +3068,10 @@ void idFluidContainer::UpdateLiquidSurfaceVisual( bool forceRebuild )
 				idDrawVert& dv = verts[i + 1];
 				dv.Clear();
 				dv.xyz.Set( radius * ca, radius * sa, zClipped );
-				dv.SetTexCoord( 0.5f + 0.5f * ca, 0.5f + 0.5f * sa );
-				SetDrawVertBasis( dv, nrm );
+				dv.SetTexCoord( uvRad * ca, uvRad * sa );
+				dv.SetNormal( vertNormal );
+				dv.SetTangent( discTang );
+				dv.SetBiTangent( discBitang );
 				dv.color[0] = 255;
 				dv.color[1] = 255;
 				dv.color[2] = 255;
@@ -2951,15 +3079,20 @@ void idFluidContainer::UpdateLiquidSurfaceVisual( bool forceRebuild )
 			}
 		};
 
-		// NP-6: Update the 13-vert / 36-index liquid disc srfTriangles_t in place when topology and material are unchanged.
+		// NP-6: Update the 13-vert / 36-index liquid disc srfTriangles_t in place when topology,
+		// surface count, bounds containment, and material are unchanged.
 		bool reusedInPlace = false;
 		if( !forceRebuild && liquidRenderModel != NULL && lastVisualElem == element )
 		{
 			const int numSurfs = liquidRenderModel->NumSurfaces();
-			if( numSurfs == 1 || numSurfs == 2 )
+			const int expectedSurfs = mat->ShouldCreateBackSides() ? 2 : 1;
+			if( numSurfs == expectedSurfs )
 			{
-				bool canReuse = true;
-				for( int sIdx = 0; sIdx < numSurfs; ++sIdx )
+				const idBounds modelBounds = liquidRenderModel->Bounds();
+				bool canReuse = !modelBounds.IsCleared() &&
+					modelBounds.ContainsPoint( expectedDiscBounds[0] ) &&
+					modelBounds.ContainsPoint( expectedDiscBounds[1] );
+				for( int sIdx = 0; sIdx < numSurfs && canReuse; ++sIdx )
 				{
 					const modelSurface_t* ms = liquidRenderModel->Surface( sIdx );
 					if( ms == NULL || ms->shader != mat || ms->geometry == NULL ||
@@ -2975,7 +3108,7 @@ void idFluidContainer::UpdateLiquidSurfaceVisual( bool forceRebuild )
 					for( int sIdx = 0; sIdx < numSurfs; ++sIdx )
 					{
 						srfTriangles_t* tris = liquidRenderModel->Surface( sIdx )->geometry;
-						fillDiscVerts( tris->verts, ( sIdx == 0 ) ? surfNormal : -surfNormal );
+						fillDiscVerts( tris->verts, sIdx != 0 );
 						SIMDProcessor->MinMax( tris->bounds[0], tris->bounds[1], tris->verts, tris->numVerts );
 						discBounds.AddBounds( tris->bounds );
 					}
@@ -2994,14 +3127,15 @@ void idFluidContainer::UpdateLiquidSurfaceVisual( bool forceRebuild )
 			liquidRenderModel->InitEmpty( va( "_sj_container_liquid_%d", entityNumber ) );
 
 			srfTriangles_t* tris = liquidRenderModel->AllocSurfaceTriangles( numVerts, numIndexes );
-			fillDiscVerts( tris->verts, surfNormal );
+			fillDiscVerts( tris->verts, false );
 
+			// CW front-face winding so (c - a) x (b - a) aligns with +surfNormal.
 			for( int i = 0; i < kSides; ++i )
 			{
 				const int nextIdx = ( i + 1 ) % kSides;
 				tris->indexes[i * 3 + 0] = 0;
-				tris->indexes[i * 3 + 1] = static_cast<triIndex_t>( i + 1 );
-				tris->indexes[i * 3 + 2] = static_cast<triIndex_t>( nextIdx + 1 );
+				tris->indexes[i * 3 + 1] = static_cast<triIndex_t>( nextIdx + 1 );
+				tris->indexes[i * 3 + 2] = static_cast<triIndex_t>( i + 1 );
 			}
 
 			tris->numVerts = numVerts;
@@ -3041,6 +3175,11 @@ void idFluidContainer::UpdateLiquidSurfaceVisual( bool forceRebuild )
 	liquidRenderEntity.origin = curOrigin;
 	liquidRenderEntity.axis = curAxis;
 	liquidRenderEntity.bounds = discBounds.IsCleared() ? liquidRenderModel->Bounds() : discBounds;
+	if( !liquidRenderEntity.bounds.IsCleared() && ( liquidRenderEntity.bounds[1].z - liquidRenderEntity.bounds[0].z ) < 0.25f )
+	{
+		liquidRenderEntity.bounds[0].z -= 0.125f;
+		liquidRenderEntity.bounds[1].z += 0.125f;
+	}
 	liquidRenderEntity.noShadow = true;
 	liquidRenderEntity.entityFlags = RE_FLAG_NO_STATIC_SHADOW_CACHE;
 	liquidRenderEntity.shaderParms[SHADERPARM_RED] = 1.0f;
@@ -4155,6 +4294,7 @@ void SJ_ContainerClearMap()
 	{
 		g_containerLiquidMats[i] = NULL;
 	}
+	g_glassShardMat = NULL;
 	FreeGlassShardRenderDef();
 	g_liveContainers.Clear();
 }

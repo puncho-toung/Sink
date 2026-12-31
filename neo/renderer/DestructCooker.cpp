@@ -2542,11 +2542,32 @@ bool Destruct_CookMapEntity(
 		return false;
 	}
 
+	idDict mergedArgs = mapEnt->epairs;
+	if( declManager != NULL )
+	{
+		const char* classname = mapEnt->epairs.GetString( "classname", "" );
+		if( classname[ 0 ] != '\0' )
+		{
+			const idDeclEntityDef* def = static_cast<const idDeclEntityDef*>(
+				declManager->FindType( DECL_ENTITYDEF, classname, false ) );
+			if( def != NULL )
+			{
+				mergedArgs.SetDefaults( &def->dict );
+				// Keep density material-derived (classifyMat) unless explicitly authored on the map entity,
+				// so entityDef func_destruct's FGD default ("density" "0.5") never overrides stone/glass mass.
+				if( mapEnt->epairs.FindKey( "density" ) == NULL )
+				{
+					mergedArgs.Delete( "density" );
+				}
+			}
+		}
+	}
+
 	const uint64_t sourceHash64 = Destruct_ComputeEntitySourceHash( mapEnt );
-	const idStr cutMat = ResolveDefaultCutMaterial( mapEnt->epairs, inputPolys );
+	const idStr cutMat = ResolveDefaultCutMaterial( mergedArgs, inputPolys );
 
 	return CookPolyListWithVoronoi(
-		mapEnt->epairs, mapEntityOrdinal, sourceHash64, entityOrigin, worldAnchorBounds,
+		mergedArgs, mapEntityOrdinal, sourceHash64, entityOrigin, worldAnchorBounds,
 		inputPolys, cutMat, outObj, outError );
 }
 

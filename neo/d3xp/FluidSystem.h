@@ -177,6 +177,20 @@ struct sjFluidDamBox_t
 	uint64_t			serial				= 0ull;
 };
 
+// Live dynamic/actor solid body displacing liquid volume & driving 4u surface waves/menisci.
+struct sjFluidDisplacer_t
+{
+	uint64_t			id					= 0ull;
+	idBounds			worldBounds;
+	idVec3				origin				= vec3_origin;
+	idMat3				axis				= mat3_identity;
+	idVec3				halfExtents			= vec3_origin;
+	idVec3				linearVelocity		= vec3_origin;
+	float				volumeScale			= 0.80f;
+	bool				isActor				= false;
+	bool				atRest				= false;
+};
+
 // Thread-safe immutable point/column sample returned from the published fluid snapshot.
 struct sjFluidSample_t
 {
@@ -233,6 +247,11 @@ struct sjFluidVisualCell_t
 	float				toxicThicknessU		= 0.0f;
 	float				wetness				= 0.0f;
 	float				highWaterZ			= 0.0f;
+	uint8_t				solidWallMask		= 0u;		// bits 0..3 (+X, -X, +Y, -Y) solid wall/barrier on dry edge
+	bool				hasLavaLayer		= false;	// true whenever span holds molten lava (even submerged under water/oil)
+	float				lavaBottomZ			= 0.0f;		// bottom Z of visual lava body (floorZ)
+	float				lavaTopZ			= 0.0f;		// top Z of stratified lava layer (currSurfaceZ if topElement==LAVA, else interface Z)
+	float				prevLavaTopZ		= 0.0f;		// previous tick lavaTopZ for 1-tick smooth interpolation
 };
 
 struct sjFluidVisualTile_t
@@ -317,6 +336,12 @@ int64_t						SJ_FluidInjectVolume(
 								const idVec3& initialVel = vec3_origin,
 								uint32_t preferredBodyId = 0u );
 
+int64_t						SJ_FluidSpawnStream(
+								const idVec3& startPos,
+								const idVec3& velocity,
+								sjFluidElement_t elem,
+								int64_t volumeQ );
+
 int64_t						SJ_FluidDrainVolume(
 								const idBounds& worldBounds,
 								int elemMask,
@@ -329,6 +354,8 @@ int64_t						SJ_FluidDrainVolume(
 void						SJ_FluidApplyBlastImpulse( const idVec3& center, float radius, float pushSpeed );
 void						SJ_FluidTriggerStimulus( const idVec3& worldPos, float radius, int stimulusFlags );
 void						SJ_FluidSetDynamicDams( const sjFluidDamBox_t* dams, int count );
+void						SJ_FluidSetDisplacers( const sjFluidDisplacer_t* displacers, int count );
+void						SJ_FluidExportDisplacers( idList<sjFluidDisplacer_t>& outDisplacers );
 
 // ---------------------------------------------------------------------------
 // 3. Connected Water Body Queries (FS13-FS14 & Script Events)
@@ -376,10 +403,12 @@ bool						SJ_FluidIsCameraUnderwater( const idVec3& viewOrigin, sjFluidElement_t
 void						SJ_FluidSave( idSaveGame* savefile );
 void						SJ_FluidRestore( idRestoreGame* savefile );
 
-// Diagnostics & FS1-FS14 Self-Test Gates
+// Diagnostics, Console Spawning & FS1-FS15 Self-Test Gates
 void						SJ_FluidGetStats( sjFluidStats_t& outStats );
 bool						SJ_FluidRunGateTests( idStr& outReport );
 void						Cmd_SJFluidStats_f( const idCmdArgs& args );
 void						Cmd_SJFluidTest_f( const idCmdArgs& args );
+void						Cmd_SJFluidSpawn_f( const idCmdArgs& args );
+void						ArgCompletion_SJFluidSpawn( const idCmdArgs& args, void( *callback )( const char* s ) );
 
 #endif /* !__GAME_FLUID_SYSTEM_H__ */

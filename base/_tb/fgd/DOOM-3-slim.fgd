@@ -4388,6 +4388,23 @@ Use it to place all kinds of models"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
 
+@SolidClass color(191 127 63) = func_cloth : "Turn one thin brush into a hanging cloth panel, drawing only. The panel lies midway between the brush's two largest faces, which give its materials and texture alignment. Never solid: players, monsters and shots pass through; bodies push it. Needs a unique name. Stays flat when cloth quality is Off."
+[
+	spawnclass(string) readonly : "" : "idFuncCloth"
+	cloth_pin(string) : "Space-separated tokens: top, bottom, left, right, top_left, top_right, bottom_left, bottom_right, or @entityname (default top)." : "top"
+	cloth_pin_step(integer) : "Integer 1..15; edge pin stride along the edge, always pinning the last vertex (default 1)." : 1
+	cloth_density(float) : "Areal density in lb/u^2 in [1/4096, 1/4] (default 0.00390625)." : "0.00390625"
+	cloth_bend(float) : "Bend compliance in s^2/lb in [0, 1/16] (default 0.001953125)." : "0.001953125"
+	cloth_wind(string) : "World-space air velocity vector in u/s, magnitude <= 256 (default 0 0 0)." : "0 0 0"
+	cloth_backing(choices) : "1 asks for an independent CPU-opaque backing check; 0 disables (default 0)." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	name(target_source) : "Unique entity name (required; names the inline model and capture record)."
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
 @SolidClass color(0 127 204) = func_damagable : "Breakable object.  Fires targets and changes shader parms and model when damaged.
 When damaged, shader parm 3 is set to the current time, and shader parm 7 is set
 to either a random number from 1 to 'numstates', or to the value in 'forcestate' if
@@ -4431,6 +4448,120 @@ you func_remove it after it is shot if it's blocking an entrance."
 		0 : "No"
 		1 : "Yes"
 	]
+	brushBlend(choices) : "1 = blend into host brush surfaces as WP-DL1 dual-layer (r_decalBrushBlend 1), 0 = discrete decal" : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	blendMode(string) : "full (height-blended PBR), normalAO (bump + AO only), or heightPbr (height-gated PBR)" : "full"
+	heightSharpness(float) : "dual-layer height blend transition width [0.01..0.45] (default 0.15)" : "0.15"
+	opacity(float) : "decal blend strength [0..1] (default 1)" : 1
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@SolidClass color(216 114 38) = func_destruct : "Multi-piece Voronoi breakable containment wall, dam, window, or dynamic rigid vessel (SJ4-A). Cooks DSTR convex hulls and interior cut surfaces at dmap or map load and unseals SJ4-B fluid apertures as pieces break."
+[
+	spawnclass(string) readonly : "" : "idFuncDestruct"
+	health(integer) : "Structural health (break_mode=all) or default per-piece structural health (break_mode=supported)." : 40
+	min_damage(integer) : "Minimum single-hit damage gate required to damage or fracture pieces (default 10)." : 10
+	chunk_health(integer) : "Health of detached rigid chunk entities after breaking free (default 40)." : 40
+	chunk_decay(float) : "Health drained per second from detached rigid chunks; 0 disables decay." : 0
+	light_volume_u3(float) : "Piece volume threshold in cubic units below which detached pieces spawn as lightweight M4-B debris shards instead of rigid chunk entities (default 512)." : 512
+	break_mode(string) : "Fracture mode: 'all' shatters all unanchored pieces when structural health reaches 0; 'supported' breaks hit pieces and collapses unsupported spans via 128-bit connectivity BFS." : "all"
+	fracture_seed(integer) : "Deterministic SplitMix64 PRNG seed for Voronoi fracture cell placement (default 1)." : 1
+	voronoi(choices) : "1 = partition brushes with 3D Voronoi fracture cells; 0 = treat each authored brush as a single piece." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	density(float) : "Relative density override (water = 1.0); when omitted on map brushes, derived from surface material (masonry 1.8, glass 2.4, wood 0.65)." : "0.5"
+	friction(float) : "Contact friction in [0..1] for dynamic vessels and detached chunks (default 0.4)." : "0.4"
+	bouncyness(float) : "Contact restitution / bounce factor in [0..1] (default 0.1)." : "0.1"
+	dynamic_vessel(choices) : "1 = simulate intact object as a dynamic rigid body / breakable fluid vessel instead of a static multi-clip wall." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	require_support(choices) : "1 = collapse all remaining pieces in break_mode=supported when no fixed anchor remains." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	remove_on_break(choices) : "1 = remove parent entity once all pieces detach and all light shards expire." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	fluid_seal(choices) : "1 = intact pieces seal SJ4-B fluid grid apertures until broken (default 1)." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	fluid_element(integer) : "Sealed liquid element index released as pieces fracture (-1 = none, 0 = water, 1 = slime, 2 = blood, 3 = oil, 4 = lava)." : -1
+	sealed_volume_q(integer) : "Total sealed fluid volume in Q units (1 Q = 1/16 u^3, 1 US gal = 3696 Q) released across pieces as they fracture." : 0
+	wall_thickness(float) : "Wall thickness in units for procedural hollow box/vessel cooking when spawned without map brushes (0 = solid box)." : 0
+	open_top(choices) : "1 = omit top cap on procedural hollow vessel." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	break_velocity(float) : "Impact normal speed in u/s above which a dynamic_vessel fractures on collision (default 180)." : 180
+	nodrop(choices) : "1 = start dynamic_vessel at rest instead of activating gravity immediately on spawn." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	piece_count(integer) : "Target Voronoi fracture piece count across the brush volume (1..128, default 12)."
+	mass(float) : "Explicit total mass in pounds (lb); overrides volume-derived material density when > 0."
+	mass_kg(float) : "Explicit total mass in kilograms (kg); overrides volume-derived material density when > 0."
+	friction_static(float) : "Optional static contact friction override in [0..1]."
+	friction_kinetic(float) : "Optional kinetic contact friction override in [0..1]."
+	anchor_sides(string) : "Fixed anchor sides: 'none', or space/comma list of 'bottom', 'top', 'sides', 'x_ends', 'y_ends'. Omit to auto-anchor pieces touching worldspawn."
+	size(string) : "X Y Z full extents for procedural box/vessel cooking when spawned without map brushes."
+	vessel_bounds(string) : "minX minY minZ maxX maxY maxZ local bounds for procedural vessel cooking."
+	cut_material(string) : "Material applied to interior Voronoi fracture cut faces (defaults to exterior brush material)."
+	material(string) : "Exterior material used when procedurally cooking a box/vessel without map brushes."
+	physics_material(string) : "Optional material decl override for piece collision models."
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@SolidClass base(func_destruct) color(140 216 242) = func_destruct_glass : "Fragile breakable containment glass pane preset that shatters on low damage into lightweight glass shards."
+[
+	break_mode(string) : "Fracture mode: 'all' shatters all unanchored pieces when structural health reaches 0; 'supported' breaks hit pieces and collapses unsupported spans via 128-bit connectivity BFS." : "all"
+	health(integer) : "Structural health (break_mode=all) or default per-piece structural health (break_mode=supported)." : 15
+	min_damage(integer) : "Minimum single-hit damage gate required to damage or fracture pieces (default 10)." : 5
+	chunk_health(integer) : "Health of detached rigid chunk entities after breaking free (default 40)." : 10
+	light_volume_u3(float) : "Piece volume threshold in cubic units below which detached pieces spawn as lightweight M4-B debris shards instead of rigid chunk entities (default 512)." : 1024
+	piece_count(integer) : "Target Voronoi fracture piece count across the brush volume (1..128, default 12)." : 10
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@SolidClass base(func_destruct) color(178 132 89) = func_destruct_masonry : "Breakable stone/masonry dam or wall preset using support-graph collapse (break_mode=supported). Detached stone chunks have 1.8x water density and sink."
+[
+	break_mode(string) : "Fracture mode: 'all' shatters all unanchored pieces when structural health reaches 0; 'supported' breaks hit pieces and collapses unsupported spans via 128-bit connectivity BFS." : "supported"
+	health(integer) : "Structural health (break_mode=all) or default per-piece structural health (break_mode=supported)." : 60
+	chunk_health(integer) : "Health of detached rigid chunk entities after breaking free (default 40)." : 80
+	piece_count(integer) : "Target Voronoi fracture piece count across the brush volume (1..128, default 12)." : 12
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@SolidClass base(func_destruct) color(229 165 51) = func_destruct_vessel : "Unanchored dynamic rigid breakable vessel filled with 15 gallons (55440 Q) of sealed slime/acid that bursts on weapon fire or hard collision."
+[
+	dynamic_vessel(choices) : "1 = simulate intact object as a dynamic rigid body / breakable fluid vessel instead of a static multi-clip wall." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	anchor_sides(string) : "Fixed anchor sides: 'none', or space/comma list of 'bottom', 'top', 'sides', 'x_ends', 'y_ends'. Omit to auto-anchor pieces touching worldspawn." : "none"
+	health(integer) : "Structural health (break_mode=all) or default per-piece structural health (break_mode=supported)." : 35
+	min_damage(integer) : "Minimum single-hit damage gate required to damage or fracture pieces (default 10)." : 8
+	fluid_element(integer) : "Sealed liquid element index released as pieces fracture (-1 = none, 0 = water, 1 = slime, 2 = blood, 3 = oil, 4 = lava)." : 1
+	sealed_volume_q(integer) : "Total sealed fluid volume in Q units (1 Q = 1/16 u^3, 1 US gal = 3696 Q) released across pieces as they fracture." : 55440
+	piece_count(integer) : "Target Voronoi fracture piece count across the brush volume (1..128, default 12)." : 10
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
@@ -4597,6 +4728,16 @@ Use it to place all kinds of models"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
 
+@SolidClass color(255 255 76) = func_emissive : "Compile-time emissive panel group: brushes, patches and meshes join worldspawn with zero runtime entity cost, keeping emissive faces as panel surfaces whose dials are read from the .map at load (no dmap needed after editing keys; re-bake light grids and probes for baked light changes)."
+[
+	dmapOnly(string) readonly : "" : "1"
+	emissive_scale(float) : "multiplies the material's emissive scale in view and bake (default 1)" : 1
+	emissive_bake(float) : "extra multiplier in light-grid and envprobe bakes only (default 1)" : 1
+	_color(color1) : "r g b glow tint (default 1 1 1)" : "1 1 1"
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
 @PointClass base(func_static) color(0 127 204) size(-12 -12 -12, 12 12 12) model({ "path": "sprites/bonfire.png", "scale": 0.03125 }) = func_emitter : "Inherits from a func_static but is fixed size and shows a rotation arrow.
 Use it to orient particle models
 Trigger it to fade it in and/or out"
@@ -4624,6 +4765,246 @@ Trigger it to fade it in and/or out"
 	snd_explode(string) : "set to sound if you want noise" : "rocket_impact"
 	model(string) : "particle effect to use when exploding" : "grenadeExplosion.prt"
 	spawnclass(string) readonly : "" : "idExplodable"
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@SolidClass color(38 140 242) = func_fluid : "Brush-seeded interactive 16u height-field liquid pool volume (SJ4-B). Seed brushes are excluded from static .bproc/.cm geometry and injected into the layered fluid grid at map load."
+[
+	spawnclass(string) readonly : "" : "idFuncFluid"
+	element(string) : "Liquid element: water, slime, blood, oil, or lava (default water)." : "water"
+	fill(string) : "Seed fill mode: 'brush' fills the convex brush hull(s); 'level' fills only up to world-space Z = level." : "brush"
+	level(float) : "World-space Z surface ceiling when fill='level' (default 0)." : 0
+	temperature(float) : "Initial liquid temperature in degrees Celsius (default 20; lava preset uses 900)." : 20
+	burning(choices) : "1 = start flammable liquid pool burning on map load." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	ignite_on_activate(choices) : "1 = triggering/activating this entity applies a fire stimulus across its fluid bounds." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	activate_inject_u3(float) : "Cubic Doom units of element injected at pool center each time this entity is triggered (0 = none)." : 0
+	size(string) : "X Y Z fallback box extents around origin when spawned without map brushes."
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@SolidClass base(func_fluid) color(191 25 30) = func_fluid_blood : "Brush-seeded interactive blood pool volume (conductive, stains actors, washes/dilutes in water)."
+[
+	element(string) : "Liquid element: water, slime, blood, oil, or lava (default water)." : "blood"
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@SolidClass color(63 178 216) = func_fluid_container : "Brush-capable or model-backed sloshing liquid container (SJ4-C) with 5-part hollow Jolt compound collision, 2-DOF damped pendulum slosh, rim-overflow spill parcels, pool/source refilling, and optional fragile glass shatter."
+[
+	spawnclass(string) readonly : "" : "idFluidContainer"
+	element(string) : "Contained liquid element: water, slime, blood, oil, or lava (default water)." : "water"
+	capacity_gal(float) : "Container liquid capacity in US gallons (1 gal = 231 u^3 = 3696 Q; default 4.0)." : "4.0"
+	initial_fill_pct(float) : "Initial liquid fill fraction in [0..1] on spawn (default 0.75)." : "0.75"
+	empty_mass(float) : "Dry container shell mass in pounds (lb, >= 0.5; default 5.0). Contained fluid mass is added dynamically." : "5.0"
+	rim_radius(float) : "Container mouth/interior radius in Doom units (>= 2.0; default 8.0)." : "8.0"
+	rim_height(float) : "Container interior height from local_bottom_z to spill rim in Doom units (>= 4.0; default 14.0)." : "14.0"
+	open_top(choices) : "1 = open mouth allowing tilt/slosh rim overflow, pool dipping, and overhead stream catching; 0 = sealed vessel." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	hollow_compound(choices) : "1 = build 5-part hollow Jolt compound collider (bottom plate + 4 side walls) when open_top=1." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	breakable(choices) : "1 = fragile glass container that shatters on weapon damage or high-speed impact, releasing its fluid payload." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	glass_health(integer) : "Hit points when breakable=1 (default 15)." : 15
+	impact_shatter_speed(float) : "Collision normal speed in u/s that shatters the container when breakable=1 (default 260.0)." : "260.0"
+	start_burning(choices) : "1 = ignite flammable contents (oil/lava) on spawn." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	slosh_freq(float) : "Optional slosh natural frequency override in Hz (0 = derive from shallow-water dispersion and fill depth)." : 0
+	slosh_damping(float) : "Dimensionless slosh damping ratio in [0.05..0.95] before viscosity scaling (default 0.18)." : "0.18"
+	density(float) : "Fallback rigid body clip density (default 0.5; total mass is driven by empty_mass + fluid mass)." : "0.5"
+	friction(float) : "Contact friction in [0..1] (default 0.6)." : "0.6"
+	bouncyness(float) : "Contact restitution in [0..1] (default 0.05)." : "0.05"
+	nodrop(choices) : "1 = start at rest in place instead of dropping to floor on spawn." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	notPushable(choices) : "1 = disable impact pushing." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	nonsolid(choices) : "1 = make container non-solid." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	capacity_q(integer) : "Optional exact capacity in Q units (1 Q = 1/16 u^3; overrides capacity_gal when set)."
+	initial_volume_q(integer) : "Optional exact initial liquid volume in Q units (overrides initial_fill_pct when set)."
+	local_bottom_z(float) : "Local-space Z of container floor (auto-derived from collision model bounds[0].z when omitted)."
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+	health(integer) : "If set the visual model changes to 'broken' when the health drops down to or below zero." : 0
+	model(string) : "Visual model; also the clip model when clipmodel is not set."
+	clipmodel(string) : "Model to be used for collision detection."
+	aas_obstacle(choices) : "1 = force this moveable to register as a Tier 2B AAS obstacle when settled." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	ai_obstacle_tier(string) : "AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)." : "auto"
+	broken(string) : "Visual model to be used when the health drops down to or below zero."
+	def_damage(string) : "Damage definition if it damages things it collides with."
+	monster_damage(string) : "Damage definition used instead of def_damage when it hits a monster."
+	fx_collide(string) : "FX system to start at impact position when object collides."
+	minDamageVelocity(float) : "Impact speed below which the object does no damage." : 300
+	maxDamageVelocity(float) : "Impact speed at which the object does its full damage." : 700
+	explode(choices) : "If set to 1 the moveable explodes and is removed when the health drops down to or below zero." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	unbindondeath(choices) : "Unbind entity when health drops down to or below zero." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	allowStep(choices) : "Set to 0 to prevent monsters from ever walking over this object." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	damageWhenActive(choices) : "Only damage when active ( currently for the vagary and influence stuff )." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	mass(float) : "Mass of the object (overrides density); without the key the mass is density times the clip model's volume."
+	clipshrink(integer) : "Shrink the visual model with an epsilon and use it as a clip model." : 0
+	noimpact(choices) : "Do not activate by the impact of other objects." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	init_velocity(string) : "Initial linear velocity set when activated." : "0 0 0"
+	init_avelocity(string) : "Initial angular velocity set when activated." : "0 0 0"
+	init_velocityDelay(float) : "Delay in seconds before the initial linear velocity is set after being activated." : 0
+	init_avelocityDelay(float) : "Delay in seconds before the initial angular velocity is set after being activated." : 0
+	initialSplineTime(integer) : "Number of milliseconds the moveable should follow the initial spline path." : 300
+	owner(string) : "Name of the entity the script event setOwnerFromSpawnArgs makes the owner."
+]
+
+@PointClass color(25 89 140) size(-8 -8 -8, 8 8 8) = func_fluid_drain : "Continuous point liquid sump / drain (SJ4-B). Removes matching fluid within drain_radius (or size box) up to the configured flow rate; triggering toggles draining on/off."
+[
+	spawnclass(string) readonly : "" : "idFuncFluidDrain"
+	element(string) : "Element to drain: 'any' (all liquids), or water, slime, blood, oil, lava." : "any"
+	rate_u3_s(float) : "Maximum drain rate in cubic Doom units per second (default 8192)." : 8192
+	drain_radius(float) : "Half-extent radius in Doom units around origin when size is not set (min 8, default 64)." : 64
+	start_on(choices) : "1 = drain immediately on map start; 0 = wait until triggered." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	rate_gpm(float) : "Optional drain rate in US gallons per minute (overrides rate_u3_s when set)."
+	rate_q_s(float) : "Optional exact drain rate in Q units per second (overrides rate_gpm and rate_u3_s when set)."
+	size(string) : "Optional 'X Y Z' local drain box extents centered on origin (overrides drain_radius)."
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@SolidClass base(func_fluid) color(255 89 12) = func_fluid_lava : "Brush-seeded interactive molten lava pool volume (high viscosity Bingham plastic, 900 C, ignites fuel and boils water)."
+[
+	element(string) : "Liquid element: water, slime, blood, oil, or lava (default water)." : "lava"
+	temperature(float) : "Initial liquid temperature in degrees Celsius (default 20; lava preset uses 900)." : 900
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@SolidClass base(func_fluid) color(71 61 45) = func_fluid_oil : "Brush-seeded interactive flammable crude oil pool volume (floats above water, ignites on fire/spark/trigger)."
+[
+	element(string) : "Liquid element: water, slime, blood, oil, or lava (default water)." : "oil"
+	ignite_on_activate(choices) : "1 = triggering/activating this entity applies a fire stimulus across its fluid bounds." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@SolidClass color(216 191 51) = func_fluid_scale : "Weight and container-fluid measurement plate/volume trigger (SJ4-C). Fires targets when resting non-carried containers or rigid props satisfy the configured weight, volume, and fill thresholds."
+[
+	spawnclass(string) readonly : "" : "idFuncFluidScale"
+	element(string) : "Required container liquid element (water, slime, blood, oil, lava), or empty/'any' to accept any liquid and rigid prop mass."
+	min_fill_pct(float) : "Minimum required container fill fraction in [0..1] (default 0.75)." : "0.75"
+	min_weight_lb(float) : "Minimum total resting weight in pounds (lb) across matching containers/props (0 = no weight requirement)." : 0
+	repeatable(choices) : "1 = re-arm and allow firing again after weight/fluid is removed and re-applied; 0 = fire once." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	fire_on_unsatisfy(choices) : "1 = also trigger targets when transitioning from satisfied back to unsatisfied (requires repeatable=1)." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	nonsolid(choices) : "1 = switch physics contents to CONTENTS_TRIGGER (non-solid sensing volume) instead of a solid brush plate." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	trigger(choices) : "1 = alias for nonsolid=1 (CONTENTS_TRIGGER sensing volume)." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	min_gal(float) : "Minimum measured container liquid volume in US gallons (1 gal = 231 u^3 = 3696 Q); used when min_volume_q is not set."
+	min_volume_q(integer) : "Minimum measured container liquid volume in exact Q units (1 Q = 1/16 u^3; overrides min_gal when set)."
+	size(string) : "X Y Z sensing box extents when used without brush geometry (automatically extends +24u upward over thin/solid plates)."
+	target(target_destination) : "Entity to trigger when scale thresholds are satisfied."
+	name(target_source) : "Entity name; other entities target this"
+]
+
+@SolidClass base(func_fluid) color(63 229 51) = func_fluid_slime : "Brush-seeded interactive corrosive slime/acid pool volume (conductive, contact acid DPS, emits toxic gas reactions)."
+[
+	element(string) : "Liquid element: water, slime, blood, oil, or lava (default water)." : "slime"
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@PointClass color(51 204 255) size(-8 -8 -8, 8 8 8) = func_fluid_source : "Continuous point liquid emitter / faucet (SJ4-B). Fills open containers underneath or injects into the 16u world fluid grid; triggering toggles emission on/off."
+[
+	spawnclass(string) readonly : "" : "idFuncFluidSource"
+	element(string) : "Emitted liquid element: water, slime, blood, oil, or lava (default water)." : "water"
+	rate_u3_s(float) : "Volume flow rate in cubic Doom units per second (default 4096 = one 16u cube per second)." : 4096
+	velocity(string) : "Initial injection velocity vector 'vx vy vz' in u/s (default '0 0 0')." : "0 0 0"
+	start_on(choices) : "1 = emit immediately on map start; 0 = wait until triggered." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	max_volume_u3(float) : "Maximum total cubic units emitted before automatically shutting off (0 = unlimited)." : 0
+	body_id(integer) : "Optional preferred connected fluid body ID [1..65535] (0 = automatic)." : 0
+	rate_gpm(float) : "Optional flow rate in US gallons per minute (overrides rate_u3_s when set)."
+	rate_q_s(float) : "Optional exact flow rate in Q units per second (1 Q = 1/16 u^3; overrides rate_gpm and rate_u3_s when set)."
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@SolidClass base(func_fluid) color(38 153 255) = func_fluid_water : "Brush-seeded interactive water pool volume (density 1.0, conductive, douses oil fires into scalding steam)."
+[
+	element(string) : "Liquid element: water, slime, blood, oil, or lava (default water)." : "water"
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
@@ -4706,6 +5087,13 @@ Trigger it to fade it in and/or out"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
 
+@PointClass base(fx_volume) = func_fx_volume : "Brush-capable alias of fx_volume for scalable 3D FX volumes (WP-SPRITE-FX)."
+[
+	fx_radius(string) : "X Y Z half-extents of the oriented 3D volume box (default 64 64 64)" : "0 0 0"
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
 @SolidClass color(0 0 0) = func_group : "Used to group brushes together just for editor convenience.  They are turned into normal brushes by the utilities."
 [
 	name(target_source) : "Entity name; other entities target this"
@@ -4725,6 +5113,91 @@ Trigger it to fade it in and/or out"
 	mins(string) : "" : "0 0 -64"
 	maxs(string) : "" : "144 144 64"
 	spawnclass(string) readonly : "" : "idLiquid"
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@PointClass color(51 191 216) = func_mediavolume : "Placed volumetric media field (box, ellipsoid, capsule_x, capsule_z). Inside its outline a placement replaces larger placements unless placement=0."
+[
+	spawnclass(string) readonly : "" : "idMediaVolume"
+	shape(string) : "box, ellipsoid, capsule_x (capx), or capsule_z (capz)" : "box"
+	element(string) : "element decl name (when r_mediaElements 1) or element slot index (-1 = use volume distance/albedo)" : "-1"
+	softness(float) : "vertical blur width in units (default 12)" : 12
+	tail(float) : "units above top over which density thins to 1/e (default 16)" : 16
+	distance(float) : "extinction distance D in units (sigma_t = 5.54 / D; 0 = clearing hole)" : 256
+	albedo(float) : "scattering albedo 0..1 (default 0.9)" : "0.9"
+	fog_penumbra(string) : "a or 'a b' horizontal edge softness fraction 0..1" : "0.3"
+	fog_falloff(string) : "linear, smooth, or exponential" : "smooth"
+	placement(choices) : "1 = replaces larger placements inside outline (default for box/ellipsoid); 0 = additive volume (default for capsules)" =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	radius(float) : "radius in units for ellipsoid/capsule shapes (overrides local cross-section)"
+	half_length(float) : "half length in units along the major axis for capsule_x/capsule_z"
+	size(string) : "x y z full box extents when spawned without brush geometry"
+	top(float) : "world-space Z ceiling of the fog placement"
+	edge_noise(float) : "vertical/side displacement amplitude in units (0 = use top_noise)"
+	edge_scale(float) : "edge noise base cell size in units (default 48)"
+	edge_type(string) : "fbm, worley, perlinworley, or steerable"
+	edge_octaves(integer) : "edge noise octaves 1..8 (default 3)"
+	top_noise(float) : "top surface relief amplitude in units (default 4)"
+	top_noise_scale(float) : "top noise cell size in units (default 96)"
+	top_noise_octaves(integer) : "top noise octaves 1..8 (default 3)"
+	top_noise_drift(float) : "top noise X drift in units/second"
+	start_clear(choices) : "1 = starts cleared until triggered or fogShow()" =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	trigger_time(float) : "seconds over which trigger toggles ramp"
+	trigger_top(float) : "target Z ceiling on trigger"
+	trigger_tail(float) : "target tail on trigger"
+	trigger_distance(float) : "target distance on trigger"
+	trigger_clear(choices) : "1 = trigger toggles clear/show state" =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@PointClass base(func_mediavolume) = func_mediavolume_mist : "Low-lying mist placement backed by element decl 'mist'."
+[
+	element(string) : "element decl name (when r_mediaElements 1) or element slot index (-1 = use volume distance/albedo)" : "mist"
+	distance(float) : "extinction distance D in units (sigma_t = 5.54 / D; 0 = clearing hole)" : 256
+	albedo(float) : "scattering albedo 0..1 (default 0.9)" : "0.89"
+	softness(float) : "vertical blur width in units (default 12)" : 12
+	edge_type(string) : "fbm, worley, perlinworley, or steerable" : "fbm"
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@PointClass base(func_mediavolume) = func_mediavolume_smoke : "Dark billowing smoke volume backed by element decl 'smoke'."
+[
+	element(string) : "element decl name (when r_mediaElements 1) or element slot index (-1 = use volume distance/albedo)" : "smoke"
+	distance(float) : "extinction distance D in units (sigma_t = 5.54 / D; 0 = clearing hole)" : 96
+	albedo(float) : "scattering albedo 0..1 (default 0.9)" : "0.39"
+	softness(float) : "vertical blur width in units (default 12)" : 16
+	edge_type(string) : "fbm, worley, perlinworley, or steerable" : "perlinworley"
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@PointClass base(func_mediavolume) = func_mediavolume_steam : "Additive directional steam capsule plume backed by element decl 'steam'."
+[
+	shape(string) : "box, ellipsoid, capsule_x (capx), or capsule_z (capz)" : "capsule_z"
+	placement(choices) : "1 = replaces larger placements inside outline (default for box/ellipsoid); 0 = additive volume (default for capsules)" : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	element(string) : "element decl name (when r_mediaElements 1) or element slot index (-1 = use volume distance/albedo)" : "steam"
+	distance(float) : "extinction distance D in units (sigma_t = 5.54 / D; 0 = clearing hole)" : 64
+	albedo(float) : "scattering albedo 0..1 (default 0.9)" : "0.96"
+	softness(float) : "vertical blur width in units (default 12)" : 18
+	edge_type(string) : "fbm, worley, perlinworley, or steerable" : "steerable"
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
@@ -5032,6 +5505,13 @@ See duffy/examples/securitycam.map for an example."
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
 
+@PointClass color(76 178 229) = func_sharechunk : "Sharelocked prefab brush chunk in chunk-local coordinates. Parsed into idMapFile::shareChunks; compilers expand placements and compile the chunk model once; the game never spawns it."
+[
+	dmapOnly(string) readonly : "" : "1"
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
 @PointClass color(0 127 204) size(-8 -8 0, 8 8 16) = func_shockwave : "This is an expading sphere that kicks physics object up when the sphere touches them."
 [
 	spawnclass(string) readonly : "" : "idShockwave"
@@ -5109,23 +5589,6 @@ Prefer func_group for unreferenced brush detail. spawnSkipStatics may omit inlin
 		0 : "No"
 		1 : "Yes"
 	]
-	aas_obstacle(choices) : "1 = force AI to treat this static entity as a solid obstacle (overrides arch pass-through guard and registers in AAS Tier 2B)." =
-	[
-		0 : "No"
-		1 : "Yes"
-	]
-	ai_obstacle_tier(string) : "AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)."
-	aas_solid(choices) : "1 = always carve this entity into compile-time AAS solid geometry regardless of radius." =
-	[
-		0 : "No"
-		1 : "Yes"
-	]
-	aas_types(string) : "Space/comma-separated AAS fileExtensions (e.g. aas48 aas96) this prop blocks when specified; empty = all types."
-	noStaticRow(choices) : "1 = keep as a full spawned idStaticEntity even when worldspawn staticPropRows is 1." =
-	[
-		0 : "No"
-		1 : "Yes"
-	]
 	noclipmodel(choices) : "0 by default. Sets whether or not to generate a collision model for an ASE/LWO func_static at level load. (Set to 1 for stuff the player can't interact with. This will save memory.)" : 0 =
 	[
 		0 : "No"
@@ -5144,6 +5607,23 @@ Prefer func_group for unreferenced brush detail. spawnSkipStatics may omit inlin
 		1 : "Yes"
 	]
 	inline(choices) : "If true, turn the model into map geometry at dmap time" =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	aas_obstacle(choices) : "1 = force AI to treat this static entity as a solid obstacle (overrides arch pass-through guard and registers in AAS Tier 2B)." =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	ai_obstacle_tier(string) : "AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)."
+	aas_solid(choices) : "1 = always carve this entity into compile-time AAS solid geometry regardless of radius." =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	aas_types(string) : "Space/comma-separated AAS fileExtensions (e.g. aas48 aas96) this prop blocks when specified; empty = all types."
+	noStaticRow(choices) : "1 = keep as a full spawned idStaticEntity even when worldspawn staticPropRows is 1." =
 	[
 		0 : "No"
 		1 : "Yes"
@@ -5185,6 +5665,42 @@ Prefer func_group for unreferenced brush detail. spawnSkipStatics may omit inlin
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
 
+@PointClass color(255 140 38) size(-16 -16 -16, 16 16 16) = fx_volume : "Placeable, scalable 3D FX volume (WP-SPRITE-FX) driving animated 2D sprite sheets and a linear-HDR 2-slot FX sandwich (Bottom <-> Middle Sprite <-> Top) in the post-Forward+ distortion pass."
+[
+	spawnclass(string) readonly : "" : "idFxVolume"
+	fx_radius(string) : "X Y Z half-extents of the oriented 3D volume box (default 64 64 64)" : "64 64 64"
+	sprite_size(string) : "U V scale multiplier applied to the middle sprite sheet inside the volume (default 1 1)" : "1 1"
+	bottom_size(string) : "U V scale multiplier applied to the bottom FX layer (default 1 1)" : "1 1"
+	top_size(string) : "U V scale multiplier applied to the top FX layer (default 1 1)" : "1 1"
+	material(string) : "Material decl containing fxSprite / fxBottom / fxTop / fxBlend blocks"
+	_color(string) : "RGB color tint mapped to shaderParm0..2"
+	shaderParm0(float) : "Red tint or generic shader parameter 0"
+	shaderParm1(float) : "Green tint or generic shader parameter 1"
+	shaderParm2(float) : "Blue tint or generic shader parameter 2"
+	shaderParm3(float) : "Alpha multiplier (default 1)"
+	shaderParm4(float) : "Frame scrub or generic parameter 4"
+	shaderParm5(float) : "Generic shader parameter 5"
+	shaderParm6(float) : "Generic shader parameter 6"
+	shaderParm7(float) : "Generic shader parameter 7"
+	start_off(choices) : "1 = start hidden until activated by trigger" =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	fx_opacity(float) : "Entity opacity scale multiplier (default 1)"
+	fx_blend(string) : "Override blend mode (add, subtract, overlay, addsub)"
+	fx_top_warps_bottom(float) : "Override top-warps-bottom UV distortion scale"
+	fx_depth_feather(float) : "Override soft depth feather distance in world units"
+	fx_edge_feather(float) : "Override soft normalized edge feather 0..0.5"
+	fx_billboard(choices) : "1 = face camera automatically, 0 = use entity orientation" =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
 @PointClass base(func_shockwave) = harvest_shockwave
 [
 	start_on(string) : "Immediately start expanding if set." : "1"
@@ -5194,6 +5710,47 @@ Prefer func_group for unreferenced brush detail. spawnSkipStatics may omit inlin
 	magnitude(string) : "How hard to kick objects up. (10000)" : "10000"
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@PointClass color(76 216 229) size(-8 -8 -8, 8 8 8) = info_fluid : "Per-map SJ4-B fluid simulation configuration and script query anchor (getFluidVolume, getFluidBodyId, getFluidVolumeFor)."
+[
+	spawnclass(string) readonly : "" : "idInfoFluid"
+	reach(integer) : "Blood/water wash and dilution cell reach radius (default 8)." : 8
+	max_active_cells(integer) : "Hard cap on active moving fluid cells in this map (default 64000)." : 64000
+	film_drying(choices) : "1 = enable thin-film evaporation/drying at 8 Q/s per cell; 0 = disable thin-film drying." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	target(target_destination) : "Optional target func_fluid or volume entity queried by getFluidVolume() / getFluidBodyId()."
+	name(target_source) : "Entity name; other entities target this"
+]
+
+@PointClass color(242 216 63) size(-16 -16 -8, 16 16 24) = info_fluid_goal : "Basin or container-delivery fluid volume puzzle goal (SJ4-C). Fires targets once the required volume of matching liquid accumulates inside its radius or size box."
+[
+	spawnclass(string) readonly : "" : "idInfoFluidGoal"
+	element(string) : "Required liquid element (water, slime, blood, oil, lava), or empty/'any' to accept any liquid."
+	goal_radius(float) : "Half-extent cube radius in Doom units around origin when size is not set (min 8, default 48.0)." : "48.0"
+	target_gal(float) : "Required fluid volume in US gallons to satisfy the goal (default 2.0)." : "2.0"
+	accept_containers(choices) : "1 = count matching liquid held inside intact containers overlapping the goal bounds." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	accept_world_grid(choices) : "1 = count matching free liquid in the 16u world fluid grid overlapping the goal bounds." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	repeatable(choices) : "1 = re-fire targets each time volume drops below threshold and refills; 0 = fire once." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	size(string) : "Optional 'X Y Z' goal sensing box extents centered on origin (overrides goal_radius)."
+	target_q(integer) : "Optional exact required fluid volume in Q units (1 Q = 1/16 u^3; overrides target_gal when set)."
+	target(target_destination) : "Entity to trigger when goal volume is reached."
+	name(target_source) : "Entity name; other entities target this"
 ]
 
 @PointClass color(0 255 0) = info_landing : "Explicit party landing slot, index 0 through 7"
@@ -5292,6 +5849,13 @@ Prefer func_group for unreferenced brush detail. spawnSkipStatics may omit inlin
 	parallax_scale(float) : "Sky view parallax scale (0 = fixed sky camera; 0.001 moves the sky camera 1 unit per 1000 units of player movement)" : 0
 	parallax_origin(string) : "Player-space reference point for the parallax" : "0 0 0"
 	triggered(string) : "This portal sky will be inactive at start, and must be triggered to become active.  All additional portalsky areas must have this flag set."
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@PointClass color(76 229 178) size(-8 -8 -8, 8 8 8) = info_shareplace : "Sharelocked prefab placement record (chunk, origin, rotation). Parsed into idMapFile::sharePlaces; never consumes a game entity or multiplayer ordinal slot."
+[
+	dmapOnly(string) readonly : "" : "1"
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
@@ -6107,10 +6671,21 @@ PDA's contain vidoes, audio, e-mail, and security clearances."
 		1 : "Always"
 		2 : "Never"
 	]
-	fog_albedo(float) : "Froxel fog, a fog light only: the share of its fog that scatters the lights and the ambient, 0 to 1 ( 0 = it scatters nothing, as the fog pass draws it; its glow is fog_emission )" : 0
+	fog_albedo(float) : "Froxel fog, a fog light only: the share of its fog that scatters the lights and the ambient, 0 to 1 ( 0 = it scatters nothing, as the fog pass draws it; its glow is fog_emission ). Without the key the fog light takes the default for fog lights, r_volumetricFogLightAlbedo"
 	fog_emission(float) : "Froxel fog, a fog light only: how strongly its fog glows with the light's colour, 0 to 8 ( 1 = as the fog pass draws it; 0 = it only darkens and scatters )" : 1
 	fog_edge(float) : "Froxel fog, a fog light only: soft sides: over this many units inside its volume's faces the fog thins to nothing, all but the fog plane's face ( an unrotated box's top, a projected light's far face ), which keeps its ramp, 0 to 4,096 ( 0 = hard sides )" : 0
+	mediaShadows(choices) : "Cast volumetric media shadow from froxel fog/smoke onto surfaces and fog" : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
 	emit_glow(choices) : "Glow ( WP-J21 ): 0 = this light's fog and its visual model give no bloom glow" : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	caustics(float) : "Analytical water caustics ( WP-J16 ): > 0 forces this shadowed light to project analytical caustics onto diffuse surfaces even without a caustics water surface (amplitude multiplier 0..3.98)" : 0
+	emit_caustics(choices) : "Analytical water caustics ( WP-J16 ): 0 = this light never projects water caustics even when intersecting a caustics surface" : 1 =
 	[
 		0 : "No"
 		1 : "Yes"
@@ -6134,6 +6709,12 @@ PDA's contain vidoes, audio, e-mail, and security clearances."
 	bloom_spike_falloff(float) : "Star: the fall along the arms, 0 to 1 ( 0 = the plan's short fall; more carries the light further along the arms )" : 0
 	bloom_glow_radius(float) : "Glow: how far the glow spreads round the light, a share of the reach, 0 to 1" : 1
 	bloom_glare(float) : "Glow: a tight bright core within the glow, 0 to 1" : 0
+	lamp_radius(float) : "Lamp radius in units, 0 to 256 ( 0 = a point, as before ): widens the highlight, and unless shadow_softness is set softens the shadow by the lamp's width where the light falls. Keep it below the distance to the nearest surface: a surface inside the radius takes a broad sheen ( never sharper than a point; past a few units of radius only the highlight keeps widening, the shadow's softness having run out as shadow_softness's does ). A lamp costs a little GPU time where the light is drawn per light ( about a sixth of that pass with every light a lamp ). Not on a sun ( see sun_angle ), an ambient, fog or blend light" : 0
+	shadow_softness(float) : "Shadow softness, 0.4 to 4 ( 1 = the usual edge, 2 = twice the edge the light has at that distance ). Without the key the softness follows lamp_radius ( on a sun, sun_angle ), or is 1 when that is 0. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail; on a local light the softness runs out with distance ( up to 4 times near the light, 2 times at a middle distance, none far away ), on a sun every cascade is drawn smaller alike. Not on an ambient, fog or blend light"
+	sun_angle(float) : "A sun only: the sun's angular diameter in degrees, 0 to 30 ( 0 = a point, as before; the real sun is about 0.53 ). Widens the sun's highlight ( at 0.53 visible only on near-mirror surfaces ) and, unless shadow_softness is set, softens its shadow ( about twice at 1.5 degrees, 4 times, the most, from about 3; above that only the highlight widens; the real sun's 0.53 leaves the shadow as it is )" : 0
+	bounce_set(string) : "The light's bounce in the baked light grid, for lights that change: 0 = baked in with the still lights, 1 = baked apart and added back at its strength of the moment ( it fades, flickers or goes out with the light ), any other word = baked apart with every light that has the same word ( a bank one switch turns off ). Without the key a light that flickers, pulses with a sound, starts off, can be broken or is the target of another entity is baked apart by itself, lamps that flicker alike together; a light bound to a moving or rotating entity, or one under 96 units of radius or 0.1 of effective colour, stays baked in (hanging swinglights and static-bound fixtures stay dynamic). Takes effect at the next light-grid bake"
+	sun_azimuth(float) : "A parallel light ( a sun ) only: the compass direction to the sun in degrees, turning from +X ( 0 ) towards +Y ( 90 ), as a yaw; -X is 180 and -Y is 270. With sun_elevation it gives the direction to the sun and wins over light_center. If only sun_elevation is set the azimuth is 0. Leave both keys off to aim the sun with light_center. Ignored on a light that is not parallel"
+	sun_elevation(float) : "A parallel light ( a sun ) only: the height of the sun above the horizon in degrees, -90 to 90: 0 = on the horizon in the sun_azimuth direction, 90 = straight overhead ( +Z ), below 0 = shining up from beneath. With sun_azimuth it gives the direction to the sun and wins over light_center. If only sun_azimuth is set the elevation is 45. Ignored on a light that is not parallel"
 	noshadows(choices) : "The light casts no shadows" : 0 =
 	[
 		0 : "No"
@@ -6144,7 +6725,7 @@ PDA's contain vidoes, audio, e-mail, and security clearances."
 		0 : "No"
 		1 : "Yes"
 	]
-	emitter(choices) : "Shade from the lamp with a falloff curve instead of the light textures; texture, style and the spot vectors are then ignored" : 0 =
+	emitter(choices) : "Shade from the lamp with a falloff curve instead of the light textures; texture, style and the spot vectors are then ignored, except as emit_texture says" : 0 =
 	[
 		0 : "No"
 		1 : "Yes"
@@ -6160,7 +6741,7 @@ PDA's contain vidoes, audio, e-mail, and security clearances."
 		0 : "No"
 		1 : "Yes"
 	]
-	emit_falloff(choices) : "Emitter falloff curve from the bulb out to the range; a sun has none" : "invsquare_clamped" =
+	emit_falloff(choices) : "Emitter falloff curve from the bulb out to the range; a sun has none" : "invsquare" =
 	[
 		"invsquare" : "Inverse square (unbounded)"
 		"linear" : "Linear"
@@ -6170,7 +6751,7 @@ PDA's contain vidoes, audio, e-mail, and security clearances."
 	]
 	emit_size(float) : "World units, at least 1: the distance over which the curve falls" : 96
 	emit_start(float) : "World units, at least 0: full strength up to this distance from the bulb; at most the range minus 1" : 0
-	emit_clamp(choices) : "Clamp the falloff to 0..1 like a light texture; off lets it reach 64 near the bulb" : 1 =
+	emit_clamp(choices) : "Clamp the falloff to 0..1 like a light texture; off lets it reach 64 near the bulb" : 0 =
 	[
 		0 : "No"
 		1 : "Yes"
@@ -6211,6 +6792,12 @@ PDA's contain vidoes, audio, e-mail, and security clearances."
 	emit_effect_speed(float) : "Effect speed, 0 to 100" : 1
 	emit_effect_amount(float) : "Effect amount, 0 to 1; 0 is a steady light" : 1
 	emit_effect_phase(float) : "Effect phase, used modulo 1" : 0
+	emit_texture(choices) : "What the emitter takes from its texture: 0 = nothing ( its own colour ), 1 = the texture's colour ( flicker tables, sound, a broken stage, setShader ) through the falloff curve, 2 = drawn exactly as the texture light it is ( picture, frustum, turning matrix ): then the spot vectors, light_center and parallel are read and the curve, shape and pattern keys are not. A fog, blend or ambient texture is refused. Ignored without emitter 1" : 0 =
+	[
+		0 : "Its own colour"
+		1 : "The texture's colour"
+		2 : "The texture light's picture"
+	]
 ]
 
 @PointClass base(monster_zombie_maint) = mg_elite
@@ -9767,6 +10354,37 @@ Use it to place all kinds of models"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
 
+@PointClass base(func_fluid_container) color(89 242 63) size(-6 -6 0, 6 6 12) model({ "path": "_tb/models/mapobjects/lab/bottle1/bottle1.obj" }) = moveable_acid_flask : "Sealed fragile 1-gallon acid/slime glass flask (90% full). Shatters on weapon fire or hard impact, splashing corrosive acid onto actors and the world fluid grid."
+[
+	model(string) : "" : "models/mapobjects/lab/bottle1/bottle1.lwo"
+	element(string) : "Contained liquid element: water, slime, blood, oil, or lava (default water)." : "slime"
+	capacity_gal(float) : "Container liquid capacity in US gallons (1 gal = 231 u^3 = 3696 Q; default 4.0)." : "1.0"
+	initial_fill_pct(float) : "Initial liquid fill fraction in [0..1] on spawn (default 0.75)." : "0.90"
+	empty_mass(float) : "Dry container shell mass in pounds (lb, >= 0.5; default 5.0). Contained fluid mass is added dynamically." : "2.0"
+	rim_radius(float) : "Container mouth/interior radius in Doom units (>= 2.0; default 8.0)." : "4.5"
+	rim_height(float) : "Container interior height from local_bottom_z to spill rim in Doom units (>= 4.0; default 14.0)." : "9.0"
+	open_top(choices) : "1 = open mouth allowing tilt/slosh rim overflow, pool dipping, and overhead stream catching; 0 = sealed vessel." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	hollow_compound(choices) : "1 = build 5-part hollow Jolt compound collider (bottom plate + 4 side walls) when open_top=1." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	breakable(choices) : "1 = fragile glass container that shatters on weapon damage or high-speed impact, releasing its fluid payload." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	glass_health(integer) : "Hit points when breakable=1 (default 15)." : 8
+	health(string) : "" : "8"
+	impact_shatter_speed(float) : "Collision normal speed in u/s that shatters the container when breakable=1 (default 260.0)." : "200.0"
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
 @PointClass base(ammo_belt_small) model({ "path": "_tb/models/items/belt_ammo/d3xp_belt_lo.obj" }) = moveable_ammo_belt_small
 [
 	spawnclass(string) readonly : "" : "idMoveableItem"
@@ -10334,7 +10952,7 @@ model for collision detection. Such a collision model is specified with the
 		0 : "No"
 		1 : "Yes"
 	]
-	notpushable(choices) : "Do not allow to be pushed." : 0 =
+	notPushable(choices) : "Do not allow to be pushed." : 0 =
 	[
 		0 : "No"
 		1 : "Yes"
@@ -11450,6 +12068,13 @@ Only add model, model_detonate or model_burn or health to override defaults"
 	def_damage(string) : "" : "damage_moveable_player"
 	monster_damage(string) : "" : "damage_moveable_small"
 	damageWhenActive(string) : "Only damage when active ( currently for the vagary and influence stuff )" : "1"
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@PointClass base(func_fluid_container) color(51 165 229) size(-10 -10 0, 10 10 16) model({ "path": "_tb/models/mapobjects/washroom/mopbucket.obj" }) = moveable_fluid_container : "Point-entity moveable sloshing liquid container with a visual model (SJ4-C). Carry, tilt to pour ballistic spill parcels, or dip into pools/streams to refill."
+[
+	model(string) : "" : "models/mapobjects/washroom/mopbucket.lwo"
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
@@ -12653,6 +13278,29 @@ Only add model, model_detonate or model_burn or health to override defaults"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
 
+@PointClass base(moveable_fluid_container) color(114 89 51) size(-8 -8 0, 8 8 16) model({ "path": "_tb/models/mapobjects/cannister/cannister.obj" }) = moveable_oil_can : "Open-top 2-gallon flammable oil canister (85% full). Spills ignitable oil trails when tipped or knocked over."
+[
+	model(string) : "" : "models/mapobjects/cannister/cannister.ase"
+	element(string) : "Contained liquid element: water, slime, blood, oil, or lava (default water)." : "oil"
+	capacity_gal(float) : "Container liquid capacity in US gallons (1 gal = 231 u^3 = 3696 Q; default 4.0)." : "2.0"
+	initial_fill_pct(float) : "Initial liquid fill fraction in [0..1] on spawn (default 0.75)." : "0.85"
+	empty_mass(float) : "Dry container shell mass in pounds (lb, >= 0.5; default 5.0). Contained fluid mass is added dynamically." : "3.5"
+	rim_radius(float) : "Container mouth/interior radius in Doom units (>= 2.0; default 8.0)." : "6.0"
+	rim_height(float) : "Container interior height from local_bottom_z to spill rim in Doom units (>= 4.0; default 14.0)." : "14.0"
+	open_top(choices) : "1 = open mouth allowing tilt/slosh rim overflow, pool dipping, and overhead stream catching; 0 = sealed vessel." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	hollow_compound(choices) : "1 = build 5-part hollow Jolt compound collider (bottom plate + 4 side walls) when open_top=1." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
 @PointClass base(moveable_base_fixed) model({ "path": "_tb/models/mapobjects/filler/paperwad1.obj" }) = moveable_paperwad
 [
 	model(string) : "" : "models/mapobjects/filler/paperwad1.lwo"
@@ -12961,6 +13609,29 @@ Only add model, model_detonate or model_burn or health to override defaults"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
 
+@PointClass base(moveable_fluid_container) color(51 165 255) size(-10 -10 0, 10 10 16) model({ "path": "_tb/models/mapobjects/washroom/mopbucket.obj" }) = moveable_water_bucket : "Open-top 4-gallon water bucket (80% full) for dousing oil fires, conducting electric shock, or satisfying fluid weight/volume puzzles."
+[
+	model(string) : "" : "models/mapobjects/washroom/mopbucket.lwo"
+	element(string) : "Contained liquid element: water, slime, blood, oil, or lava (default water)." : "water"
+	capacity_gal(float) : "Container liquid capacity in US gallons (1 gal = 231 u^3 = 3696 Q; default 4.0)." : "4.0"
+	initial_fill_pct(float) : "Initial liquid fill fraction in [0..1] on spawn (default 0.75)." : "0.80"
+	empty_mass(float) : "Dry container shell mass in pounds (lb, >= 0.5; default 5.0). Contained fluid mass is added dynamically." : "5.0"
+	rim_radius(float) : "Container mouth/interior radius in Doom units (>= 2.0; default 8.0)." : "9.0"
+	rim_height(float) : "Container interior height from local_bottom_z to spill rim in Doom units (>= 4.0; default 14.0)." : "14.0"
+	open_top(choices) : "1 = open mouth allowing tilt/slosh rim overflow, pool dipping, and overhead stream catching; 0 = sealed vessel." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	hollow_compound(choices) : "1 = build 5-part hollow Jolt compound collider (bottom plate + 4 side walls) when open_top=1." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
 @PointClass base(moveable_base) model({ "path": "_tb/models/mapobjects/filler/monkeywrench.obj" }) = moveable_wrench
 [
 	model(string) : "" : "models/mapobjects/filler/monkeywrench.lwo"
@@ -13183,7 +13854,7 @@ Only add model, model_detonate or model_burn or health to override defaults"
 [
 	gui(string) : "" : "guis/screens/cpu_one.gui"
 	pda_name(string) : "" : "alphalabs1_krietman"
-	notpushable(string) : "" : "1"
+	notPushable(string) : "" : "1"
 	joint(string) : "" : "RHANDCONNECTOR"
 	angles(string) : "" : "0 93 90"
 	name(target_source) : "Entity name; other entities target this"
@@ -13194,7 +13865,7 @@ Only add model, model_detonate or model_burn or health to override defaults"
 [
 	gui(string) : "" : "guis/screens/cpu_one.gui"
 	pda_name(string) : "" : "alphalabs4_kaczynski"
-	notpushable(string) : "" : "1"
+	notPushable(string) : "" : "1"
 	joint(string) : "" : "RHANDCONNECTOR"
 	angles(string) : "" : "0 93 90"
 	name(target_source) : "Entity name; other entities target this"
@@ -13205,7 +13876,7 @@ Only add model, model_detonate or model_burn or health to override defaults"
 [
 	gui(string) : "" : "guis/pda/pda_npc.gui"
 	pda_name(string) : "" : "erebus4_ron"
-	notpushable(string) : "" : "1"
+	notPushable(string) : "" : "1"
 	joint(string) : "" : "RHANDCONNECTOR"
 	angles(string) : "" : "0 93 90"
 	inv_name(string) : "This name is used on trigger requires. It does not need to match the name as defined in the .pda file" : "Ron's PDA"
@@ -13217,7 +13888,7 @@ Only add model, model_detonate or model_burn or health to override defaults"
 [
 	gui(string) : "" : "guis/pda/tablet_npc.gui"
 	pda_name(string) : "" : "marscity2_duncan"
-	notpushable(string) : "" : "1"
+	notPushable(string) : "" : "1"
 	joint(string) : "" : "RHANDCONNECTOR"
 	angles(string) : "" : "0 93 90"
 	name(target_source) : "Entity name; other entities target this"
@@ -13228,7 +13899,7 @@ Only add model, model_detonate or model_burn or health to override defaults"
 [
 	gui(string) : "" : "guis/pda/pda_npc.gui"
 	pda_name(string) : "" : "marscity2_duncan"
-	notpushable(string) : "" : "1"
+	notPushable(string) : "" : "1"
 	joint(string) : "" : "RHANDCONNECTOR"
 	angles(string) : "" : "0 93 90"
 	name(target_source) : "Entity name; other entities target this"
@@ -13239,7 +13910,7 @@ Only add model, model_detonate or model_burn or health to override defaults"
 [
 	gui(string) : "" : "guis/pda/pda_npc.gui"
 	pda_name(string) : "" : "marscity2_duncan"
-	notpushable(string) : "" : "1"
+	notPushable(string) : "" : "1"
 	joint(string) : "" : "RHANDCONNECTOR"
 	angles(string) : "" : "0 93 90"
 	name(target_source) : "Entity name; other entities target this"
@@ -13250,7 +13921,7 @@ Only add model, model_detonate or model_burn or health to override defaults"
 [
 	gui(string) : "" : "guis/pda/pda_npc.gui"
 	pda_name(string) : "" : "marscity2_duncan"
-	notpushable(string) : "" : "1"
+	notPushable(string) : "" : "1"
 	joint(string) : "" : "RHANDCONNECTOR"
 	angles(string) : "" : "0 93 90"
 	name(target_source) : "Entity name; other entities target this"
@@ -13261,7 +13932,7 @@ Only add model, model_detonate or model_burn or health to override defaults"
 [
 	gui(string) : "" : "guis/marscity/reception.gui"
 	pda_name(string) : "" : "alphalabs1_krietman"
-	notpushable(string) : "" : "1"
+	notPushable(string) : "" : "1"
 	joint(string) : "" : "RHANDCONNECTOR"
 	angles(string) : "" : "0 93 90"
 	name(target_source) : "Entity name; other entities target this"
@@ -13272,7 +13943,7 @@ Only add model, model_detonate or model_burn or health to override defaults"
 [
 	gui(string) : "" : "guis/pda/tablet_npc.gui"
 	pda_name(string) : "" : "marscity2_duncan"
-	notpushable(string) : "" : "1"
+	notPushable(string) : "" : "1"
 	joint(string) : "" : "RHANDCONNECTOR"
 	angles(string) : "" : "0 93 90"
 	name(target_source) : "Entity name; other entities target this"
@@ -13283,7 +13954,7 @@ Only add model, model_detonate or model_burn or health to override defaults"
 [
 	gui(string) : "" : "guis/pda/tablet_npc.gui"
 	pda_name(string) : "" : "marscity2_duncan"
-	notpushable(string) : "" : "1"
+	notPushable(string) : "" : "1"
 	joint(string) : "" : "RHANDCONNECTOR"
 	angles(string) : "" : "0 93 90"
 	name(target_source) : "Entity name; other entities target this"
@@ -13294,7 +13965,7 @@ Only add model, model_detonate or model_burn or health to override defaults"
 [
 	gui(string) : "" : "guis/mc_underground/safety_bridge2.gui"
 	pda_name(string) : "" : "mcunderground_young"
-	notpushable(string) : "" : "1"
+	notPushable(string) : "" : "1"
 	joint(string) : "" : "RHANDCONNECTOR"
 	angles(string) : "" : "0 93 90"
 	name(target_source) : "Entity name; other entities target this"
@@ -13305,7 +13976,7 @@ Only add model, model_detonate or model_burn or health to override defaults"
 [
 	gui(string) : "" : "guis/mc_underground/machine1.gui"
 	pda_name(string) : "" : "mcunderground_ryan"
-	notpushable(string) : "" : "1"
+	notPushable(string) : "" : "1"
 	joint(string) : "" : "RHANDCONNECTOR"
 	angles(string) : "" : "0 93 90"
 	name(target_source) : "Entity name; other entities target this"
@@ -15548,7 +16219,7 @@ Use keyval, keyval1, keyval2, etc.. for multiples."
 	ammoRequired(string) : "" : "0"
 	clipSize(string) : "" : "0"
 	mtr_flashShader(string) : "" : "lights/flashlight5"
-	flashColor(string) : "" : "1 1 1"
+	flashColor(string) : "" : "0.65 0.65 0.65"
 	flashTime(string) : "" : "0.016"
 	flashRadius(string) : "" : "400"
 	silent_fire(string) : "" : "1"
@@ -15635,7 +16306,7 @@ Use keyval, keyval1, keyval2, etc.. for multiples."
 	ammoRequired(string) : "" : "0"
 	clipSize(string) : "" : "0"
 	mtr_flashShader(string) : "" : "lights/flashlight5"
-	flashColor(string) : "" : "1 1 1"
+	flashColor(string) : "" : "0.65 0.65 0.65"
 	flashTime(string) : "" : "0.016"
 	flashRadius(string) : "" : "400"
 	silent_fire(string) : "" : "1"

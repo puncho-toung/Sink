@@ -1570,7 +1570,7 @@ static idMapFile* CM_FoldedTerrainMap( const idMapFile* mapFile, idStr& refusal 
 			mapEnt->MovePrimitivesTo( folded->GetEntity( 0 ) );
 		}
 		else if( mapEnt->GetNumPrimitives() > 0 &&
-				 ( idDeclEntityDef::IsMapOnlyClass( classname ) || idDeclEntityDef::IsDestructClass( classname ) ) )
+				 ( idDeclEntityDef::IsMapOnlyClass( classname ) || idDeclEntityDef::IsDestructClass( classname ) || idDeclEntityDef::IsFluidBrushClass( classname ) ) )
 		{
 			mapEnt->RemovePrimitiveData();
 		}
@@ -1635,10 +1635,14 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 		for( i = 0; i < sourceMap->GetNumEntities(); i++ )
 		{
 			mapEnt = sourceMap->GetEntity( i );
-			// SJ4-A (R1-m10): func_destruct (and spawnclass idFuncDestruct defs) builds its own runtime clip/compound shapes from DSTR, matching dmap.
-			if( i > 0 && idDeclEntityDef::IsDestructClass( mapEnt->epairs.GetString( "classname" ) ) )
+			// SJ4-A (R1-m10) / SJ4-B: func_destruct builds its own runtime clip/compound shapes from DSTR, and func_fluid* seed brushes have no solid _CM_ model, matching dmap.
+			if( i > 0 )
 			{
-				continue;
+				const char* classname = mapEnt->epairs.GetString( "classname" );
+				if( idDeclEntityDef::IsDestructClass( classname ) || idDeclEntityDef::IsFluidBrushClass( classname ) )
+				{
+					continue;
+				}
 			}
 			//puncho start - R1.3: point entities consume no slot; refuse a real model before storing into the trace slot
 			cm_model_t* model = CollisionModelForMapEntity( mapEnt );

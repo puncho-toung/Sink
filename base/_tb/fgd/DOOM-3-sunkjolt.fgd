@@ -1,0 +1,569 @@
+// SunkJolt SJ4 (DX1) Modular TrenchBroom Game Definition File (.fgd)
+// Covers SJ4-A Voronoi Breakable Containment, SJ4-B Interactive Layered Fluids,
+// and SJ4-C Handheld Sloshing Containers & Fluid Puzzle Triggers.
+// Can be loaded standalone or pulled in via @include "DOOM-3-sunkjolt.fgd".
+
+// ===========================================================================
+// SJ4-A: Voronoi Breakable Containment Walls, Glass & Dynamic Vessels
+// ===========================================================================
+
+@SolidClass color(216 114 38) = func_destruct : "Multi-piece Voronoi breakable containment wall, dam, window, or dynamic rigid vessel (SJ4-A). Cooks DSTR convex hulls and interior cut surfaces at dmap or map load and unseals SJ4-B fluid apertures as pieces break."
+[
+	spawnclass(string) readonly : "" : "idFuncDestruct"
+	health(integer) : "Structural health (break_mode=all) or default per-piece structural health (break_mode=supported)." : 40
+	min_damage(integer) : "Minimum single-hit damage gate required to damage or fracture pieces." : 10
+	chunk_health(integer) : "Health of detached rigid chunk entities after breaking free." : 40
+	chunk_decay(float) : "Health drained per second from detached rigid chunks; 0 disables decay." : 0
+	light_volume_u3(float) : "Piece volume threshold in cubic units below which detached pieces spawn as lightweight M4-B debris shards instead of rigid chunk entities." : 512
+	break_mode(choices) : "Fracture mode: all shatters unanchored pieces at 0 structural health; supported breaks hit pieces and collapses unsupported spans via 128-bit connectivity BFS." : "all" =
+	[
+		"all" : "All (shatter unanchored pieces at 0 structural health)"
+		"supported" : "Supported (per-piece break + 128-bit connectivity collapse)"
+	]
+	piece_count(integer) : "Target Voronoi fracture piece count across the brush volume (1..128, default 12)."
+	fracture_seed(integer) : "Deterministic SplitMix64 PRNG seed for Voronoi fracture cell placement." : 1
+	voronoi(choices) : "Partition brushes with 3D Voronoi fracture cells (0 treats each authored brush as a single piece)." : 1 =
+	[
+		0 : "No (1 piece per brush)"
+		1 : "Yes (3D Voronoi fracture)"
+	]
+	mass(float) : "Explicit total mass in pounds (lb); overrides volume-derived material density when > 0."
+	mass_kg(float) : "Explicit total mass in kilograms (kg); overrides volume-derived material density when > 0."
+	density(float) : "Relative density override (water = 1.0); on map brushes, derived from surface material (masonry 1.8, glass 2.4, wood 0.65) unless set on the entity." : "0.5"
+	friction(float) : "Contact friction in [0..1] for dynamic vessels and detached chunks." : "0.4"
+	friction_static(float) : "Optional static contact friction override in [0..1]."
+	friction_kinetic(float) : "Optional kinetic contact friction override in [0..1]."
+	bouncyness(float) : "Contact restitution / bounce factor in [0..1]." : "0.1"
+	anchor_sides(choices) : "Fixed anchor sides (you may also type a comma/space list of bottom, top, sides, x_ends, y_ends; empty auto-anchors pieces touching worldspawn)." =
+	[
+		"" : "Auto (worldspawn contact)"
+		"none" : "None (unanchored)"
+		"bottom" : "Bottom"
+		"top" : "Top"
+		"sides" : "All Lateral Sides (x_ends + y_ends)"
+		"x_ends" : "X Ends (-X and +X)"
+		"y_ends" : "Y Ends (-Y and +Y)"
+		"bottom, sides" : "Bottom + All Sides"
+	]
+	dynamic_vessel(choices) : "Simulate intact object as a dynamic rigid body / breakable fluid vessel instead of a static multi-clip wall." : 0 =
+	[
+		0 : "No (static multi-clip wall)"
+		1 : "Yes (dynamic rigid vessel)"
+	]
+	require_support(choices) : "Collapse all remaining pieces in break_mode=supported when no fixed anchor remains." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	remove_on_break(choices) : "Remove parent entity once all pieces detach and all light shards expire." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	fluid_seal(choices) : "Intact pieces seal SJ4-B fluid grid apertures until broken." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	fluid_element(choices) : "Sealed liquid element index released as pieces fracture." : -1 =
+	[
+		-1 : "None (-1)"
+		0 : "Water (0)"
+		1 : "Slime / Acid (1)"
+		2 : "Blood (2)"
+		3 : "Oil (3)"
+		4 : "Lava (4)"
+	]
+	sealed_volume_q(integer) : "Total sealed fluid volume in Q units (1 Q = 1/16 u^3, 1 US gal = 3696 Q) released across pieces as they fracture." : 0
+	wall_thickness(float) : "Wall thickness in units for procedural hollow box/vessel cooking when spawned without map brushes (0 = solid box)." : 0
+	open_top(choices) : "Omit top cap on procedural hollow vessel." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	size(string) : "X Y Z full extents for procedural box/vessel cooking when spawned without map brushes."
+	vessel_bounds(string) : "minX minY minZ maxX maxY maxZ local bounds for procedural vessel cooking."
+	break_velocity(float) : "Impact normal speed in u/s above which a dynamic_vessel fractures on collision." : 180
+	cut_material(string) : "Material applied to interior Voronoi fracture cut faces (defaults to exterior brush material)."
+	material(string) : "Exterior material used when procedurally cooking a box/vessel without map brushes."
+	physics_material(string) : "Optional material decl override for piece collision models."
+	nodrop(choices) : "Start dynamic_vessel at rest instead of activating gravity immediately on spawn." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger when completely broken; target1..targetN also link"
+]
+
+@SolidClass base(func_destruct) color(178 132 89) = func_destruct_masonry : "Breakable stone/masonry dam or wall preset using support-graph collapse (break_mode=supported). Detached stone chunks have 1.8x water density and sink."
+[
+	break_mode(choices) : "Fracture mode: supported breaks hit pieces and collapses unsupported spans." : "supported" =
+	[
+		"all" : "All (shatter unanchored pieces at 0 structural health)"
+		"supported" : "Supported (per-piece break + 128-bit connectivity collapse)"
+	]
+	health(integer) : "Per-piece structural health." : 60
+	chunk_health(integer) : "Health of detached rigid stone chunks." : 80
+	piece_count(integer) : "Target Voronoi fracture piece count across the brush volume (1..128)." : 12
+]
+
+@SolidClass base(func_destruct) color(140 216 242) = func_destruct_glass : "Fragile breakable containment glass pane preset that shatters on low damage into lightweight glass shards."
+[
+	break_mode(choices) : "Fracture mode." : "all" =
+	[
+		"all" : "All (shatter unanchored pieces at 0 structural health)"
+		"supported" : "Supported (per-piece break + 128-bit connectivity collapse)"
+	]
+	health(integer) : "Structural health." : 15
+	min_damage(integer) : "Minimum single-hit damage gate." : 5
+	chunk_health(integer) : "Health of detached chunks." : 10
+	light_volume_u3(float) : "Piece volume threshold in cubic units for lightweight M4-B glass shards." : 1024
+	piece_count(integer) : "Target Voronoi fracture piece count across the glass pane." : 10
+]
+
+@SolidClass base(func_destruct) color(229 165 51) = func_destruct_vessel : "Unanchored dynamic rigid breakable vessel filled with 15 gallons (55440 Q) of sealed slime/acid that bursts on weapon fire or hard collision."
+[
+	dynamic_vessel(choices) : "Simulate intact object as a dynamic rigid vessel." : 1 =
+	[
+		0 : "No (static multi-clip wall)"
+		1 : "Yes (dynamic rigid vessel)"
+	]
+	anchor_sides(choices) : "Fixed anchor sides." : "none" =
+	[
+		"" : "Auto (worldspawn contact)"
+		"none" : "None (unanchored)"
+		"bottom" : "Bottom"
+		"top" : "Top"
+		"sides" : "All Lateral Sides (x_ends + y_ends)"
+		"x_ends" : "X Ends (-X and +X)"
+		"y_ends" : "Y Ends (-Y and +Y)"
+		"bottom, sides" : "Bottom + All Sides"
+	]
+	health(integer) : "Structural health." : 35
+	min_damage(integer) : "Minimum single-hit damage gate." : 8
+	fluid_element(choices) : "Sealed liquid element index released on fracture." : 1 =
+	[
+		-1 : "None (-1)"
+		0 : "Water (0)"
+		1 : "Slime / Acid (1)"
+		2 : "Blood (2)"
+		3 : "Oil (3)"
+		4 : "Lava (4)"
+	]
+	sealed_volume_q(integer) : "Total sealed fluid volume in Q units (55440 Q = 15 US gal)." : 55440
+	piece_count(integer) : "Target Voronoi fracture piece count." : 10
+]
+
+// ===========================================================================
+// SJ4-B: Interactive Layered Liquids, Sources, Drains & Map Configuration
+// ===========================================================================
+
+@SolidClass color(38 140 242) = func_fluid : "Brush-seeded interactive 16u height-field liquid pool volume (SJ4-B). Seed brushes are excluded from static .bproc/.cm geometry and injected into the layered fluid grid at map load."
+[
+	spawnclass(string) readonly : "" : "idFuncFluid"
+	element(choices) : "Liquid element seeded into the 16u height-field fluid grid." : "water" =
+	[
+		"water" : "Water (conductive, douses oil fire)"
+		"slime" : "Slime / Acid (corrosive, conductive)"
+		"blood" : "Blood (conductive, stains, washes in water)"
+		"oil" : "Oil (flammable, floats on water)"
+		"lava" : "Lava (molten Bingham plastic, 900 C)"
+	]
+	fill(choices) : "Seed fill mode: brush fills the convex brush hull(s); level fills only up to world-space Z = level." : "brush" =
+	[
+		"brush" : "Brush Hulls (full brush volume)"
+		"level" : "Z Level Plane (fill up to world Z = level)"
+	]
+	level(float) : "World-space Z surface ceiling when fill='level'." : 0
+	temperature(float) : "Initial liquid temperature in degrees Celsius." : 20
+	burning(choices) : "Start flammable liquid pool burning on map load." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	ignite_on_activate(choices) : "Triggering/activating this entity applies a fire stimulus across its fluid bounds." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	activate_inject_u3(float) : "Cubic Doom units of element injected at pool center each time this entity is triggered (0 = none)." : 0
+	size(string) : "X Y Z fallback box extents around origin when spawned without map brushes."
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@SolidClass base(func_fluid) color(38 153 255) = func_fluid_water : "Brush-seeded interactive water pool volume (density 1.0, conductive, douses oil fires into scalding steam)."
+[
+	element(choices) : "Liquid element." : "water" =
+	[
+		"water" : "Water (conductive, douses oil fire)"
+		"slime" : "Slime / Acid (corrosive, conductive)"
+		"blood" : "Blood (conductive, stains, washes in water)"
+		"oil" : "Oil (flammable, floats on water)"
+		"lava" : "Lava (molten Bingham plastic, 900 C)"
+	]
+]
+
+@SolidClass base(func_fluid) color(63 229 51) = func_fluid_slime : "Brush-seeded interactive corrosive slime/acid pool volume (conductive, contact acid DPS, emits toxic gas reactions)."
+[
+	element(choices) : "Liquid element." : "slime" =
+	[
+		"water" : "Water (conductive, douses oil fire)"
+		"slime" : "Slime / Acid (corrosive, conductive)"
+		"blood" : "Blood (conductive, stains, washes in water)"
+		"oil" : "Oil (flammable, floats on water)"
+		"lava" : "Lava (molten Bingham plastic, 900 C)"
+	]
+]
+
+@SolidClass base(func_fluid) color(71 61 45) = func_fluid_oil : "Brush-seeded interactive flammable crude oil pool volume (floats above water, ignites on fire/spark/trigger)."
+[
+	element(choices) : "Liquid element." : "oil" =
+	[
+		"water" : "Water (conductive, douses oil fire)"
+		"slime" : "Slime / Acid (corrosive, conductive)"
+		"blood" : "Blood (conductive, stains, washes in water)"
+		"oil" : "Oil (flammable, floats on water)"
+		"lava" : "Lava (molten Bingham plastic, 900 C)"
+	]
+	ignite_on_activate(choices) : "Triggering/activating this entity applies a fire stimulus across its fluid bounds." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+]
+
+@SolidClass base(func_fluid) color(255 89 12) = func_fluid_lava : "Brush-seeded interactive molten lava pool volume (high viscosity Bingham plastic, 900 C, ignites fuel and boils water)."
+[
+	element(choices) : "Liquid element." : "lava" =
+	[
+		"water" : "Water (conductive, douses oil fire)"
+		"slime" : "Slime / Acid (corrosive, conductive)"
+		"blood" : "Blood (conductive, stains, washes in water)"
+		"oil" : "Oil (flammable, floats on water)"
+		"lava" : "Lava (molten Bingham plastic, 900 C)"
+	]
+	temperature(float) : "Initial liquid temperature in degrees Celsius." : 900
+]
+
+@SolidClass base(func_fluid) color(191 25 30) = func_fluid_blood : "Brush-seeded interactive blood pool volume (conductive, stains actors, washes/dilutes in water)."
+[
+	element(choices) : "Liquid element." : "blood" =
+	[
+		"water" : "Water (conductive, douses oil fire)"
+		"slime" : "Slime / Acid (corrosive, conductive)"
+		"blood" : "Blood (conductive, stains, washes in water)"
+		"oil" : "Oil (flammable, floats on water)"
+		"lava" : "Lava (molten Bingham plastic, 900 C)"
+	]
+]
+
+@PointClass color(51 204 255) size(-8 -8 -8, 8 8 8) = func_fluid_source : "Continuous point liquid emitter / faucet (SJ4-B). Fills open containers underneath or injects into the 16u world fluid grid; triggering toggles emission on/off."
+[
+	spawnclass(string) readonly : "" : "idFuncFluidSource"
+	element(choices) : "Emitted liquid element." : "water" =
+	[
+		"water" : "Water"
+		"slime" : "Slime / Acid"
+		"blood" : "Blood"
+		"oil" : "Oil"
+		"lava" : "Lava"
+	]
+	rate_u3_s(float) : "Volume flow rate in cubic Doom units per second (4096 = one 16u cube per second)." : 4096
+	rate_gpm(float) : "Optional flow rate in US gallons per minute (overrides rate_u3_s when set)."
+	rate_q_s(float) : "Optional exact flow rate in Q units per second (1 Q = 1/16 u^3; overrides rate_gpm and rate_u3_s when set)."
+	velocity(string) : "Initial injection velocity vector 'vx vy vz' in u/s." : "0 0 0"
+	start_on(choices) : "Emit immediately on map start (0 = wait until triggered)." : 1 =
+	[
+		0 : "No (start off)"
+		1 : "Yes (start on)"
+	]
+	max_volume_u3(float) : "Maximum total cubic units emitted before automatically shutting off (0 = unlimited)." : 0
+	body_id(integer) : "Optional preferred connected fluid body ID [1..65535] (0 = automatic)." : 0
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@PointClass color(25 89 140) size(-8 -8 -8, 8 8 8) = func_fluid_drain : "Continuous point liquid sump / drain (SJ4-B). Removes matching fluid within drain_radius (or size box) up to the configured flow rate; triggering toggles draining on/off."
+[
+	spawnclass(string) readonly : "" : "idFuncFluidDrain"
+	element(choices) : "Element to drain ('any' drains all liquid elements)." : "any" =
+	[
+		"any" : "Any Liquid Element"
+		"water" : "Water Only"
+		"slime" : "Slime / Acid Only"
+		"blood" : "Blood Only"
+		"oil" : "Oil Only"
+		"lava" : "Lava Only"
+	]
+	rate_u3_s(float) : "Maximum drain rate in cubic Doom units per second." : 8192
+	rate_gpm(float) : "Optional drain rate in US gallons per minute (overrides rate_u3_s when set)."
+	rate_q_s(float) : "Optional exact drain rate in Q units per second (overrides rate_gpm and rate_u3_s when set)."
+	drain_radius(float) : "Half-extent radius in Doom units around origin when size is not set (min 8)." : 64
+	size(string) : "Optional 'X Y Z' local drain box extents centered on origin (overrides drain_radius)."
+	start_on(choices) : "Drain immediately on map start (0 = wait until triggered)." : 1 =
+	[
+		0 : "No (start off)"
+		1 : "Yes (start on)"
+	]
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger; target1..targetN also link"
+]
+
+@PointClass color(76 216 229) size(-8 -8 -8, 8 8 8) = info_fluid : "Per-map SJ4-B fluid simulation configuration and script query anchor (getFluidVolume, getFluidBodyId, getFluidVolumeFor)."
+[
+	spawnclass(string) readonly : "" : "idInfoFluid"
+	reach(integer) : "Blood/water wash and dilution cell reach radius." : 8
+	max_active_cells(integer) : "Hard cap on active moving fluid cells in this map." : 64000
+	film_drying(choices) : "Enable thin-film evaporation/drying at 8 Q/s per cell." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Optional target func_fluid or volume entity queried by getFluidVolume() / getFluidBodyId()"
+]
+
+// ===========================================================================
+// SJ4-C: Handheld Sloshing Containers, Weight Scales & Volume Puzzle Goals
+// ===========================================================================
+
+@SolidClass color(63 178 216) = func_fluid_container : "Brush-capable or model-backed sloshing liquid container (SJ4-C) with 5-part hollow Jolt compound collision, 2-DOF damped pendulum slosh, rim-overflow spill parcels, pool/source refilling, and optional fragile glass shatter."
+[
+	spawnclass(string) readonly : "" : "idFluidContainer"
+	element(choices) : "Contained liquid element." : "water" =
+	[
+		"water" : "Water"
+		"slime" : "Slime / Acid"
+		"blood" : "Blood"
+		"oil" : "Oil"
+		"lava" : "Lava"
+	]
+	capacity_gal(float) : "Container liquid capacity in US gallons (1 gal = 231 u^3 = 3696 Q)." : 4
+	capacity_q(integer) : "Optional exact capacity in Q units (1 Q = 1/16 u^3; overrides capacity_gal when set)."
+	initial_fill_pct(float) : "Initial liquid fill fraction in [0..1] on spawn." : "0.75"
+	initial_volume_q(integer) : "Optional exact initial liquid volume in Q units (overrides initial_fill_pct when set)."
+	empty_mass(float) : "Dry container shell mass in pounds (lb, >= 0.5). Contained fluid mass is added dynamically." : 5
+	rim_radius(float) : "Container mouth/interior radius in Doom units (>= 2.0)." : 8
+	rim_height(float) : "Container interior height from local_bottom_z to spill rim in Doom units (>= 4.0)." : 14
+	local_bottom_z(float) : "Local-space Z of container floor (auto-derived from collision model bounds[0].z when omitted)."
+	open_top(choices) : "Open mouth allowing tilt/slosh rim overflow, pool dipping, and overhead stream catching (0 = sealed vessel)." : 1 =
+	[
+		0 : "No (sealed container)"
+		1 : "Yes (open top)"
+	]
+	hollow_compound(choices) : "Build 5-part hollow Jolt compound collider (bottom plate + 4 side walls) when open_top=1." : 1 =
+	[
+		0 : "No (convex hull)"
+		1 : "Yes (5-part hollow compound)"
+	]
+	breakable(choices) : "Fragile glass container that shatters on weapon damage or high-speed impact, releasing its fluid payload." : 0 =
+	[
+		0 : "No"
+		1 : "Yes (breakable glass)"
+	]
+	glass_health(integer) : "Hit points when breakable=1." : 15
+	impact_shatter_speed(float) : "Collision normal speed in u/s that shatters the container when breakable=1." : 260
+	start_burning(choices) : "Ignite flammable contents (oil/lava) on spawn." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	slosh_freq(float) : "Optional slosh natural frequency override in Hz (0 = derive from shallow-water dispersion and fill depth)." : 0
+	slosh_damping(float) : "Dimensionless slosh damping ratio in [0.05..0.95] before viscosity scaling." : "0.18"
+	density(float) : "Fallback rigid body clip density (total mass is driven by empty_mass + fluid mass)." : "0.5"
+	friction(float) : "Contact friction in [0..1]." : "0.6"
+	bouncyness(float) : "Contact restitution in [0..1]." : "0.05"
+	nodrop(choices) : "Start at rest in place instead of dropping to floor on spawn." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	notPushable(choices) : "Disable impact pushing." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	nonsolid(choices) : "Make container non-solid." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger on break/shatter; target1..targetN also link"
+]
+
+@SolidClass color(216 191 51) = func_fluid_scale : "Weight and container-fluid measurement plate/volume trigger (SJ4-C). Fires targets when resting non-carried containers or rigid props satisfy the configured weight, volume, and fill thresholds."
+[
+	spawnclass(string) readonly : "" : "idFuncFluidScale"
+	element(choices) : "Required container liquid element (empty accepts any liquid and rigid prop mass)." : "" =
+	[
+		"" : "Any Liquid / Prop Mass"
+		"water" : "Water"
+		"slime" : "Slime / Acid"
+		"blood" : "Blood"
+		"oil" : "Oil"
+		"lava" : "Lava"
+	]
+	min_fill_pct(float) : "Minimum required container fill fraction in [0..1]." : "0.75"
+	min_gal(float) : "Minimum measured container liquid volume in US gallons (1 gal = 3696 Q); used when min_volume_q is not set."
+	min_volume_q(integer) : "Minimum measured container liquid volume in exact Q units (1 Q = 1/16 u^3; overrides min_gal when set)."
+	min_weight_lb(float) : "Minimum total resting weight in pounds (lb) across matching containers/props (0 = no weight requirement)." : 0
+	repeatable(choices) : "Re-arm and allow firing again after weight/fluid is removed and re-applied (0 = fire once)." : 1 =
+	[
+		0 : "No (fire once)"
+		1 : "Yes (repeatable)"
+	]
+	fire_on_unsatisfy(choices) : "Also trigger targets when transitioning from satisfied back to unsatisfied (requires repeatable=1)." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	nonsolid(choices) : "Switch physics contents to CONTENTS_TRIGGER (non-solid sensing volume) instead of a solid brush plate." : 0 =
+	[
+		0 : "No (solid brush plate)"
+		1 : "Yes (non-solid trigger volume)"
+	]
+	trigger(choices) : "Alias for nonsolid=1 (CONTENTS_TRIGGER sensing volume)." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	size(string) : "X Y Z sensing box extents when used without brush geometry (automatically extends +24u upward over thin/solid plates)."
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger when scale thresholds are satisfied; target1..targetN also link"
+]
+
+@PointClass color(242 216 63) size(-16 -16 -8, 16 16 24) = info_fluid_goal : "Basin or container-delivery fluid volume puzzle goal (SJ4-C). Fires targets once the required volume of matching liquid accumulates inside its radius or size box."
+[
+	spawnclass(string) readonly : "" : "idInfoFluidGoal"
+	element(choices) : "Required liquid element (empty accepts any liquid)." : "" =
+	[
+		"" : "Any Liquid Element"
+		"water" : "Water"
+		"slime" : "Slime / Acid"
+		"blood" : "Blood"
+		"oil" : "Oil"
+		"lava" : "Lava"
+	]
+	goal_radius(float) : "Half-extent cube radius in Doom units around origin when size is not set (min 8)." : 48
+	size(string) : "Optional 'X Y Z' goal sensing box extents centered on origin (overrides goal_radius)."
+	target_gal(float) : "Required fluid volume in US gallons to satisfy the goal." : 2
+	target_q(integer) : "Optional exact required fluid volume in Q units (1 Q = 1/16 u^3; overrides target_gal when set)."
+	accept_containers(choices) : "Count matching liquid held inside intact containers overlapping the goal bounds." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	accept_world_grid(choices) : "Count matching free liquid in the 16u world fluid grid overlapping the goal bounds." : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	repeatable(choices) : "Re-fire targets each time volume drops below threshold and refills (0 = fire once)." : 0 =
+	[
+		0 : "No (fire once)"
+		1 : "Yes (repeatable)"
+	]
+	name(target_source) : "Entity name; other entities target this"
+	target(target_destination) : "Entity to trigger when goal volume is reached; target1..targetN also link"
+]
+
+@PointClass base(func_fluid_container) color(51 165 229) size(-10 -10 0, 10 10 16) model({ "path": "_tb/models/mapobjects/washroom/mopbucket.obj" }) = moveable_fluid_container : "Point-entity moveable sloshing liquid container with a visual model (SJ4-C). Carry, tilt to pour ballistic spill parcels, or dip into pools/streams to refill."
+[
+	model(string) : "Visual and collision model." : "models/mapobjects/washroom/mopbucket.lwo"
+	clipmodel(string) : "Optional collision trace model override."
+]
+
+@PointClass base(moveable_fluid_container) color(51 165 255) size(-10 -10 0, 10 10 16) model({ "path": "_tb/models/mapobjects/washroom/mopbucket.obj" }) = moveable_water_bucket : "Open-top 4-gallon water bucket (80% full) for dousing oil fires, conducting electric shock, or satisfying fluid weight/volume puzzles."
+[
+	model(string) : "Visual and collision model." : "models/mapobjects/washroom/mopbucket.lwo"
+	element(choices) : "Contained liquid element." : "water" =
+	[
+		"water" : "Water"
+		"slime" : "Slime / Acid"
+		"blood" : "Blood"
+		"oil" : "Oil"
+		"lava" : "Lava"
+	]
+	capacity_gal(float) : "Container liquid capacity in US gallons." : 4
+	initial_fill_pct(float) : "Initial liquid fill fraction in [0..1] on spawn." : "0.80"
+	empty_mass(float) : "Dry container shell mass in pounds (lb)." : 5
+	rim_radius(float) : "Container mouth/interior radius in Doom units." : 9
+	rim_height(float) : "Container interior height in Doom units." : 14
+	open_top(choices) : "Open mouth allowing tilt/slosh rim overflow and refilling." : 1 =
+	[
+		0 : "No (sealed container)"
+		1 : "Yes (open top)"
+	]
+	hollow_compound(choices) : "Build 5-part hollow Jolt compound collider." : 1 =
+	[
+		0 : "No (convex hull)"
+		1 : "Yes (5-part hollow compound)"
+	]
+]
+
+@PointClass base(moveable_fluid_container) color(114 89 51) size(-8 -8 0, 8 8 16) model({ "path": "_tb/models/mapobjects/cannister/cannister.obj" }) = moveable_oil_can : "Open-top 2-gallon flammable oil canister (85% full). Spills ignitable oil trails when tipped or knocked over."
+[
+	model(string) : "Visual and collision model." : "models/mapobjects/cannister/cannister.ase"
+	element(choices) : "Contained liquid element." : "oil" =
+	[
+		"water" : "Water"
+		"slime" : "Slime / Acid"
+		"blood" : "Blood"
+		"oil" : "Oil"
+		"lava" : "Lava"
+	]
+	capacity_gal(float) : "Container liquid capacity in US gallons." : 2
+	initial_fill_pct(float) : "Initial liquid fill fraction in [0..1] on spawn." : "0.85"
+	empty_mass(float) : "Dry container shell mass in pounds (lb)." : "3.5"
+	rim_radius(float) : "Container mouth/interior radius in Doom units." : 6
+	rim_height(float) : "Container interior height in Doom units." : 14
+	open_top(choices) : "Open mouth allowing tilt/slosh rim overflow and refilling." : 1 =
+	[
+		0 : "No (sealed container)"
+		1 : "Yes (open top)"
+	]
+	hollow_compound(choices) : "Build 5-part hollow Jolt compound collider." : 1 =
+	[
+		0 : "No (convex hull)"
+		1 : "Yes (5-part hollow compound)"
+	]
+]
+
+@PointClass base(func_fluid_container) color(89 242 63) size(-6 -6 0, 6 6 12) model({ "path": "_tb/models/mapobjects/lab/bottle1/bottle1.obj" }) = moveable_acid_flask : "Sealed fragile 1-gallon acid/slime glass flask (90% full). Shatters on weapon fire or hard impact, splashing corrosive acid onto actors and the world fluid grid."
+[
+	model(string) : "Visual and collision model." : "models/mapobjects/lab/bottle1/bottle1.lwo"
+	element(choices) : "Contained liquid element." : "slime" =
+	[
+		"water" : "Water"
+		"slime" : "Slime / Acid"
+		"blood" : "Blood"
+		"oil" : "Oil"
+		"lava" : "Lava"
+	]
+	capacity_gal(float) : "Container liquid capacity in US gallons." : 1
+	initial_fill_pct(float) : "Initial liquid fill fraction in [0..1] on spawn." : "0.90"
+	empty_mass(float) : "Dry container shell mass in pounds (lb)." : 2
+	rim_radius(float) : "Container mouth/interior radius in Doom units." : "4.5"
+	rim_height(float) : "Container interior height in Doom units." : 9
+	open_top(choices) : "Open mouth (0 = sealed glass flask)." : 0 =
+	[
+		0 : "No (sealed container)"
+		1 : "Yes (open top)"
+	]
+	hollow_compound(choices) : "Build 5-part hollow Jolt compound collider." : 0 =
+	[
+		0 : "No (convex hull)"
+		1 : "Yes (5-part hollow compound)"
+	]
+	breakable(choices) : "Fragile glass container that shatters on weapon damage or impact." : 1 =
+	[
+		0 : "No"
+		1 : "Yes (breakable glass)"
+	]
+	glass_health(integer) : "Hit points when breakable=1." : 8
+	health(integer) : "Hit points." : 8
+	impact_shatter_speed(float) : "Collision normal speed in u/s that shatters the flask." : 200
+]

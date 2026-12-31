@@ -1,0 +1,504 @@
+/*
+===========================================================================
+
+	SunkJolt SJ4 (DX1): Breakable Containment, Layered Fluids & Containers
+	- SJ4-A: func_destruct, func_destruct_masonry, func_destruct_glass,
+	         func_destruct_vessel, func_destruct_piece (internal)
+	- SJ4-B: func_fluid, func_fluid_water, func_fluid_slime, func_fluid_oil,
+	         func_fluid_lava, func_fluid_blood, func_fluid_source,
+	         func_fluid_drain, info_fluid, damage_fluidHazard (internal)
+	- SJ4-C: func_fluid_container, func_fluid_scale, info_fluid_goal,
+	         moveable_fluid_container, moveable_water_bucket,
+	         moveable_oil_can, moveable_acid_flask
+
+===========================================================================
+*/
+
+// ===========================================================================
+// SJ4-A: Voronoi Breakable Containment Walls, Glass & Dynamic Vessels
+// ===========================================================================
+
+entityDef func_destruct
+{
+	"editor_color"					"0.85 0.45 0.15"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+
+	"editor_usage"					"Multi-piece Voronoi breakable containment wall, dam, window, or dynamic rigid vessel (SJ4-A). Cooks DSTR convex hulls and interior cut surfaces at dmap or map load and unseals SJ4-B fluid apertures as pieces break."
+	"editor_int health"				"Structural health (break_mode=all) or default per-piece structural health (break_mode=supported)."
+	"editor_int min_damage"			"Minimum single-hit damage gate required to damage or fracture pieces (default 10)."
+	"editor_int chunk_health"		"Health of detached rigid chunk entities after breaking free (default 40)."
+	"editor_float chunk_decay"		"Health drained per second from detached rigid chunks; 0 disables decay."
+	"editor_float light_volume_u3"	"Piece volume threshold in cubic units below which detached pieces spawn as lightweight M4-B debris shards instead of rigid chunk entities (default 512)."
+	"editor_var break_mode"			"Fracture mode: 'all' shatters all unanchored pieces when structural health reaches 0; 'supported' breaks hit pieces and collapses unsupported spans via 128-bit connectivity BFS."
+	"editor_int piece_count"		"Target Voronoi fracture piece count across the brush volume (1..128, default 12)."
+	"editor_int fracture_seed"		"Deterministic SplitMix64 PRNG seed for Voronoi fracture cell placement (default 1)."
+	"editor_bool voronoi"			"1 = partition brushes with 3D Voronoi fracture cells; 0 = treat each authored brush as a single piece."
+	"editor_float mass"				"Explicit total mass in pounds (lb); overrides volume-derived material density when > 0."
+	"editor_float mass_kg"			"Explicit total mass in kilograms (kg); overrides volume-derived material density when > 0."
+	"editor_float density"			"Relative density override (water = 1.0); when omitted on map brushes, derived from surface material (masonry 1.8, glass 2.4, wood 0.65)."
+	"editor_float friction"			"Contact friction in [0..1] for dynamic vessels and detached chunks (default 0.4)."
+	"editor_float friction_static"	"Optional static contact friction override in [0..1]."
+	"editor_float friction_kinetic"	"Optional kinetic contact friction override in [0..1]."
+	"editor_float bouncyness"		"Contact restitution / bounce factor in [0..1] (default 0.1)."
+	"editor_var anchor_sides"		"Fixed anchor sides: 'none', or space/comma list of 'bottom', 'top', 'sides', 'x_ends', 'y_ends'. Omit to auto-anchor pieces touching worldspawn."
+	"editor_bool dynamic_vessel"	"1 = simulate intact object as a dynamic rigid body / breakable fluid vessel instead of a static multi-clip wall."
+	"editor_bool require_support"	"1 = collapse all remaining pieces in break_mode=supported when no fixed anchor remains."
+	"editor_bool remove_on_break"	"1 = remove parent entity once all pieces detach and all light shards expire."
+	"editor_bool fluid_seal"		"1 = intact pieces seal SJ4-B fluid grid apertures until broken (default 1)."
+	"editor_int fluid_element"		"Sealed liquid element index released as pieces fracture (-1 = none, 0 = water, 1 = slime, 2 = blood, 3 = oil, 4 = lava)."
+	"editor_int sealed_volume_q"	"Total sealed fluid volume in Q units (1 Q = 1/16 u^3, 1 US gal = 3696 Q) released across pieces as they fracture."
+	"editor_float wall_thickness"	"Wall thickness in units for procedural hollow box/vessel cooking when spawned without map brushes (0 = solid box)."
+	"editor_bool open_top"			"1 = omit top cap on procedural hollow vessel."
+	"editor_var size"				"X Y Z full extents for procedural box/vessel cooking when spawned without map brushes."
+	"editor_var vessel_bounds"		"minX minY minZ maxX maxY maxZ local bounds for procedural vessel cooking."
+	"editor_float break_velocity"	"Impact normal speed in u/s above which a dynamic_vessel fractures on collision (default 180)."
+	"editor_material cut_material"	"Material applied to interior Voronoi fracture cut faces (defaults to exterior brush material)."
+	"editor_material material"		"Exterior material used when procedurally cooking a box/vessel without map brushes."
+	"editor_material physics_material" "Optional material decl override for piece collision models."
+	"editor_bool nodrop"			"1 = start dynamic_vessel at rest instead of activating gravity immediately on spawn."
+
+	"spawnclass"					"idFuncDestruct"
+	"health"						"40"
+	"min_damage"					"10"
+	"chunk_health"					"40"
+	"chunk_decay"					"0"
+	"light_volume_u3"				"512"
+	"break_mode"					"all"
+	"fracture_seed"					"1"
+	"voronoi"						"1"
+	"density"						"0.5"
+	"friction"						"0.4"
+	"bouncyness"					"0.1"
+	"dynamic_vessel"				"0"
+	"require_support"				"0"
+	"remove_on_break"				"0"
+	"fluid_seal"					"1"
+	"fluid_element"					"-1"
+	"sealed_volume_q"				"0"
+	"wall_thickness"				"0"
+	"open_top"						"0"
+	"break_velocity"				"180"
+	"nodrop"						"0"
+}
+
+entityDef func_destruct_masonry
+{
+	"inherit"						"func_destruct"
+	"editor_color"					"0.70 0.52 0.35"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+	"editor_usage"					"Breakable stone/masonry dam or wall preset using support-graph collapse (break_mode=supported). Detached stone chunks have 1.8x water density and sink."
+
+	"break_mode"					"supported"
+	"health"						"60"
+	"chunk_health"					"80"
+	"piece_count"					"12"
+}
+
+entityDef func_destruct_glass
+{
+	"inherit"						"func_destruct"
+	"editor_color"					"0.55 0.85 0.95"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+	"editor_usage"					"Fragile breakable containment glass pane preset that shatters on low damage into lightweight glass shards."
+
+	"break_mode"					"all"
+	"health"						"15"
+	"min_damage"					"5"
+	"chunk_health"					"10"
+	"light_volume_u3"				"1024"
+	"piece_count"					"10"
+}
+
+entityDef func_destruct_vessel
+{
+	"inherit"						"func_destruct"
+	"editor_color"					"0.90 0.65 0.20"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+	"editor_usage"					"Unanchored dynamic rigid breakable vessel filled with 15 gallons (55440 Q) of sealed slime/acid that bursts on weapon fire or hard collision."
+
+	"dynamic_vessel"				"1"
+	"anchor_sides"					"none"
+	"health"						"35"
+	"min_damage"					"8"
+	"fluid_element"					"1"
+	"sealed_volume_q"				"55440"
+	"piece_count"					"10"
+}
+
+// Internal runtime detached chunk entityDef (no editor_* keys so exportFGD omits it from TrenchBroom)
+entityDef func_destruct_piece
+{
+	"spawnclass"					"idDestructPiece"
+	"health"						"40"
+	"density"						"0.5"
+	"friction"						"0.4"
+	"bouncyness"					"0.15"
+	"nodrop"						"1"
+	"persist_lifetime"				"0"
+}
+
+// ===========================================================================
+// SJ4-B: Interactive Layered Liquids, Sources, Drains & Map Configuration
+// ===========================================================================
+
+entityDef func_fluid
+{
+	"editor_color"					"0.15 0.55 0.95"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+
+	"editor_usage"					"Brush-seeded interactive 16u height-field liquid pool volume (SJ4-B). Seed brushes are excluded from static .bproc/.cm geometry and injected into the layered fluid grid at map load."
+	"editor_var element"			"Liquid element: water, slime, blood, oil, or lava (default water)."
+	"editor_var fill"				"Seed fill mode: 'brush' fills the convex brush hull(s); 'level' fills only up to world-space Z = level."
+	"editor_float level"			"World-space Z surface ceiling when fill='level' (default 0)."
+	"editor_float temperature"		"Initial liquid temperature in degrees Celsius (default 20; lava preset uses 900)."
+	"editor_bool burning"			"1 = start flammable liquid pool burning on map load."
+	"editor_bool ignite_on_activate" "1 = triggering/activating this entity applies a fire stimulus across its fluid bounds."
+	"editor_float activate_inject_u3" "Cubic Doom units of element injected at pool center each time this entity is triggered (0 = none)."
+	"editor_var size"				"X Y Z fallback box extents around origin when spawned without map brushes."
+
+	"spawnclass"					"idFuncFluid"
+	"element"						"water"
+	"fill"							"brush"
+	"level"							"0"
+	"temperature"					"20"
+	"burning"						"0"
+	"ignite_on_activate"			"0"
+	"activate_inject_u3"			"0"
+}
+
+entityDef func_fluid_water
+{
+	"inherit"						"func_fluid"
+	"editor_color"					"0.15 0.60 1.00"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+	"editor_usage"					"Brush-seeded interactive water pool volume (density 1.0, conductive, douses oil fires into scalding steam)."
+
+	"element"						"water"
+}
+
+entityDef func_fluid_slime
+{
+	"inherit"						"func_fluid"
+	"editor_color"					"0.25 0.90 0.20"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+	"editor_usage"					"Brush-seeded interactive corrosive slime/acid pool volume (conductive, contact acid DPS, emits toxic gas reactions)."
+
+	"element"						"slime"
+}
+
+entityDef func_fluid_oil
+{
+	"inherit"						"func_fluid"
+	"editor_color"					"0.28 0.24 0.18"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+	"editor_usage"					"Brush-seeded interactive flammable crude oil pool volume (floats above water, ignites on fire/spark/trigger)."
+
+	"element"						"oil"
+	"ignite_on_activate"			"1"
+}
+
+entityDef func_fluid_lava
+{
+	"inherit"						"func_fluid"
+	"editor_color"					"1.00 0.35 0.05"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+	"editor_usage"					"Brush-seeded interactive molten lava pool volume (high viscosity Bingham plastic, 900 C, ignites fuel and boils water)."
+
+	"element"						"lava"
+	"temperature"					"900"
+}
+
+entityDef func_fluid_blood
+{
+	"inherit"						"func_fluid"
+	"editor_color"					"0.75 0.10 0.12"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+	"editor_usage"					"Brush-seeded interactive blood pool volume (conductive, stains actors, washes/dilutes in water)."
+
+	"element"						"blood"
+}
+
+entityDef func_fluid_source
+{
+	"editor_color"					"0.20 0.80 1.00"
+	"editor_mins"					"-8 -8 -8"
+	"editor_maxs"					"8 8 8"
+
+	"editor_usage"					"Continuous point liquid emitter / faucet (SJ4-B). Fills open containers underneath or injects into the 16u world fluid grid; triggering toggles emission on/off."
+	"editor_var element"			"Emitted liquid element: water, slime, blood, oil, or lava (default water)."
+	"editor_float rate_u3_s"		"Volume flow rate in cubic Doom units per second (default 4096 = one 16u cube per second)."
+	"editor_float rate_gpm"			"Optional flow rate in US gallons per minute (overrides rate_u3_s when set)."
+	"editor_float rate_q_s"			"Optional exact flow rate in Q units per second (1 Q = 1/16 u^3; overrides rate_gpm and rate_u3_s when set)."
+	"editor_var velocity"			"Initial injection velocity vector 'vx vy vz' in u/s (default '0 0 0')."
+	"editor_bool start_on"			"1 = emit immediately on map start; 0 = wait until triggered."
+	"editor_float max_volume_u3"	"Maximum total cubic units emitted before automatically shutting off (0 = unlimited)."
+	"editor_int body_id"			"Optional preferred connected fluid body ID [1..65535] (0 = automatic)."
+
+	"spawnclass"					"idFuncFluidSource"
+	"element"						"water"
+	"rate_u3_s"						"4096"
+	"velocity"						"0 0 0"
+	"start_on"						"1"
+	"max_volume_u3"					"0"
+	"body_id"						"0"
+}
+
+entityDef func_fluid_drain
+{
+	"editor_color"					"0.10 0.35 0.55"
+	"editor_mins"					"-8 -8 -8"
+	"editor_maxs"					"8 8 8"
+
+	"editor_usage"					"Continuous point liquid sump / drain (SJ4-B). Removes matching fluid within drain_radius (or size box) up to the configured flow rate; triggering toggles draining on/off."
+	"editor_var element"			"Element to drain: 'any' (all liquids), or water, slime, blood, oil, lava."
+	"editor_float rate_u3_s"		"Maximum drain rate in cubic Doom units per second (default 8192)."
+	"editor_float rate_gpm"			"Optional drain rate in US gallons per minute (overrides rate_u3_s when set)."
+	"editor_float rate_q_s"			"Optional exact drain rate in Q units per second (overrides rate_gpm and rate_u3_s when set)."
+	"editor_float drain_radius"		"Half-extent radius in Doom units around origin when size is not set (min 8, default 64)."
+	"editor_var size"				"Optional 'X Y Z' local drain box extents centered on origin (overrides drain_radius)."
+	"editor_bool start_on"			"1 = drain immediately on map start; 0 = wait until triggered."
+
+	"spawnclass"					"idFuncFluidDrain"
+	"element"						"any"
+	"rate_u3_s"						"8192"
+	"drain_radius"					"64"
+	"start_on"						"1"
+}
+
+entityDef info_fluid
+{
+	"editor_color"					"0.30 0.85 0.90"
+	"editor_mins"					"-8 -8 -8"
+	"editor_maxs"					"8 8 8"
+
+	"editor_usage"					"Per-map SJ4-B fluid simulation configuration and script query anchor (getFluidVolume, getFluidBodyId, getFluidVolumeFor)."
+	"editor_int reach"				"Blood/water wash and dilution cell reach radius (default 8)."
+	"editor_int max_active_cells"	"Hard cap on active moving fluid cells in this map (default 64000)."
+	"editor_bool film_drying"		"1 = enable thin-film evaporation/drying at 8 Q/s per cell; 0 = disable thin-film drying."
+	"editor_var target"				"Optional target func_fluid or volume entity queried by getFluidVolume() / getFluidBodyId()."
+
+	"spawnclass"					"idInfoFluid"
+	"reach"							"8"
+	"max_active_cells"				"64000"
+	"film_drying"					"1"
+}
+
+// Internal splash/contact hazard damage def (no editor_* keys so exportFGD omits it from TrenchBroom)
+entityDef damage_fluidHazard
+{
+	"damage"						"1"
+	"knockback"						"0"
+	"kick_time"						"0"
+	"kick_amplitude"				"0"
+	"dv_time"						"100"
+	"noGod"							"0"
+}
+
+// ===========================================================================
+// SJ4-C: Handheld Sloshing Containers, Weight Scales & Volume Puzzle Goals
+// ===========================================================================
+
+entityDef func_fluid_container
+{
+	"editor_color"					"0.25 0.70 0.85"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+
+	"editor_usage"					"Brush-capable or model-backed sloshing liquid container (SJ4-C) with 5-part hollow Jolt compound collision, 2-DOF damped pendulum slosh, rim-overflow spill parcels, pool/source refilling, and optional fragile glass shatter."
+	"editor_var element"			"Contained liquid element: water, slime, blood, oil, or lava (default water)."
+	"editor_float capacity_gal"		"Container liquid capacity in US gallons (1 gal = 231 u^3 = 3696 Q; default 4.0)."
+	"editor_int capacity_q"			"Optional exact capacity in Q units (1 Q = 1/16 u^3; overrides capacity_gal when set)."
+	"editor_float initial_fill_pct"	"Initial liquid fill fraction in [0..1] on spawn (default 0.75)."
+	"editor_int initial_volume_q"	"Optional exact initial liquid volume in Q units (overrides initial_fill_pct when set)."
+	"editor_float empty_mass"		"Dry container shell mass in pounds (lb, >= 0.5; default 5.0). Contained fluid mass is added dynamically."
+	"editor_float rim_radius"		"Container mouth/interior radius in Doom units (>= 2.0; default 8.0)."
+	"editor_float rim_height"		"Container interior height from local_bottom_z to spill rim in Doom units (>= 4.0; default 14.0)."
+	"editor_float local_bottom_z"	"Local-space Z of container floor (auto-derived from collision model bounds[0].z when omitted)."
+	"editor_bool open_top"			"1 = open mouth allowing tilt/slosh rim overflow, pool dipping, and overhead stream catching; 0 = sealed vessel."
+	"editor_bool hollow_compound"	"1 = build 5-part hollow Jolt compound collider (bottom plate + 4 side walls) when open_top=1."
+	"editor_bool breakable"			"1 = fragile glass container that shatters on weapon damage or high-speed impact, releasing its fluid payload."
+	"editor_int glass_health"		"Hit points when breakable=1 (default 15)."
+	"editor_float impact_shatter_speed" "Collision normal speed in u/s that shatters the container when breakable=1 (default 260.0)."
+	"editor_bool start_burning"		"1 = ignite flammable contents (oil/lava) on spawn."
+	"editor_float slosh_freq"		"Optional slosh natural frequency override in Hz (0 = derive from shallow-water dispersion and fill depth)."
+	"editor_float slosh_damping"	"Dimensionless slosh damping ratio in [0.05..0.95] before viscosity scaling (default 0.18)."
+	"editor_float density"			"Fallback rigid body clip density (default 0.5; total mass is driven by empty_mass + fluid mass)."
+	"editor_float friction"			"Contact friction in [0..1] (default 0.6)."
+	"editor_float bouncyness"		"Contact restitution in [0..1] (default 0.05)."
+	"editor_bool nodrop"			"1 = start at rest in place instead of dropping to floor on spawn."
+	"editor_bool notPushable"		"1 = disable impact pushing."
+	"editor_bool nonsolid"			"1 = make container non-solid."
+
+	"spawnclass"					"idFluidContainer"
+	"element"						"water"
+	"capacity_gal"					"4.0"
+	"initial_fill_pct"				"0.75"
+	"empty_mass"					"5.0"
+	"rim_radius"					"8.0"
+	"rim_height"					"14.0"
+	"open_top"						"1"
+	"hollow_compound"				"1"
+	"breakable"						"0"
+	"glass_health"					"15"
+	"impact_shatter_speed"			"260.0"
+	"start_burning"					"0"
+	"slosh_freq"					"0"
+	"slosh_damping"					"0.18"
+	"density"						"0.5"
+	"friction"						"0.6"
+	"bouncyness"					"0.05"
+	"nodrop"						"0"
+	"notPushable"					"0"
+	"nonsolid"						"0"
+}
+
+entityDef func_fluid_scale
+{
+	"editor_color"					"0.85 0.75 0.20"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+
+	"editor_usage"					"Weight and container-fluid measurement plate/volume trigger (SJ4-C). Fires targets when resting non-carried containers or rigid props satisfy the configured weight, volume, and fill thresholds."
+	"editor_var element"			"Required container liquid element (water, slime, blood, oil, lava), or empty/'any' to accept any liquid and rigid prop mass."
+	"editor_float min_fill_pct"		"Minimum required container fill fraction in [0..1] (default 0.75)."
+	"editor_float min_gal"			"Minimum measured container liquid volume in US gallons (1 gal = 231 u^3 = 3696 Q); used when min_volume_q is not set."
+	"editor_int min_volume_q"		"Minimum measured container liquid volume in exact Q units (1 Q = 1/16 u^3; overrides min_gal when set)."
+	"editor_float min_weight_lb"	"Minimum total resting weight in pounds (lb) across matching containers/props (0 = no weight requirement)."
+	"editor_bool repeatable"		"1 = re-arm and allow firing again after weight/fluid is removed and re-applied; 0 = fire once."
+	"editor_bool fire_on_unsatisfy"	"1 = also trigger targets when transitioning from satisfied back to unsatisfied (requires repeatable=1)."
+	"editor_bool nonsolid"			"1 = switch physics contents to CONTENTS_TRIGGER (non-solid sensing volume) instead of a solid brush plate."
+	"editor_bool trigger"			"1 = alias for nonsolid=1 (CONTENTS_TRIGGER sensing volume)."
+	"editor_var size"				"X Y Z sensing box extents when used without brush geometry (automatically extends +24u upward over thin/solid plates)."
+	"editor_var target"				"Entity to trigger when scale thresholds are satisfied."
+
+	"spawnclass"					"idFuncFluidScale"
+	"element"						""
+	"min_fill_pct"					"0.75"
+	"min_weight_lb"					"0"
+	"repeatable"					"1"
+	"fire_on_unsatisfy"				"0"
+	"nonsolid"						"0"
+	"trigger"						"0"
+}
+
+entityDef info_fluid_goal
+{
+	"editor_color"					"0.95 0.85 0.25"
+	"editor_mins"					"-16 -16 -8"
+	"editor_maxs"					"16 16 24"
+
+	"editor_usage"					"Basin or container-delivery fluid volume puzzle goal (SJ4-C). Fires targets once the required volume of matching liquid accumulates inside its radius or size box."
+	"editor_var element"			"Required liquid element (water, slime, blood, oil, lava), or empty/'any' to accept any liquid."
+	"editor_float goal_radius"		"Half-extent cube radius in Doom units around origin when size is not set (min 8, default 48.0)."
+	"editor_var size"				"Optional 'X Y Z' goal sensing box extents centered on origin (overrides goal_radius)."
+	"editor_float target_gal"		"Required fluid volume in US gallons to satisfy the goal (default 2.0)."
+	"editor_int target_q"			"Optional exact required fluid volume in Q units (1 Q = 1/16 u^3; overrides target_gal when set)."
+	"editor_bool accept_containers"	"1 = count matching liquid held inside intact containers overlapping the goal bounds."
+	"editor_bool accept_world_grid"	"1 = count matching free liquid in the 16u world fluid grid overlapping the goal bounds."
+	"editor_bool repeatable"		"1 = re-fire targets each time volume drops below threshold and refills; 0 = fire once."
+	"editor_var target"				"Entity to trigger when goal volume is reached."
+
+	"spawnclass"					"idInfoFluidGoal"
+	"element"						""
+	"goal_radius"					"48.0"
+	"target_gal"					"2.0"
+	"accept_containers"				"1"
+	"accept_world_grid"				"1"
+	"repeatable"					"0"
+}
+
+entityDef moveable_fluid_container
+{
+	"inherit"						"func_fluid_container"
+	"editor_color"					"0.20 0.65 0.90"
+	"editor_mins"					"-10 -10 0"
+	"editor_maxs"					"10 10 16"
+	"editor_rotatable"				"1"
+	"editor_usage"					"Point-entity moveable sloshing liquid container with a visual model (SJ4-C). Carry, tilt to pour ballistic spill parcels, or dip into pools/streams to refill."
+
+	"model"							"models/mapobjects/washroom/mopbucket.lwo"
+}
+
+entityDef moveable_water_bucket
+{
+	"inherit"						"moveable_fluid_container"
+	"editor_color"					"0.20 0.65 1.00"
+	"editor_mins"					"-10 -10 0"
+	"editor_maxs"					"10 10 16"
+	"editor_rotatable"				"1"
+	"editor_usage"					"Open-top 4-gallon water bucket (80% full) for dousing oil fires, conducting electric shock, or satisfying fluid weight/volume puzzles."
+
+	"model"							"models/mapobjects/washroom/mopbucket.lwo"
+	"element"						"water"
+	"capacity_gal"					"4.0"
+	"initial_fill_pct"				"0.80"
+	"empty_mass"					"5.0"
+	"rim_radius"					"9.0"
+	"rim_height"					"14.0"
+	"open_top"						"1"
+	"hollow_compound"				"1"
+}
+
+entityDef moveable_oil_can
+{
+	"inherit"						"moveable_fluid_container"
+	"editor_color"					"0.45 0.35 0.20"
+	"editor_mins"					"-8 -8 0"
+	"editor_maxs"					"8 8 16"
+	"editor_rotatable"				"1"
+	"editor_usage"					"Open-top 2-gallon flammable oil canister (85% full). Spills ignitable oil trails when tipped or knocked over."
+
+	"model"							"models/mapobjects/cannister/cannister.ase"
+	"element"						"oil"
+	"capacity_gal"					"2.0"
+	"initial_fill_pct"				"0.85"
+	"empty_mass"					"3.5"
+	"rim_radius"					"6.0"
+	"rim_height"					"14.0"
+	"open_top"						"1"
+	"hollow_compound"				"1"
+}
+
+entityDef moveable_acid_flask
+{
+	"inherit"						"func_fluid_container"
+	"editor_color"					"0.35 0.95 0.25"
+	"editor_mins"					"-6 -6 0"
+	"editor_maxs"					"6 6 12"
+	"editor_rotatable"				"1"
+	"editor_usage"					"Sealed fragile 1-gallon acid/slime glass flask (90% full). Shatters on weapon fire or hard impact, splashing corrosive acid onto actors and the world fluid grid."
+
+	"model"							"models/mapobjects/lab/bottle1/bottle1.lwo"
+	"element"						"slime"
+	"capacity_gal"					"1.0"
+	"initial_fill_pct"				"0.90"
+	"empty_mass"					"2.0"
+	"rim_radius"					"4.5"
+	"rim_height"					"9.0"
+	"open_top"						"0"
+	"hollow_compound"				"0"
+	"breakable"						"1"
+	"glass_health"					"8"
+	"health"						"8"
+	"impact_shatter_speed"			"200.0"
+}
+
+// ===========================================================================
+// Showcase Player EntityDef (no editor_* keys so exportFGD omits it from TrenchBroom)
+// ===========================================================================
+
+entityDef sj4_player_doommarine
+{
+	"inherit"						"d3xp_player_doommarine"
+	"current_weapon"				"2"
+}

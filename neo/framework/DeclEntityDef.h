@@ -55,6 +55,9 @@ public:
 
 	// true when classname is "func_destruct" or its plain entityDef has "spawnclass" "idFuncDestruct"
 	static bool				IsDestructClass( const char* classname );
+
+	// true when classname is "func_fluid" or its plain entityDef has "spawnclass" "idFuncFluid"
+	static bool				IsFluidBrushClass( const char* classname );
 };
 
 #endif /* !__DECLENTITYDEF_H__ */

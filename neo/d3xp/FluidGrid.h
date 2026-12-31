@@ -89,6 +89,10 @@ struct sjFluidSpan_t
 	uint8_t		staticFaceSampledMask		= 0;	// bits 0..3 (+X, -X, +Y, -Y) lazily sampled
 	uint8_t		lastBlockedFaceMask			= 0;	// bits 0..3 (+X, -X, +Y, -Y) cached dynamic/aperture/static block
 	float		staticFaceSillZ[4]			= { -1e30f, -1e30f, -1e30f, -1e30f }; // transient static curb/sill top Z per face
+	int64_t		solidDisplacedQ				= 0;	// transient Archimedes solid-volume rise in Q (hydraulic head)
+	int64_t		solidSurfaceDisplacedQ		= 0;	// transient buoyancy/visual-safe surface rise in Q (<= solidDisplacedQ)
+	int64_t		prevSolidDisplacedQ			= 0;	// previous tick's solidDisplacedQ for delta wake detection
+	float		surfaceOpenFrac				= 1.0f;	// transient open free-surface area fraction in [0.18..1.0] for CFL-safe flux
 
 	int64_t		TotalLiquidQ() const
 	{
@@ -100,7 +104,7 @@ struct sjFluidSpan_t
 		return floorZ + float( crustHeightQ ) * ( 1.0f / float( SJ_FLUID_Q_PER_CELL_UNIT ) );
 	}
 
-	int64_t		MaxLiquidQ() const
+	int64_t		RawMaxLiquidQ() const
 	{
 		const double headRoomU = double( ceilingZ ) - double( CrustTopZ() );
 		if( headRoomU <= 0.0 )
@@ -108,6 +112,16 @@ struct sjFluidSpan_t
 			return 0;
 		}
 		return Max<int64_t>( 0, int64_t( headRoomU * double( SJ_FLUID_Q_PER_CELL_UNIT ) ) );
+	}
+
+	int64_t		MaxLiquidQ() const
+	{
+		const int64_t rawMaxQ = RawMaxLiquidQ();
+		if( rawMaxQ <= 0 || solidDisplacedQ <= 0 )
+		{
+			return rawMaxQ;
+		}
+		return Max<int64_t>( rawMaxQ / 5, rawMaxQ - solidDisplacedQ );
 	}
 
 	int64_t		RemainingCapQ() const
@@ -120,20 +134,41 @@ struct sjFluidSpan_t
 		return float( TotalLiquidQ() ) * ( 1.0f / float( SJ_FLUID_Q_PER_CELL_UNIT ) );
 	}
 
+	float		SolidDisplacedU() const
+	{
+		return ( TotalLiquidQ() > 0 && solidDisplacedQ > 0 )
+			? ( float( solidDisplacedQ ) * ( 1.0f / float( SJ_FLUID_Q_PER_CELL_UNIT ) ) )
+			: 0.0f;
+	}
+
+	float		SolidSurfaceDisplacedU() const
+	{
+		return ( TotalLiquidQ() > 0 && solidSurfaceDisplacedQ > 0 )
+			? ( float( solidSurfaceDisplacedQ ) * ( 1.0f / float( SJ_FLUID_Q_PER_CELL_UNIT ) ) )
+			: 0.0f;
+	}
+
+	float		UnclampedSurfaceZ() const
+	{
+		return CrustTopZ() + TotalDepthU() + SolidDisplacedU();
+	}
+
 	float		SurfaceZ() const
 	{
-		return Min( ceilingZ, CrustTopZ() + TotalDepthU() );
+		return Min( ceilingZ, CrustTopZ() + TotalDepthU() + SolidSurfaceDisplacedU() );
 	}
 
 	float		EffectiveHeadZ() const
 	{
 		const float sZ = SurfaceZ();
+		const float uncZ = UnclampedSurfaceZ();
+		float headZ = ( uncZ > sZ ) ? uncZ : sZ;
 		const int64_t maxQ = MaxLiquidQ();
-		if( maxQ > 0 && TotalLiquidQ() >= maxQ && pressureHeadZ > sZ )
+		if( maxQ > 0 && TotalLiquidQ() >= maxQ && pressureHeadZ > headZ )
 		{
-			return pressureHeadZ;
+			headZ = pressureHeadZ;
 		}
-		return sZ;
+		return headZ;
 	}
 
 	bool		HasAnyGas() const
@@ -357,6 +392,26 @@ struct sjFluidSynthSolid_t
 	idBounds	bounds;
 };
 
+struct sjFluidOccupiedSpanRef_t
+{
+	int				cx			= 0;
+	int				cy			= 0;
+	int				spanIdx		= 0;
+};
+
+struct sjFluidDisplacerHit_t
+{
+	sjFluidTile_t*	tile		= NULL;
+	sjFluidSpan_t*	span		= NULL;
+	int				cx			= 0;
+	int				cy			= 0;
+	int				spanIdx		= 0;
+	int				dispIdx		= 0;
+	float			areaU2		= 0.0f;
+	float			zBot		= 0.0f;
+	float			zTop		= 0.0f;
+};
+
 struct sjFluidSimState_t
 {
 	static constexpr uint32_t	NUM_SNAPSHOT_SLOTS	= 8u;
@@ -391,6 +446,10 @@ struct sjFluidSimState_t
 	uint32_t					damSpatialStamp		= 1u;
 	uint32_t					builtDamSpatialStamp = 0u;
 
+	idList<sjFluidDisplacer_t>	displacers;
+	bool						hasExplicitDisplacers = false;
+	bool						needsInitialDisplacerSync = false;
+
 	sjFluidStats_t				stats;
 
 	// Persistent per-tick scratch buffers (capacity retained across ticks -> 0 heap churn)
@@ -401,6 +460,10 @@ struct sjFluidSimState_t
 	std::vector<float>						scratchTileMaxGrad;
 	std::vector<sjFluidSpan_t*>				scratchInflowSpans;
 	std::vector<sjFluidConfinedSpanRef_t>	scratchConfinedSpans;
+	std::vector<sjFluidOccupiedSpanRef_t>	scratchOccupiedSpans;
+	std::vector<sjFluidOccupiedSpanRef_t>	scratchPrevOccupiedSpans;
+	std::vector<float>						scratchOccupiedPhysDispU;
+	std::vector<sjFluidDisplacerHit_t>		scratchDisplacerHits;
 	std::vector<sjBodyNode_t>				scratchElemNodes[SJ_NUM_LIQUID_ELEMS];
 	std::vector<int>						scratchBodyHashSlots;
 	std::vector<int>						scratchBfsQueue;

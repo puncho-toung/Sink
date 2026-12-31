@@ -1318,7 +1318,7 @@ void idGameLocal::LoadMap( const char* mapName, int randseed, bool allowStaticPr
 		const char* classname = mapEnt->epairs.GetString( "classname" );
 		if( idStr::Icmp( classname, "func_emissive" ) != 0 && mapEnt->GetNumPrimitives() > 0 )
 		{
-			if( idDeclEntityDef::IsMapOnlyClass( classname ) || idDeclEntityDef::IsDestructClass( classname ) )
+			if( idDeclEntityDef::IsMapOnlyClass( classname ) || idDeclEntityDef::IsDestructClass( classname ) || idDeclEntityDef::IsFluidBrushClass( classname ) )
 			{
 				mapEnt->RemovePrimitiveData();
 			}

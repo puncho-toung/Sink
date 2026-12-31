@@ -478,7 +478,9 @@ void idPlayerView::SingleView( const renderView_t* view, idMenuHandler_HUD* hudM
 	// only the player's own view is the main view, never the portal sky view copied above; the renderer
 	// keeps the previous-frame state for motion vectors and TAA history from this view alone
 	hackedView.rdflags |= RDF_MAINVIEW;
-	if( SJ_FluidIsCameraUnderwater( hackedView.vieworg ) )
+	sjFluidElement_t underElem = SJ_ELEM_NONE;
+	const bool isCameraUnderwater = SJ_FluidIsCameraUnderwater( hackedView.vieworg, &underElem );
+	if( isCameraUnderwater )
 	{
 		hackedView.rdflags |= RDF_UNDERWATER;
 	}
@@ -487,12 +489,48 @@ void idPlayerView::SingleView( const renderView_t* view, idMenuHandler_HUD* hudM
 	// frame, so an effect that stops adding its term is gone from the next. Nothing that reads the picture may add one.
 	// The only term today is the test cvar
 	hackedView.exposureStops = g_testViewExposure.GetFloat();
+	if( isCameraUnderwater && underElem == SJ_ELEM_LAVA )
+	{
+		hackedView.exposureStops += 0.75f;
+	}
 
 	idProjectile::UpdateShadowBudget( &hackedView );
 	gameLocal.dynamicBounce.Update( &hackedView, player );
 
 	// process the frame
 	fxManager->Process( &hackedView );
+
+	if( isCameraUnderwater && !g_skipViewEffects.GetBool() )
+	{
+		const idMaterial* whiteMat = declManager->FindMaterial( "_white", false );
+		if( whiteMat != NULL )
+		{
+			switch( underElem )
+			{
+				case SJ_ELEM_LAVA:
+				{
+					const float pulse = 0.5f + 0.5f * idMath::Sin( MS2SEC( gameLocal.fast.time ) * 2.9f );
+					renderSystem->SetColor4( 0.96f, 0.25f + 0.06f * pulse, 0.025f, 0.70f + 0.05f * pulse );
+					break;
+				}
+				case SJ_ELEM_BLOOD:
+					renderSystem->SetColor4( 0.36f, 0.03f, 0.03f, 0.34f );
+					break;
+				case SJ_ELEM_SLIME:
+					renderSystem->SetColor4( 0.10f, 0.34f, 0.08f, 0.22f );
+					break;
+				case SJ_ELEM_OIL:
+					renderSystem->SetColor4( 0.10f, 0.08f, 0.05f, 0.38f );
+					break;
+				case SJ_ELEM_WATER:
+				default:
+					renderSystem->SetColor4( 0.05f, 0.17f, 0.23f, 0.11f );
+					break;
+			}
+			renderSystem->DrawStretchPic( 0.0f, 0.0f, renderSystem->GetVirtualWidth(), renderSystem->GetVirtualHeight(), 0.0f, 0.0f, 1.0f, 1.0f, whiteMat );
+			renderSystem->SetColor4( 1.0f, 1.0f, 1.0f, 1.0f );
+		}
+	}
 
 	if( !hudManager )
 	{

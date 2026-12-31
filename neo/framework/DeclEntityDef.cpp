@@ -215,6 +215,24 @@ bool idDeclEntityDef::IsDestructClass( const char* classname )
 	return ( def != NULL && idStr::Icmp( def->dict.GetString( "spawnclass" ), "idFuncDestruct" ) == 0 );
 }
 
+bool idDeclEntityDef::IsFluidBrushClass( const char* classname )
+{
+	if( classname == NULL || classname[0] == '\0' )
+	{
+		return false;
+	}
+	if( idStr::Icmp( classname, "func_fluid" ) == 0 )
+	{
+		return true;
+	}
+	if( declManager == NULL )
+	{
+		return false;
+	}
+	const idDeclEntityDef* def = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, classname, false ) );
+	return ( def != NULL && idStr::Icmp( def->dict.GetString( "spawnclass" ), "idFuncFluid" ) == 0 );
+}
+
 void idDeclEntityDef::TouchMedia()
 {
 #if !defined( DMAP )

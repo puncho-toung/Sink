@@ -148,9 +148,9 @@ void SJ_SetCanonicalDefaults()
 	sjElemSpecs[SJ_ELEM_LAVA].conductive		= false;
 	sjElemSpecs[SJ_ELEM_LAVA].contentsFlags		= CONTENTS_WATER | CONTENTS_LAVA;
 	sjElemSpecs[SJ_ELEM_LAVA].renderMediaSlot	= -1;
-	sjElemSpecs[SJ_ELEM_LAVA].opticalDistance	= 48.0f;
-	sjElemSpecs[SJ_ELEM_LAVA].albedo			= idVec3( 0.95f, 0.38f, 0.08f );
-	sjElemSpecs[SJ_ELEM_LAVA].phaseG			= 0.00f;
+	sjElemSpecs[SJ_ELEM_LAVA].opticalDistance	= 18.0f;
+	sjElemSpecs[SJ_ELEM_LAVA].albedo			= idVec3( 1.00f, 0.34f, 0.05f );
+	sjElemSpecs[SJ_ELEM_LAVA].phaseG			= 0.20f;
 
 	sjGasSpecs[SJ_GAS_SMOKE] = sjFluidGasSpec_t{};
 	sjGasSpecs[SJ_GAS_SMOKE].gas				= SJ_GAS_SMOKE;
@@ -414,6 +414,40 @@ void SJ_FluidInitDecls()
 			rme.albedo = el->GetAlbedo();
 			rme.phaseG = el->GetPhaseG();
 			gameRenderWorld->SetMediaElement( slot, rme );
+		}
+	}
+
+	int nextSlot = Max( 0, numElemDecls );
+	for( int e = 0; e < SJ_NUM_LIQUID_ELEMS && nextSlot < MAX_MEDIA_ELEMENTS; ++e )
+	{
+		sjFluidElementSpec_t& spec = sjElemSpecs[e];
+		if( spec.renderMediaSlot < 0 )
+		{
+			spec.renderMediaSlot = nextSlot++;
+			if( gameRenderWorld != NULL )
+			{
+				renderMediaElement_t rme = {};
+				rme.distance = spec.opticalDistance;
+				rme.albedo = spec.albedo;
+				rme.phaseG = spec.phaseG;
+				gameRenderWorld->SetMediaElement( spec.renderMediaSlot, rme );
+			}
+		}
+	}
+	for( int g = 0; g < SJ_NUM_GAS_ELEMS && nextSlot < MAX_MEDIA_ELEMENTS; ++g )
+	{
+		sjFluidGasSpec_t& gspec = sjGasSpecs[g];
+		if( gspec.renderMediaSlot < 0 )
+		{
+			gspec.renderMediaSlot = nextSlot++;
+			if( gameRenderWorld != NULL )
+			{
+				renderMediaElement_t rme = {};
+				rme.distance = gspec.opticalDistance;
+				rme.albedo = gspec.albedo;
+				rme.phaseG = gspec.phaseG;
+				gameRenderWorld->SetMediaElement( gspec.renderMediaSlot, rme );
+			}
 		}
 	}
 

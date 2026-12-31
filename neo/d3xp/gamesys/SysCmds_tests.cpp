@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../Game_local.h"
 #include "SysCmds_local.h"
 #include "../Corpse.h"
+#include "../FluidSystem.h"
 #include "../FluidContainer.h"
 #include "WorldStoreLocal.h"	//puncho - P2b.1.2: recordTest fuzz reads records as the store does
 #include "../physics/Physics_SJWorld.h"
@@ -43,6 +44,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #if defined(_WIN32)
 #include <psapi.h>
 #if defined(_MSC_VER)
@@ -5817,6 +5819,427 @@ void Cmd_SJDestructTest_f( const idCmdArgs& args )
 
 /*
 ==================
+ArgCompletion_SJFluidSpawn
+==================
+*/
+void ArgCompletion_SJFluidSpawn( const idCmdArgs& args, void( *callback )( const char* s ) )
+{
+	if( callback == NULL )
+	{
+		return;
+	}
+	const char* cmd = ( args.Argc() > 0 && args.Argv( 0 )[0] != '\0' ) ? args.Argv( 0 ) : "spawnFluid";
+	static const char* kElems[SJ_NUM_LIQUID_ELEMS] = { "water", "slime", "blood", "oil", "lava" };
+	for( int i = 0; i < SJ_NUM_LIQUID_ELEMS; ++i )
+	{
+		callback( va( "%s %s", cmd, kElems[i] ) );
+	}
+}
+
+/*
+==================
+Cmd_SJFluidSpawn_f
+==================
+*/
+void Cmd_SJFluidSpawn_f( const idCmdArgs& args )
+{
+	auto printUsage = []()
+	{
+		gameLocal.Printf( "Usage: spawnFluid [water|slime|blood|oil|lava] [gallons=25] [aim|here|stream|<x y z>] [speed=340]\n" );
+		gameLocal.Printf( "  Aliases : fluid_spawn, sj_fluidSpawn (slime also accepts 'acid')\n" );
+		gameLocal.Printf( "  Volume  : US gallons (default 25, clamped 0.1..5000), or suffix 'q'/'Q' (exact Q) or 'u3' (cubic Doom units)\n" );
+		gameLocal.Printf( "  Modes   : aim (default), here/feet/self, stream/pour/hose [speed=340], or explicit <x> <y> <z>\n" );
+		gameLocal.Printf( "  Examples:\n" );
+		gameLocal.Printf( "    spawnFluid lava 30\n" );
+		gameLocal.Printf( "    spawnFluid water 40 stream\n" );
+		gameLocal.Printf( "    spawnFluid slime 20 here\n" );
+		gameLocal.Printf( "    spawnFluid oil 25 -256 128 48\n" );
+	};
+
+	if( args.Argc() >= 2 )
+	{
+		const char* a1 = args.Argv( 1 );
+		if( idStr::Icmp( a1, "help" ) == 0 || idStr::Icmp( a1, "-h" ) == 0 || idStr::Icmp( a1, "--help" ) == 0 || idStr::Icmp( a1, "?" ) == 0 )
+		{
+			printUsage();
+			return;
+		}
+	}
+
+	if( gameLocal.GameState() != GAMESTATE_ACTIVE )
+	{
+		gameLocal.Printf( "spawnFluid: no active map loaded.\n" );
+		return;
+	}
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+
+	auto isModeKeyword = []( const char* s ) -> bool
+	{
+		if( s == NULL || s[0] == '\0' )
+		{
+			return false;
+		}
+		return idStr::Icmp( s, "aim" ) == 0 ||
+			   idStr::Icmp( s, "here" ) == 0 ||
+			   idStr::Icmp( s, "feet" ) == 0 ||
+			   idStr::Icmp( s, "self" ) == 0 ||
+			   idStr::Icmp( s, "stream" ) == 0 ||
+			   idStr::Icmp( s, "pour" ) == 0 ||
+			   idStr::Icmp( s, "hose" ) == 0;
+	};
+
+	auto parsePlainFloat = []( const char* s, float& outVal ) -> bool
+	{
+		if( s == NULL || s[0] == '\0' )
+		{
+			return false;
+		}
+		char* end = NULL;
+		const double v = std::strtod( s, &end );
+		if( end == s || end == NULL || *end != '\0' || !std::isfinite( v ) )
+		{
+			return false;
+		}
+		outVal = static_cast<float>( v );
+		return true;
+	};
+
+	constexpr double kMinGallons = 0.1;
+	constexpr double kMaxGallons = 5000.0;
+	constexpr int64_t kMaxQ = int64_t( kMaxGallons * double( SJ_FLUID_Q_PER_GALLON ) + 0.5 );
+
+	auto parseVolumeToken = [&]( const char* s, int64_t& outQ ) -> bool
+	{
+		if( s == NULL || s[0] == '\0' )
+		{
+			return false;
+		}
+		char* end = NULL;
+		const double v = std::strtod( s, &end );
+		if( end == s || end == NULL || !std::isfinite( v ) || v <= 0.0 )
+		{
+			return false;
+		}
+		if( *end == '\0' || idStr::Icmp( end, "gal" ) == 0 || idStr::Icmp( end, "g" ) == 0 )
+		{
+			const double clampedGal = Max( kMinGallons, Min( kMaxGallons, v ) );
+			outQ = Max<int64_t>( 1, int64_t( clampedGal * double( SJ_FLUID_Q_PER_GALLON ) + 0.5 ) );
+			return true;
+		}
+		if( idStr::Icmp( end, "q" ) == 0 )
+		{
+			char* intEnd = NULL;
+			const long long iv = std::strtoll( s, &intEnd, 10 );
+			if( intEnd == end && iv > 0 )
+			{
+				outQ = Min<int64_t>( kMaxQ, int64_t( iv ) );
+			}
+			else
+			{
+				const double clampedQ = Max( 1.0, Min( double( kMaxQ ), v ) );
+				outQ = Max<int64_t>( 1, int64_t( clampedQ + 0.5 ) );
+			}
+			return true;
+		}
+		if( idStr::Icmp( end, "u3" ) == 0 )
+		{
+			const double qVal = Max( 1.0, Min( double( kMaxQ ), v * double( SJ_FLUID_Q_PER_U3 ) ) );
+			outQ = Max<int64_t>( 1, int64_t( qVal + 0.5 ) );
+			return true;
+		}
+		return false;
+	};
+
+	sjFluidElement_t elem = SJ_ELEM_WATER;
+	int64_t totalQ = int64_t( 25.0 * double( SJ_FLUID_Q_PER_GALLON ) + 0.5 );
+	enum spawnMode_t
+	{
+		SPAWN_MODE_AIM = 0,
+		SPAWN_MODE_HERE,
+		SPAWN_MODE_STREAM,
+		SPAWN_MODE_COORDS
+	};
+	spawnMode_t mode = SPAWN_MODE_AIM;
+	float streamSpeed = 340.0f;
+	idVec3 explicitPos = vec3_origin;
+
+	const int argc = args.Argc();
+	int argIdx = 1;
+
+	// Optional element name (case-insensitive: water, slime/acid, blood, oil, lava)
+	if( argIdx < argc )
+	{
+		const char* tok = args.Argv( argIdx );
+		const sjFluidElement_t parsedElem = SJ_FluidFindElementByName( tok );
+		if( parsedElem != SJ_ELEM_NONE )
+		{
+			elem = parsedElem;
+			++argIdx;
+		}
+		else
+		{
+			int64_t dummyQ = 0;
+			float dummyF = 0.0f;
+			if( !isModeKeyword( tok ) && !parseVolumeToken( tok, dummyQ ) && !parsePlainFloat( tok, dummyF ) )
+			{
+				gameLocal.Printf( "spawnFluid: unknown element '%s'. Valid: water, slime (acid), blood, oil, lava.\n", tok );
+				return;
+			}
+		}
+	}
+
+	// Optional volume token (skipped if next token is a mode keyword, or if exactly 3 plain floats remain as <x y z>)
+	if( argIdx < argc && !isModeKeyword( args.Argv( argIdx ) ) )
+	{
+		bool isBareCoords = false;
+		if( argc - argIdx == 3 )
+		{
+			float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+			if( parsePlainFloat( args.Argv( argIdx ), cx ) &&
+				parsePlainFloat( args.Argv( argIdx + 1 ), cy ) &&
+				parsePlainFloat( args.Argv( argIdx + 2 ), cz ) )
+			{
+				isBareCoords = true;
+			}
+		}
+		if( !isBareCoords )
+		{
+			int64_t parsedQ = 0;
+			if( parseVolumeToken( args.Argv( argIdx ), parsedQ ) )
+			{
+				totalQ = parsedQ;
+				++argIdx;
+			}
+		}
+	}
+
+	// Optional placement mode
+	if( argIdx < argc )
+	{
+		const char* tok = args.Argv( argIdx );
+		if( idStr::Icmp( tok, "aim" ) == 0 )
+		{
+			mode = SPAWN_MODE_AIM;
+			++argIdx;
+		}
+		else if( idStr::Icmp( tok, "here" ) == 0 || idStr::Icmp( tok, "feet" ) == 0 || idStr::Icmp( tok, "self" ) == 0 )
+		{
+			mode = SPAWN_MODE_HERE;
+			++argIdx;
+		}
+		else if( idStr::Icmp( tok, "stream" ) == 0 || idStr::Icmp( tok, "pour" ) == 0 || idStr::Icmp( tok, "hose" ) == 0 )
+		{
+			mode = SPAWN_MODE_STREAM;
+			++argIdx;
+			if( argIdx < argc )
+			{
+				float parsedSpeed = 0.0f;
+				if( !parsePlainFloat( args.Argv( argIdx ), parsedSpeed ) || parsedSpeed <= 0.0f )
+				{
+					gameLocal.Printf( "spawnFluid: invalid stream speed '%s'.\n", args.Argv( argIdx ) );
+					return;
+				}
+				streamSpeed = idMath::ClampFloat( 32.0f, 2000.0f, parsedSpeed );
+				++argIdx;
+			}
+		}
+		else if( argc - argIdx >= 3 )
+		{
+			float x = 0.0f, y = 0.0f, z = 0.0f;
+			if( parsePlainFloat( args.Argv( argIdx ), x ) &&
+				parsePlainFloat( args.Argv( argIdx + 1 ), y ) &&
+				parsePlainFloat( args.Argv( argIdx + 2 ), z ) )
+			{
+				mode = SPAWN_MODE_COORDS;
+				explicitPos.Set( x, y, z );
+				argIdx += 3;
+			}
+			else
+			{
+				gameLocal.Printf( "spawnFluid: unrecognized argument '%s'. Run 'spawnFluid help' for usage.\n", tok );
+				return;
+			}
+		}
+		else
+		{
+			gameLocal.Printf( "spawnFluid: unrecognized argument '%s'. Run 'spawnFluid help' for usage.\n", tok );
+			return;
+		}
+	}
+
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	idVec3 pos = explicitPos;
+	const char* modeStr = "aim";
+	int64_t injectedQ = 0;
+
+	if( mode == SPAWN_MODE_STREAM )
+	{
+		if( player == NULL )
+		{
+			gameLocal.Printf( "spawnFluid: stream mode requires a local player (use explicit '<x> <y> <z>' without a player).\n" );
+			return;
+		}
+		const idVec3 eyePos = player->GetEyePosition();
+		idVec3 forward, right, up;
+		player->viewAngles.ToVectors( &forward, &right, &up );
+		pos = eyePos + forward * 20.0f - up * 6.0f;
+		trace_t muzzleTr;
+		gameLocal.clip.TracePoint( muzzleTr, eyePos, pos, MASK_SOLID, player );
+		if( muzzleTr.fraction < 1.0f )
+		{
+			pos = muzzleTr.endpos + muzzleTr.c.normal * 4.0f;
+		}
+		const idVec3 streamVel = forward * streamSpeed + up * ( streamSpeed * 0.10f );
+		injectedQ = SJ_FluidSpawnStream( pos, streamVel, elem, totalQ );
+		modeStr = "stream";
+	}
+	else
+	{
+		if( mode == SPAWN_MODE_AIM )
+		{
+			if( player == NULL )
+			{
+				gameLocal.Printf( "spawnFluid: aim mode requires a local player (use explicit '<x> <y> <z>' without a player).\n" );
+				return;
+			}
+			const idVec3 eyePos = player->GetEyePosition();
+			const idVec3 forward = player->viewAngles.ToForward();
+			const idVec3 endPos = eyePos + forward * 2048.0f;
+			trace_t tr;
+			gameLocal.clip.TracePoint( tr, eyePos, endPos, MASK_SOLID, player );
+			if( tr.fraction >= 1.0f )
+			{
+				pos = eyePos + forward * 256.0f;
+			}
+			else
+			{
+				pos = tr.endpos + tr.c.normal * 10.0f;
+				if( tr.c.normal.z > 0.5f )
+				{
+					pos.z += 6.0f;
+				}
+			}
+			modeStr = "aim";
+		}
+		else if( mode == SPAWN_MODE_HERE )
+		{
+			if( player == NULL || player->GetPhysics() == NULL )
+			{
+				gameLocal.Printf( "spawnFluid: here mode requires a local player (use explicit '<x> <y> <z>' without a player).\n" );
+				return;
+			}
+			pos = player->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 18.0f );
+			modeStr = "here";
+		}
+		else
+		{
+			modeStr = "coords";
+		}
+
+		// Smart multi-cell distribution so large spawns form a compact local pool without leaking through solid walls/doors
+		const double requestedGal = double( totalQ ) / double( SJ_FLUID_Q_PER_GALLON );
+		const int64_t perCellCapQ = ( requestedGal > 35.0 )
+			? Max( int64_t( 24 ) * SJ_FLUID_Q_PER_CELL_UNIT, ( totalQ + 8 ) / 9 )
+			: totalQ;
+
+		int64_t remainingQ = totalQ;
+		const int64_t firstWantQ = Min( remainingQ, perCellCapQ );
+		const int64_t firstGotQ = SJ_FluidInjectVolume( pos, elem, firstWantQ );
+		injectedQ += firstGotQ;
+		remainingQ -= firstGotQ;
+
+		if( remainingQ > 0 )
+		{
+			struct spiralCell_t
+			{
+				int dx;
+				int dy;
+				int distSq;
+			};
+			idList<spiralCell_t> spiral;
+			spiral.SetGranularity( 128 );
+			for( int dy = -5; dy <= 5; ++dy )
+			{
+				for( int dx = -5; dx <= 5; ++dx )
+				{
+					if( dx == 0 && dy == 0 )
+					{
+						continue;
+					}
+					const int d2 = dx * dx + dy * dy;
+					if( d2 <= 25 )
+					{
+						spiral.Append( { dx, dy, d2 } );
+					}
+				}
+			}
+			std::sort( spiral.Ptr(), spiral.Ptr() + spiral.Num(), []( const spiralCell_t& a, const spiralCell_t& b )
+			{
+				if( a.distSq != b.distSq )
+				{
+					return a.distSq < b.distSq;
+				}
+				const int manA = idMath::Abs( a.dx ) + idMath::Abs( a.dy );
+				const int manB = idMath::Abs( b.dx ) + idMath::Abs( b.dy );
+				if( manA != manB )
+				{
+					return manA < manB;
+				}
+				if( a.dy != b.dy )
+				{
+					return a.dy < b.dy;
+				}
+				return a.dx < b.dx;
+			} );
+
+			idList<idVec3> openCandidates;
+			openCandidates.SetGranularity( 128 );
+			for( int i = 0; i < spiral.Num() && remainingQ > 0; ++i )
+			{
+				const idVec3 candPos(
+					pos.x + float( spiral[i].dx ) * SJ_FLUID_CELL_SIZE,
+					pos.y + float( spiral[i].dy ) * SJ_FLUID_CELL_SIZE,
+					pos.z );
+				trace_t losTr;
+				gameLocal.clip.TracePoint( losTr, pos, candPos, MASK_SOLID, player );
+				if( losTr.fraction < 1.0f )
+				{
+					continue;
+				}
+				openCandidates.Append( candPos );
+				const int64_t wantQ = Min( remainingQ, perCellCapQ );
+				const int64_t gotQ = SJ_FluidInjectVolume( candPos, elem, wantQ );
+				injectedQ += gotQ;
+				remainingQ -= gotQ;
+			}
+
+			// Second uncapped pass over verified unobstructed cells if compact headroom remains
+			if( remainingQ > 0 && perCellCapQ < totalQ )
+			{
+				const int64_t extraCenter = SJ_FluidInjectVolume( pos, elem, remainingQ );
+				injectedQ += extraCenter;
+				remainingQ -= extraCenter;
+				for( int i = 0; i < openCandidates.Num() && remainingQ > 0; ++i )
+				{
+					const int64_t extraGot = SJ_FluidInjectVolume( openCandidates[i], elem, remainingQ );
+					injectedQ += extraGot;
+					remainingQ -= extraGot;
+				}
+			}
+		}
+	}
+
+	const double actualGal = double( injectedQ ) / double( SJ_FLUID_Q_PER_GALLON );
+	const char* elemName = SJ_FluidGetElementSpec( elem ).name;
+	gameLocal.Printf( "spawnFluid: spawned %.2f gal (%lld Q) of %s at (%.1f, %.1f, %.1f) [%s]\n",
+		actualGal, ( long long )injectedQ, elemName, pos.x, pos.y, pos.z, modeStr );
+}
+
+/*
+==================
 Cmd_SJFluidTest_f
 ==================
 */
@@ -5827,17 +6250,28 @@ void Cmd_SJFluidTest_f( const idCmdArgs& args )
 	const bool gatesOk = SJ_FluidRunGateTests( gateReport );
 	if( gateReport.Length() > 0 )
 	{
-		gameLocal.Printf( "%s\n", gateReport.c_str() );
+		int lineStart = 0;
+		while( lineStart < gateReport.Length() )
+		{
+			int nl = gateReport.Find( '\n', lineStart );
+			if( nl < 0 )
+			{
+				nl = gateReport.Length();
+			}
+			idStr line = gateReport.Mid( lineStart, nl - lineStart );
+			gameLocal.Printf( "%s\n", line.c_str() );
+			lineStart = nl + 1;
+		}
 	}
 	if( !gatesOk )
 	{
-		gameLocal.Printf( "sj_fluidTest: FAIL (FS1-FS14 gate tests failed)\n" );
+		gameLocal.Printf( "sj_fluidTest: FAIL (FS1-FS15 gate tests failed)\n" );
 		return;
 	}
 
 	if( gameLocal.GameState() != GAMESTATE_ACTIVE || gameLocal.GetLocalPlayer() == NULL )
 	{
-		gameLocal.Printf( "sj_fluidTest: PASS (FS1-FS14 gates passed; load a map for live integration test)\n" );
+		gameLocal.Printf( "sj_fluidTest: PASS (FS1-FS15 gates passed; load a map for live integration test)\n" );
 		return;
 	}
 	if( !gameLocal.CheatsOk( false ) || common->IsClient() )

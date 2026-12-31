@@ -1,0 +1,396 @@
+/***********************************************************************
+
+ maps/test/sj4_showcase.script
+ "UAC Hydro-Chem Sector 4" -- Interactive SJ4/SJ5 Showcase Level Script
+
+ Entry points wired to triggers/relays in sj4_showcase.map:
+   - main()                : Initializes status lights and prints welcome telemetry
+   - sj4_toggle_sluice()   : Bay 1 vertical FluidAperture sluice gate & indicator light
+   - sj4_toggle_douse()    : Bay 2 overhead water douse spout & floor sump drain
+   - sj4_on_scale_change()   : Bay 3 Stage A func_fluid_scale (>= 75% water bucket) -> bay3_inner_gate
+   - sj4_on_basin_goal()     : Bay 3 Stage B info_fluid_goal (>= 2.0 gal water) -> bay3_vault_door
+   - sj4_print_telemetry()   : Prints live 4-bay fluid grid & container telemetry
+   - sj4_run_showcase_demo() : Optional automated 4-bay live mechanics demonstration
+
+***********************************************************************/
+
+// SJ4-B & SJ4-C native C++ idEventDef declarations (bound in FluidEntities.cpp / FluidContainer.cpp)
+scriptEvent float	getFluidVolume();
+scriptEvent float	getFluidBodyId();
+scriptEvent float	getDrainedVolume();
+scriptEvent float	getFluidVolumeFor( string entName );
+scriptEvent float	getFluidVolumeInBounds( vector mins, vector maxs );
+scriptEvent float	getNextFluidBody( float afterBodyId, float elemFilter );
+scriptEvent float	getFluidBodyTotal( float bodyId );
+
+scriptEvent float	getContainerVolume();
+scriptEvent float	getContainerFillFraction();
+scriptEvent string	getContainerElement();
+scriptEvent void	setContainerVolume( float newVolQ );
+scriptEvent float	getMeasuredVolume();
+scriptEvent float	getMeasuredWeight();
+scriptEvent float	getGoalVolume();
+scriptEvent float	getGoalProgress();
+
+// Global puzzle & control states (1 US gal = 3696 Q; 1 u^3 = 16 Q)
+float g_bay2_douse_active = 0;
+float g_bay3_scale_satisfied = 0;
+float g_bay3_goal_completed = 0;
+
+void sj4_print_container_line( string entName )
+{
+	entity c;
+	float volQ;
+	float gal;
+	float pct;
+	string elem;
+
+	c = sys.getEntity( entName );
+	if ( !c ) {
+		sys.println( "  " + entName + ": <not present>" );
+		return;
+	}
+
+	volQ = c.getContainerVolume();
+	gal = volQ / 3696.0;
+	pct = c.getContainerFillFraction() * 100.0;
+	elem = c.getContainerElement();
+	sys.println( "  " + entName + " [" + elem + "]: " + gal + " gal (" + pct + "% full, " + volQ + " Q)" );
+}
+
+void sj4_print_telemetry()
+{
+	entity ctrl;
+	entity drain2;
+	entity scalePlate;
+	entity basinGoal;
+	float bay1SlimeU3;
+	float bay1WaterU3;
+	float bay1TrenchU3;
+	float bay2BasinU3;
+	float bay2LavaU3;
+	float bay2DrainedU3;
+	float bay3PoolU3;
+	float scaleQ;
+	float scaleLb;
+	float goalQ;
+	float goalPct;
+	float bay4PitU3;
+
+	ctrl = sys.getEntity( "sj4_fluid_controller" );
+	drain2 = sys.getEntity( "bay2_sump_drain" );
+	scalePlate = sys.getEntity( "bay3_scale_plate" );
+	basinGoal = sys.getEntity( "bay3_basin_goal" );
+
+	bay1SlimeU3 = 0;
+	bay1WaterU3 = 0;
+	bay1TrenchU3 = 0;
+	bay2BasinU3 = 0;
+	bay2LavaU3 = 0;
+	bay2DrainedU3 = 0;
+	bay3PoolU3 = 0;
+	scaleQ = 0;
+	scaleLb = 0;
+	goalQ = 0;
+	goalPct = 0;
+	bay4PitU3 = 0;
+
+	if ( ctrl ) {
+		bay1SlimeU3 = ctrl.getFluidVolumeFor( "bay1_reservoir_slime" );
+		bay1WaterU3 = ctrl.getFluidVolumeFor( "bay1_reservoir_water" );
+		bay1TrenchU3 = ctrl.getFluidVolumeInBounds( '-384 640 -48', '256 928 32' );
+		bay2BasinU3 = ctrl.getFluidVolumeInBounds( '768 -256 -64', '1056 128 64' );
+		bay2LavaU3 = ctrl.getFluidVolumeFor( "bay2_crucible_lava" );
+		bay3PoolU3 = ctrl.getFluidVolumeFor( "bay3_dip_pool" );
+		bay4PitU3 = ctrl.getFluidVolumeInBounds( '-1088 -288 -32', '-736 288 64' );
+	}
+	if ( drain2 ) {
+		bay2DrainedU3 = drain2.getDrainedVolume();
+	}
+	if ( scalePlate ) {
+		scaleQ = scalePlate.getMeasuredVolume();
+		scaleLb = scalePlate.getMeasuredWeight();
+	}
+	if ( basinGoal ) {
+		goalQ = basinGoal.getGoalVolume();
+		goalPct = basinGoal.getGoalProgress() * 100.0;
+	}
+
+	sys.println( "=== [UAC Hydro-Chem Sector 4 -- SJ4 Live Telemetry] ===" );
+	sys.println( "  Bay 1 (North) : slime_res=" + bay1SlimeU3 + " u^3 | water_res=" + bay1WaterU3 + " u^3 | trench=" + bay1TrenchU3 + " u^3" );
+	sys.println( "  Bay 2 (East)  : douse_on=" + g_bay2_douse_active + " | basin=" + bay2BasinU3 + " u^3 | crucible_lava=" + bay2LavaU3 + " u^3 | drained=" + bay2DrainedU3 + " u^3" );
+	sys.println( "  Bay 3 (South) : dip_pool=" + bay3PoolU3 + " u^3 | scale=" + ( scaleQ / 3696.0 ) + " gal (" + scaleLb + " lb) | goal=" + ( goalQ / 3696.0 ) + " / 2.0 gal (" + goalPct + "%)" );
+	sj4_print_container_line( "bay3_bucket_1" );
+	sj4_print_container_line( "bay3_bucket_2" );
+	sj4_print_container_line( "bay3_oil_can_1" );
+	sys.println( "  Bay 4 (West)  : target_pit_acid=" + bay4PitU3 + " u^3 (" + ( ( bay4PitU3 * 16.0 ) / 3696.0 ) + " gal)" );
+}
+
+void sj4_toggle_sluice()
+{
+	entity door;
+	entity lightEnt;
+	entity ctrl;
+	float waterResU3;
+	float trenchU3;
+
+	door = sys.getEntity( "bay1_sluice_door" );
+	lightEnt = sys.getEntity( "bay1_sluice_light" );
+	ctrl = sys.getEntity( "sj4_fluid_controller" );
+	if ( !door ) {
+		return;
+	}
+
+	waterResU3 = 0;
+	trenchU3 = 0;
+	if ( ctrl ) {
+		waterResU3 = ctrl.getFluidVolumeFor( "bay1_reservoir_water" );
+		trenchU3 = ctrl.getFluidVolumeInBounds( '-384 640 -48', '256 928 32' );
+	}
+
+	if ( door.isOpen() ) {
+		door.close();
+		if ( lightEnt ) {
+			lightEnt.setColor( 1.0, 0.35, 0.10 );
+		}
+		sys.println( "[SJ4 Bay 1] Sluice gate CLOSING (FluidAperture sealing) | reservoir_water=" + waterResU3 + " u^3 | trench=" + trenchU3 + " u^3" );
+	} else {
+		door.open();
+		if ( lightEnt ) {
+			lightEnt.setColor( 0.10, 1.00, 0.60 );
+		}
+		sys.println( "[SJ4 Bay 1] Sluice gate OPENING (FluidAperture unsealing) | reservoir_water=" + waterResU3 + " u^3 | trench=" + trenchU3 + " u^3" );
+	}
+}
+
+void sj4_toggle_douse()
+{
+	entity spout;
+	entity drain;
+	entity lightEnt;
+	entity ctrl;
+	float basinU3;
+	float drainedU3;
+
+	spout = sys.getEntity( "bay2_douse_spout" );
+	drain = sys.getEntity( "bay2_sump_drain" );
+	lightEnt = sys.getEntity( "bay2_douse_light" );
+	ctrl = sys.getEntity( "sj4_fluid_controller" );
+
+	if ( g_bay2_douse_active ) {
+		g_bay2_douse_active = 0;
+	} else {
+		g_bay2_douse_active = 1;
+	}
+
+	if ( spout ) {
+		sys.trigger( spout );
+	}
+	if ( drain ) {
+		sys.trigger( drain );
+	}
+
+	if ( lightEnt ) {
+		if ( g_bay2_douse_active ) {
+			lightEnt.setColor( 0.15, 0.75, 1.00 );
+		} else {
+			lightEnt.setColor( 0.95, 0.45, 0.10 );
+		}
+	}
+
+	basinU3 = 0;
+	drainedU3 = 0;
+	if ( ctrl ) {
+		basinU3 = ctrl.getFluidVolumeInBounds( '768 -256 -64', '1056 128 64' );
+	}
+	if ( drain ) {
+		drainedU3 = drain.getDrainedVolume();
+	}
+
+	if ( g_bay2_douse_active ) {
+		sys.println( "[SJ4 Bay 2] Overhead water douse & floor sump ACTIVATED | basin=" + basinU3 + " u^3 | drained=" + drainedU3 + " u^3" );
+	} else {
+		sys.println( "[SJ4 Bay 2] Overhead water douse & floor sump STANDBY | basin=" + basinU3 + " u^3 | drained=" + drainedU3 + " u^3" );
+	}
+}
+
+void sj4_on_scale_change()
+{
+	entity scalePlate;
+	entity gate;
+	entity lightEnt;
+	float measuredQ;
+	float measuredGal;
+	float measuredLb;
+
+	scalePlate = sys.getEntity( "bay3_scale_plate" );
+	gate = sys.getEntity( "bay3_inner_gate" );
+	lightEnt = sys.getEntity( "bay3_scale_light" );
+
+	measuredQ = 0;
+	measuredLb = 0;
+	if ( scalePlate ) {
+		measuredQ = scalePlate.getMeasuredVolume();
+		measuredLb = scalePlate.getMeasuredWeight();
+	}
+	measuredGal = measuredQ / 3696.0;
+
+	// func_fluid_scale fires target only on state transitions (!satisfied <-> satisfied)
+	if ( !g_bay3_scale_satisfied ) {
+		g_bay3_scale_satisfied = 1;
+		if ( gate ) {
+			gate.open();
+		}
+		if ( lightEnt ) {
+			lightEnt.setColor( 0.10, 1.00, 0.25 );
+		}
+		sys.println( "[SJ4 Bay 3 Stage A] Scale SATISFIED (" + measuredGal + " gal, " + measuredLb + " lb) -> bay3_inner_gate OPEN" );
+	} else {
+		g_bay3_scale_satisfied = 0;
+		if ( lightEnt ) {
+			lightEnt.setColor( 1.00, 0.20, 0.10 );
+		}
+		if ( !g_bay3_goal_completed ) {
+			if ( gate ) {
+				gate.close();
+			}
+			sys.println( "[SJ4 Bay 3 Stage A] Scale UNSATISFIED (" + measuredGal + " gal, " + measuredLb + " lb) -> bay3_inner_gate CLOSED" );
+		} else {
+			sys.println( "[SJ4 Bay 3 Stage A] Scale UNSATISFIED (" + measuredGal + " gal) -> bay3_inner_gate latched open after vault unlock" );
+		}
+	}
+}
+
+void sj4_run_showcase_demo()
+{
+	entity bucket2;
+	entity flask1;
+
+	sys.println( "=== [SJ4 Automated 4-Bay Demo Sequence Starting] ===" );
+
+	// Bay 1: Open sluice gate + breach masonry dam base
+	sj4_toggle_sluice();
+	sys.radiusDamage( '-176 924 48', $player1, $player1, $null_entity, "damage_rocketSplash", 1.0 );
+
+	// Bay 2: Ignite PG1 dry fuel_floor_oil runway + shatter lava-water glass divider
+	sys.radiusDamage( '608 -64 4', $player1, $player1, $null_entity, "damage_rocketSplash", 1.0 );
+	sys.radiusDamage( '912 132 48', $player1, $player1, $null_entity, "damage_rocketSplash", 1.0 );
+
+	// Bay 3 Stage A: Place 85% full water bucket onto func_fluid_scale
+	bucket2 = sys.getEntity( "bay3_bucket_2" );
+	if ( bucket2 ) {
+		bucket2.setLinearVelocity( '0 0 0' );
+		bucket2.setOrigin( '160 -640 20' );
+	}
+
+	// Bay 4: Shatter pressurized 15-gal acid vessel + hurl fragile acid flask
+	sys.radiusDamage( '-928 0 48', $player1, $player1, $null_entity, "damage_rocketSplash", 1.0 );
+	flask1 = sys.getEntity( "bay4_flask_1" );
+	if ( flask1 ) {
+		flask1.setOrigin( '-880 -48 80' );
+		flask1.setLinearVelocity( '-320 0 -260' );
+	}
+
+	sys.wait( 0.75 );
+
+	// Bay 3 Stage B: Deliver water bucket into recessed info_fluid_goal basin -> unlock BFG vault
+	if ( bucket2 ) {
+		bucket2.setLinearVelocity( '0 0 0' );
+		bucket2.setOrigin( '240 -912 -16' );
+	}
+
+	// Bay 2: Activate overhead douse & sump drain after fire/lava reactions develop
+	sys.wait( 0.75 );
+	sj4_toggle_douse();
+	sys.wait( 0.50 );
+
+	sys.println( "=== [SJ4 Automated 4-Bay Demo Sequence Complete] ===" );
+	sj4_print_telemetry();
+}
+
+void sj4_on_basin_goal()
+{
+	entity basinGoal;
+	entity vaultDoor;
+	entity innerGate;
+	entity lightEnt;
+	entity poolEnt;
+	float goalQ;
+	float goalGal;
+	float poolU3;
+
+	g_bay3_goal_completed = 1;
+
+	basinGoal = sys.getEntity( "bay3_basin_goal" );
+	vaultDoor = sys.getEntity( "bay3_vault_door" );
+	innerGate = sys.getEntity( "bay3_inner_gate" );
+	lightEnt = sys.getEntity( "bay3_goal_light" );
+	poolEnt = sys.getEntity( "bay3_dip_pool" );
+
+	if ( vaultDoor ) {
+		vaultDoor.open();
+	}
+	if ( innerGate ) {
+		innerGate.open();
+	}
+	if ( lightEnt ) {
+		lightEnt.setColor( 1.00, 0.82, 0.15 );
+	}
+
+	goalQ = 0;
+	if ( basinGoal ) {
+		goalQ = basinGoal.getGoalVolume();
+	}
+	goalGal = goalQ / 3696.0;
+
+	poolU3 = 0;
+	if ( poolEnt ) {
+		poolU3 = poolEnt.getFluidVolume();
+	}
+
+	sys.println( "[SJ4 Bay 3 Stage B] Basin Goal COMPLETE (" + goalGal + " gal / " + goalQ + " Q) -> bay3_vault_door OPEN (BFG-9000 unlocked!)" );
+	sys.println( "  Dipping pool remaining volume: " + poolU3 + " u^3 (" + ( ( poolU3 * 16.0 ) / 3696.0 ) + " gal)" );
+	sj4_print_container_line( "bay3_bucket_1" );
+	sj4_print_container_line( "bay3_bucket_2" );
+	sj4_print_container_line( "bay3_oil_can_1" );
+}
+
+void main()
+{
+	entity l1;
+	entity l2;
+	entity l3;
+	entity l4;
+
+	sys.waitFrame();
+
+	g_bay2_douse_active = 0;
+	g_bay3_scale_satisfied = 0;
+	g_bay3_goal_completed = 0;
+
+	l1 = sys.getEntity( "bay1_sluice_light" );
+	if ( l1 ) {
+		l1.setColor( 1.00, 0.35, 0.10 );
+	}
+	l2 = sys.getEntity( "bay2_douse_light" );
+	if ( l2 ) {
+		l2.setColor( 0.95, 0.45, 0.10 );
+	}
+	l3 = sys.getEntity( "bay3_scale_light" );
+	if ( l3 ) {
+		l3.setColor( 1.00, 0.20, 0.10 );
+	}
+	l4 = sys.getEntity( "bay3_goal_light" );
+	if ( l4 ) {
+		l4.setColor( 0.20, 0.50, 1.00 );
+	}
+
+	sys.println( "==============================================================" );
+	sys.println( " UAC Hydro-Chem Sector 4 (maps/test/sj4_showcase) initialized " );
+	sys.println( "   North (Bay 1): Masonry Dam, Sluice Gate, Buoyancy & Trench " );
+	sys.println( "   East  (Bay 2): Stratified Oil/Water, PG1 Trail & Lava Boil " );
+	sys.println( "   South (Bay 3): Slosh Buckets, Dip/Spout & Scale/Goal Vault " );
+	sys.println( "   West  (Bay 4): Acid Flasks, Pressurized Vessel & Ragdolls  " );
+	sys.println( "==============================================================" );
+	sj4_print_telemetry();
+}

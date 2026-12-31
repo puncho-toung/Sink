@@ -1,0 +1,2478 @@
+Version 2
+// entity 0 (Airtight 64u structural shell + 16u-aligned 4-bay facility)
+{
+"classname" "worldspawn"
+"def_player" "sj4_player_doommarine"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 1
+{
+ brushDef3
+ {
+  ( 0 0 -1 384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -448 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 2
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 3
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 4
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 5
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -1216 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 6
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 7
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 8
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 9
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 10
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 11
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 12
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 13
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 14
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 15
+{
+ brushDef3
+ {
+  ( 0 0 -1 320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 16
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 17
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 18
+{
+ brushDef3
+ {
+  ( 0 0 -1 256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 19
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 20
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 21
+{
+ brushDef3
+ {
+  ( 0 0 -1 256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 22
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 23
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 24
+{
+ brushDef3
+ {
+  ( 0 0 -1 256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 25
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 26
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 27
+{
+ brushDef3
+ {
+  ( 0 0 -1 256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 -512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 480 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 28
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 -144 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -144 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 29
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 176 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 -240 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 -48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+// primitive 30
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -640 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 31
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 624 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -640 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 32
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 -160 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 560 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 -624 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+// primitive 33
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 576 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 -608 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+// primitive 34
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 608 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 -640 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+// primitive 35
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/rock01" 0 0 0
+  ( 0 0 1 48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/rock01" 0 0 0
+  ( -1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/rock01" 0 0 0
+  ( 1 0 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/rock01" 0 0 0
+  ( 0 -1 0 640 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/rock01" 0 0 0
+  ( 0 1 0 -928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/rock01" 0 0 0
+ }
+}
+// primitive 36
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 640 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 -928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+// primitive 37
+{
+ brushDef3
+ {
+  ( 0 0 -1 -48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 38
+{
+ brushDef3
+ {
+  ( 0 0 -1 -48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -832 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 39
+{
+ brushDef3
+ {
+  ( 0 0 -1 -48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 832 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -864 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 40
+{
+ brushDef3
+ {
+  ( 0 0 -1 -48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 864 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -896 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 41
+{
+ brushDef3
+ {
+  ( 0 0 -1 -48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 896 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 42
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 43
+{
+ brushDef3
+ {
+  ( 0 0 -1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 44
+{
+ brushDef3
+ {
+  ( 0 0 -1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 45
+{
+ brushDef3
+ {
+  ( 0 0 -1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 46
+{
+ brushDef3
+ {
+  ( 0 0 -1 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 47
+{
+ brushDef3
+ {
+  ( 0 0 -1 160 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 912 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 48
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 49
+{
+ brushDef3
+ {
+  ( 0 0 -1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 352 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 50
+{
+ brushDef3
+ {
+  ( 0 0 -1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -224 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -1136 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 51
+{
+ brushDef3
+ {
+  ( 0 0 -1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 52
+{
+ brushDef3
+ {
+  ( 0 0 -1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 -352 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 1136 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 53
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -704 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 54
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -576 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 55
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fuel_floor_oil" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fuel_floor_oil" 0 0 0
+  ( -1 0 0 576 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fuel_floor_oil" 0 0 0
+  ( 1 0 0 -704 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fuel_floor_oil" 0 0 0
+  ( 0 -1 0 -96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fuel_floor_oil" 0 0 0
+  ( 0 1 0 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fuel_floor_oil" 0 0 0
+ }
+}
+// primitive 56
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -704 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 57
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 560 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 -640 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 208 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+// primitive 58
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 704 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 59
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 752 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 60
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fuel_floor_oil" 0 0 0
+  ( 0 0 1 16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fuel_floor_oil" 0 0 0
+  ( -1 0 0 704 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fuel_floor_oil" 0 0 0
+  ( 1 0 0 -768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fuel_floor_oil" 0 0 0
+  ( 0 -1 0 -96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fuel_floor_oil" 0 0 0
+  ( 0 1 0 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fuel_floor_oil" 0 0 0
+ }
+}
+// primitive 61
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 704 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 62
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 752 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 63
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 736 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -352 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 64
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 65
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -272 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 66
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -144 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 67
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -144 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 68
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 1024 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -144 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 69
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 144 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 70
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 71
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -352 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 72
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 73
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( -1 0 0 1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 1 0 0 -1072 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 -1 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+  ( 0 1 0 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8" 0 0 0
+ }
+}
+// primitive 74
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 0 1 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( -1 0 0 1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 1 0 0 -1088 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 -1 0 128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+  ( 0 1 0 -352 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/rock/lanrock1" 0 0 0
+ }
+}
+// primitive 75
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 76
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 -352 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -672 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 608 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 77
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 -48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 -48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 -688 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 624 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+// primitive 78
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 352 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 79
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -352 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 80
+{
+ brushDef3
+ {
+  ( 0 0 -1 -48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 -224 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 -928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+// primitive 81
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 160 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 82
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 -160 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 -928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 832 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+// primitive 83
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -160 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -832 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 84
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 85
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 86
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -784 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 87
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -784 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 88
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 784 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 89
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 784 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 90
+{
+ brushDef3
+ {
+  ( 0 0 -1 128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 784 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 91
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -816 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 92
+{
+ brushDef3
+ {
+  ( 0 0 -1 128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -816 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 93
+{
+ brushDef3
+ {
+  ( 0 0 -1 128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -784 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 94
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -112 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 95
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -112 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 96
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 112 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -880 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 97
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -816 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 98
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -880 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 816 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 99
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 112 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -208 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 880 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 100
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 208 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 -272 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 -944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 880 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+// primitive 101
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 272 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 880 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 102
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 112 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -1024 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 103
+{
+ brushDef3
+ {
+  ( 0 0 -1 128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -1024 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 1008 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 104
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 112 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -1040 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 1024 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 105
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 112 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -1040 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 1024 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 106
+{
+ brushDef3
+ {
+  ( 0 0 -1 256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -1040 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 1024 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 107
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -1040 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 1024 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 108
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 112 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 1040 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 109
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 208 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 -272 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 -1120 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 1072 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+// primitive 110
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -704 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 512 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 111
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 -672 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 608 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 112
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -736 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 704 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 113
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -736 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 704 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 114
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 -736 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 704 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+// primitive 115
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 -736 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 704 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+// primitive 116
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -736 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 704 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 117
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 736 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 118
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 736 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -384 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 119
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -1152 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 1088 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+// primitive 120
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 0 1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( -1 0 0 -1088 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 1 0 0 736 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 -1 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+  ( 0 1 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/conc_panel02" 0 0 0
+ }
+}
+}
+// entity 1 (Faces North directly toward hub_weapon_grabber on Armory Plinth & Bay 1)
+{
+"classname" "info_player_start"
+"name" "player_start_hub"
+"origin" "0 -160 0"
+"angle" "90"
+}
+// entity 2 (Global 16u fluid grid budget & blood-water reach config)
+{
+"classname" "info_fluid"
+"name" "sj4_fluid_controller"
+"origin" "0 0 160"
+"max_active_cells" "64000"
+"reach" "8"
+"film_drying" "1"
+}
+// entity 3 (Hub armory plinth)
+{
+"classname" "weapon_grabber"
+"name" "hub_weapon_grabber"
+"origin" "0 -32 16"
+}
+// entity 4 (Hub armory plinth)
+{
+"classname" "weapon_shotgun"
+"name" "hub_weapon_shotgun"
+"origin" "-56 -32 16"
+}
+// entity 5 (Hub armory plinth)
+{
+"classname" "weapon_plasmagun"
+"name" "hub_weapon_plasmagun"
+"origin" "56 -32 16"
+}
+// entity 6 (Hub armory plinth)
+{
+"classname" "weapon_rocketlauncher"
+"name" "hub_weapon_rl"
+"origin" "-112 -32 16"
+}
+// entity 7 (Hub armory plinth)
+{
+"classname" "weapon_handgrenade"
+"name" "hub_weapon_grenade"
+"origin" "112 -32 16"
+}
+// entity 8 (Hub armory plinth)
+{
+"classname" "item_medkit"
+"name" "hub_medkit_1"
+"origin" "-112 0 16"
+}
+// entity 9 (Hub armory plinth)
+{
+"classname" "ammo_shells_large"
+"name" "hub_ammo_shells"
+"origin" "-56 0 16"
+}
+// entity 10 (Hub armory plinth)
+{
+"classname" "ammo_cells_large"
+"name" "hub_ammo_cells"
+"origin" "0 0 16"
+}
+// entity 11 (Hub armory plinth)
+{
+"classname" "ammo_rockets_large"
+"name" "hub_ammo_rockets"
+"origin" "56 0 16"
+}
+// entity 12 (Hub armory plinth)
+{
+"classname" "item_medkit"
+"name" "hub_medkit_2"
+"origin" "112 0 16"
+}
+// entity 13 (Prints live SJ4 fluid/container telemetry to console)
+{
+"classname" "trigger_multiple"
+"name" "hub_telemetry_pad"
+"model" "hub_telemetry_pad"
+"wait" "3.0"
+"call" "sj4_print_telemetry"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( 0 0 1 -80 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( -1 0 0 176 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( 1 0 0 -240 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( 0 -1 0 -48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+ }
+}
+}
+// entity 14 (Bay 1 supported masonry breach wall (1.8x density chunks sink))
+{
+"classname" "func_destruct_masonry"
+"name" "bay1_masonry_dam"
+"break_mode" "supported"
+"require_support" "1"
+"piece_count" "18"
+"fracture_seed" "401"
+"health" "35"
+"min_damage" "8"
+"fluid_seal" "1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/dam_masonry" 0 0 0
+  ( 0 0 1 -160 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/dam_masonry" 0 0 0
+  ( -1 0 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/dam_masonry" 0 0 0
+  ( 1 0 0 64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/dam_masonry" 0 0 0
+  ( 0 -1 0 928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/dam_masonry" 0 0 0
+  ( 0 1 0 -944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/dam_masonry" 0 0 0
+ }
+}
+}
+// entity 15 (Bay 1 vertical lift FluidAperture sluice gate)
+{
+"classname" "func_door"
+"name" "bay1_sluice_door"
+"model" "bay1_sluice_door"
+"movedir" "-1"
+"lip" "8"
+"speed" "160"
+"wait" "-1"
+"no_touch" "1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -160 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 -944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+}
+// entity 16 (Bay 1 walk-on sluice gate toggle pad)
+{
+"classname" "trigger_multiple"
+"name" "bay1_sluice_pad"
+"model" "bay1_sluice_pad"
+"wait" "4.5"
+"call" "sj4_toggle_sluice"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( 0 0 1 -80 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( -1 0 0 96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( 1 0 0 -160 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( 0 -1 0 560 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( 0 1 0 -624 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+ }
+}
+}
+// entity 17 (Relay fired by shootable sluice button)
+{
+"classname" "trigger_relay"
+"name" "bay1_sluice_relay"
+"origin" "128 632 96"
+"call" "sj4_toggle_sluice"
+}
+// entity 18 (Shootable relay button seated flush on Bay 1 observation parapet)
+{
+"classname" "func_damagable"
+"name" "bay1_sluice_shoot_btn"
+"model" "bay1_sluice_shoot_btn"
+"health" "1"
+"count" "-1"
+"wait" "1.5"
+"target" "bay1_sluice_relay"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 0 1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 112 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 1 0 0 -144 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 -1 0 624 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( 0 1 0 -640 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+ }
+}
+}
+// entity 19 (Bay 1 left reservoir chamber (96u deep toxic slime))
+{
+"classname" "func_fluid_slime"
+"name" "bay1_reservoir_slime"
+"element" "slime"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_slime" 0 0 0
+  ( 0 0 1 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_slime" 0 0 0
+  ( -1 0 0 -352 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_slime" 0 0 0
+  ( 1 0 0 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_slime" 0 0 0
+  ( 0 -1 0 944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_slime" 0 0 0
+  ( 0 1 0 -1136 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_slime" 0 0 0
+ }
+}
+}
+// entity 20 (Bay 1 right reservoir chamber (96u deep water behind sluice gate))
+{
+"classname" "func_fluid_water"
+"name" "bay1_reservoir_water"
+"element" "water"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 0 0 1 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( -1 0 0 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 1 0 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 0 -1 0 944 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 0 1 0 -1136 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+ }
+}
+}
+// entity 21 (Bay 1 buoyant wooden crate/raft (floats in rising flood))
+{
+"classname" "moveable_base_brick"
+"name" "bay1_wood_crate_1"
+"model" "bay1_wood_crate_1"
+"origin" "-256 784 -31"
+"density" "0.002"
+"friction" "0.45"
+"bouncyness" "0.1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( -1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 -1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+ }
+}
+}
+// entity 22 (Bay 1 buoyant wooden crate/raft (floats in rising flood))
+{
+"classname" "moveable_base_brick"
+"name" "bay1_wood_crate_2"
+"model" "bay1_wood_crate_2"
+"origin" "-144 832 -31"
+"density" "0.002"
+"friction" "0.45"
+"bouncyness" "0.1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( -1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 -1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+ }
+}
+}
+// entity 23 (Bay 1 buoyant wooden crate/raft (floats in rising flood))
+{
+"classname" "moveable_base_brick"
+"name" "bay1_wood_crate_3"
+"model" "bay1_wood_crate_3"
+"origin" "96 816 -31"
+"density" "0.002"
+"friction" "0.45"
+"bouncyness" "0.1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( -1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 -1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+ }
+}
+}
+// entity 24 (Bay 1 buoyant wooden crate/raft (floats in rising flood))
+{
+"classname" "moveable_base_brick"
+"name" "bay1_wood_raft_1"
+"model" "bay1_wood_raft_1"
+"origin" "0 720 -39"
+"density" "0.002"
+"friction" "0.45"
+"bouncyness" "0.1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -8 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 0 1 -8 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( -1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 -1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+ }
+}
+}
+// entity 25 (Bay 1 flood trench zombie security pistol target)
+{
+"classname" "monster_zsec_pistol"
+"name" "bay1_trench_zsec"
+"origin" "-192 720 -48"
+"angle" "270"
+"ambush" "1"
+}
+// entity 26 (Bay 1 flood trench demon imp (tests slime damage & FL4-A2 AAS veto))
+{
+"classname" "monster_demon_imp"
+"name" "bay1_trench_imp"
+"origin" "64 736 -48"
+"angle" "270"
+"ambush" "1"
+}
+// entity 27 (Bay 2 lower stratified water layer (z = -64..-32))
+{
+"classname" "func_fluid_water"
+"name" "bay2_basin_water"
+"element" "water"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 0 0 1 32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( -1 0 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 1 0 0 -1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 0 -1 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 0 1 0 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+ }
+}
+}
+// entity 28 (Bay 2 upper stratified floating oil layer (z = -32..-16))
+{
+"classname" "func_fluid_oil"
+"name" "bay2_basin_oil"
+"element" "oil"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -32 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_oil" 0 0 0
+  ( 0 0 1 16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_oil" 0 0 0
+  ( -1 0 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_oil" 0 0 0
+  ( 1 0 0 -1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_oil" 0 0 0
+  ( 0 -1 0 -256 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_oil" 0 0 0
+  ( 0 1 0 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_oil" 0 0 0
+ }
+}
+}
+// entity 29 (Bay 2 breakable containment pane holding molten lava)
+{
+"classname" "func_destruct_glass"
+"name" "bay2_lava_glass"
+"piece_count" "14"
+"fracture_seed" "202"
+"health" "15"
+"min_damage" "2"
+"fluid_seal" "1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/containment_glass" 0 0 0
+  ( 0 0 1 -96 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/containment_glass" 0 0 0
+  ( -1 0 0 800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/containment_glass" 0 0 0
+  ( 1 0 0 -1024 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/containment_glass" 0 0 0
+  ( 0 -1 0 128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/containment_glass" 0 0 0
+  ( 0 1 0 -144 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/containment_glass" 0 0 0
+ }
+}
+}
+// entity 30 (Bay 2 raised lava crucible (spills into water -> steam + boil))
+{
+"classname" "func_fluid_lava"
+"name" "bay2_crucible_lava"
+"element" "lava"
+"temperature" "1100"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_lava" 0 0 0
+  ( 0 0 1 -64 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_lava" 0 0 0
+  ( -1 0 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_lava" 0 0 0
+  ( 1 0 0 -1056 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_lava" 0 0 0
+  ( 0 -1 0 144 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_lava" 0 0 0
+  ( 0 1 0 -320 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_lava" 0 0 0
+ }
+}
+}
+// entity 31 (Bay 2 overhead water douse emitter)
+{
+"classname" "func_fluid_source"
+"name" "bay2_douse_spout"
+"origin" "912 -64 256"
+"element" "water"
+"start_on" "0"
+"rate_u3_s" "16384"
+"velocity" "0 0 -160"
+}
+// entity 32 (Bay 2 basin floor sump drain)
+{
+"classname" "func_fluid_drain"
+"name" "bay2_sump_drain"
+"origin" "912 -64 -48"
+"element" "any"
+"rate_u3_s" "24576"
+"drain_radius" "208"
+"start_on" "0"
+}
+// entity 33 (Bay 2 walk-in control pad toggling overhead douse & floor sump)
+{
+"classname" "trigger_multiple"
+"name" "bay2_douse_pad"
+"model" "bay2_douse_pad"
+"wait" "4.5"
+"call" "sj4_toggle_douse"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( 0 0 1 -80 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( -1 0 0 560 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( 1 0 0 -640 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( 0 -1 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+  ( 0 1 0 208 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/common/trigger" 0 0 0
+ }
+}
+}
+// entity 34 (4.0 gal open hollow bucket (25% initial fill -> refill at pool/spout))
+{
+"classname" "moveable_water_bucket"
+"name" "bay3_bucket_1"
+"origin" "-312 -640 46"
+"initial_fill_pct" "0.25"
+}
+// entity 35 (4.0 gal open hollow bucket (85% initial fill -> ready for slosh carry))
+{
+"classname" "moveable_water_bucket"
+"name" "bay3_bucket_2"
+"origin" "-264 -640 46"
+"initial_fill_pct" "0.85"
+}
+// entity 36 (2.0 gal open oil canister (tests element filtering & flammable spill))
+{
+"classname" "moveable_oil_can"
+"name" "bay3_oil_can_1"
+"origin" "-216 -640 46"
+"initial_fill_pct" "0.80"
+}
+// entity 37 (Bay 3 sunken water dipping pool)
+{
+"classname" "func_fluid_water"
+"name" "bay3_dip_pool"
+"element" "water"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -48 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( -1 0 0 -352 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 1 0 0 224 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 0 -1 0 -928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 0 1 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+ }
+}
+// primitive 1
+{
+ brushDef3
+ {
+  ( 0 0 -1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 0 0 1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( -1 0 0 -224 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 0 -1 0 -928 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+  ( 0 1 0 768 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/fluid_water" 0 0 0
+ }
+}
+}
+// entity 38 (Bay 3 continuous 60 GPM overhead water refill faucet)
+{
+"classname" "func_fluid_source"
+"name" "bay3_refill_spout"
+"origin" "-112 -880 96"
+"element" "water"
+"rate_gpm" "60"
+"start_on" "1"
+"velocity" "0 0 -80"
+}
+// entity 39 (Keeps recessed spout sink grate from overflowing Bay 3 floor)
+{
+"classname" "func_fluid_drain"
+"name" "bay3_spout_overflow_drain"
+"origin" "-112 -880 -8"
+"element" "water"
+"rate_u3_s" "16384"
+"drain_radius" "40"
+"start_on" "1"
+}
+// entity 40 (Stage A scale pedestal requiring >= 75% full water container)
+{
+"classname" "func_fluid_scale"
+"name" "bay3_scale_plate"
+"model" "bay3_scale_plate"
+"element" "water"
+"min_fill_pct" "0.75"
+"repeatable" "1"
+"fire_on_unsatisfy" "1"
+"target" "bay3_scale_relay"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_floor/grill_floor5" 0 0 0
+  ( -1 0 0 128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -672 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 608 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+}
+// entity 41 (Stage A scale transition relay -> sj4_on_scale_change())
+{
+"classname" "trigger_relay"
+"name" "bay3_scale_relay"
+"origin" "160 -640 64"
+"call" "sj4_on_scale_change"
+}
+// entity 42 (Stage A sliding security gate into Stage B basin chamber)
+{
+"classname" "func_door"
+"name" "bay3_inner_gate"
+"model" "bay3_inner_gate"
+"movedir" "0"
+"lip" "8"
+"speed" "240"
+"wait" "-1"
+"no_touch" "1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -800 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 784 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+}
+// entity 43 (Stage B receiving basin goal (>= 2.0 gal water unlocks BFG vault))
+{
+"classname" "info_fluid_goal"
+"name" "bay3_basin_goal"
+"origin" "240 -912 -16"
+"element" "water"
+"target_gal" "2.0"
+"goal_radius" "48"
+"size" "64 64 48"
+"accept_containers" "1"
+"accept_world_grid" "1"
+"repeatable" "0"
+"target" "bay3_goal_relay"
+}
+// entity 44 (Stage B goal completion relay -> sj4_on_basin_goal())
+{
+"classname" "trigger_relay"
+"name" "bay3_goal_relay"
+"origin" "240 -912 64"
+"call" "sj4_on_basin_goal"
+}
+// entity 45 (Stage B reward vault blast door)
+{
+"classname" "func_door"
+"name" "bay3_vault_door"
+"model" "bay3_vault_door"
+"movedir" "-1"
+"lip" "8"
+"speed" "180"
+"wait" "-1"
+"no_touch" "1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 0 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 0 1 -128 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( -1 0 0 192 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 1 0 0 -288 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 -1 0 -1040 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+  ( 0 1 0 1024 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/base_wall/minwall8blu" 0 0 0
+ }
+}
+}
+// entity 46 (Stage B vault reward BFG-9000)
+{
+"classname" "weapon_bfg"
+"name" "bay3_reward_bfg"
+"origin" "224 -1096 16"
+}
+// entity 47 (Stage B vault reward BFG cell pack)
+{
+"classname" "ammo_bfg_small"
+"name" "bay3_reward_bfg_ammo"
+"origin" "256 -1096 16"
+}
+// entity 48 (1.0 gal breakable closed slime glass flask)
+{
+"classname" "moveable_acid_flask"
+"name" "bay4_flask_1"
+"origin" "-640 -84 46"
+}
+// entity 49 (1.0 gal breakable closed slime glass flask)
+{
+"classname" "moveable_acid_flask"
+"name" "bay4_flask_2"
+"origin" "-640 -28 46"
+}
+// entity 50 (1.0 gal breakable closed slime glass flask)
+{
+"classname" "moveable_acid_flask"
+"name" "bay4_flask_3"
+"origin" "-640 28 46"
+}
+// entity 51 (1.0 gal breakable closed slime glass flask)
+{
+"classname" "moveable_acid_flask"
+"name" "bay4_flask_4"
+"origin" "-640 84 46"
+}
+// entity 52 (Bay 4 target pyramid Jolt crate (~65.5 lb))
+{
+"classname" "moveable_base_brick"
+"name" "bay4_crate_b1"
+"model" "bay4_crate_b1"
+"origin" "-928 -48 -15"
+"density" "0.002"
+"friction" "0.45"
+"bouncyness" "0.1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( -1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 -1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+ }
+}
+}
+// entity 53 (Bay 4 target pyramid Jolt crate (~65.5 lb))
+{
+"classname" "moveable_base_brick"
+"name" "bay4_crate_b2"
+"model" "bay4_crate_b2"
+"origin" "-928 0 -15"
+"density" "0.002"
+"friction" "0.45"
+"bouncyness" "0.1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( -1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 -1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+ }
+}
+}
+// entity 54 (Bay 4 target pyramid Jolt crate (~65.5 lb))
+{
+"classname" "moveable_base_brick"
+"name" "bay4_crate_b3"
+"model" "bay4_crate_b3"
+"origin" "-928 48 -15"
+"density" "0.002"
+"friction" "0.45"
+"bouncyness" "0.1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( -1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 -1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+ }
+}
+}
+// entity 55 (Bay 4 target pyramid Jolt crate (~65.5 lb))
+{
+"classname" "moveable_base_brick"
+"name" "bay4_crate_m1"
+"model" "bay4_crate_m1"
+"origin" "-928 -24 18"
+"density" "0.002"
+"friction" "0.45"
+"bouncyness" "0.1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( -1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 -1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+ }
+}
+}
+// entity 56 (Bay 4 target pyramid Jolt crate (~65.5 lb))
+{
+"classname" "moveable_base_brick"
+"name" "bay4_crate_m2"
+"model" "bay4_crate_m2"
+"origin" "-928 24 18"
+"density" "0.002"
+"friction" "0.45"
+"bouncyness" "0.1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( -1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 -1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/buoyant_wood" 0 0 0
+ }
+}
+}
+// entity 57 (Pressurized dynamic breakable vessel (15.0 gal slime = 55440 Q))
+{
+"classname" "func_destruct_vessel"
+"name" "bay4_acid_vessel"
+"origin" "-928 0 51"
+"dynamic_vessel" "1"
+"mass" "45"
+"fluid_element" "1"
+"sealed_volume_q" "55440"
+"piece_count" "12"
+"fracture_seed" "404"
+"health" "25"
+"min_damage" "5"
+"fluid_seal" "1"
+// primitive 0
+{
+ brushDef3
+ {
+  ( 0 0 -1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/containment_glass" 0 0 0
+  ( 0 0 1 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/containment_glass" 0 0 0
+  ( -1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/containment_glass" 0 0 0
+  ( 1 0 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/containment_glass" 0 0 0
+  ( 0 -1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/containment_glass" 0 0 0
+  ( 0 1 0 -16 ) ( ( 0.0078125 0 0 ) ( 0 0.0078125 0 ) ) "textures/sj4_showcase/containment_glass" 0 0 0
+ }
+}
+}
+// entity 58 (Bay 4 target zombie 1 (SJ5 idPhysics_SJRagdoll on kill))
+{
+"classname" "monster_zsec_pistol"
+"name" "bay4_target_zsec_1"
+"origin" "-928 -144 -32"
+"angle" "0"
+"ambush" "1"
+}
+// entity 59 (Bay 4 target zombie 2 (SJ5 idPhysics_SJRagdoll on kill))
+{
+"classname" "monster_zsec_pistol"
+"name" "bay4_target_zsec_2"
+"origin" "-928 144 -32"
+"angle" "0"
+"ambush" "1"
+}
+// entity 60 (Facility illumination)
+{
+"classname" "light"
+"name" "light_hub_main"
+"origin" "0 0 272"
+"light_radius" "640 640 360"
+"_color" "0.86 0.91 1.0"
+}
+// entity 61 (Facility illumination)
+{
+"classname" "light"
+"name" "light_hub_armory"
+"origin" "0 -24 144"
+"light_radius" "260 260 180"
+"_color" "1.0 0.86 0.65"
+}
+// entity 62 (Facility illumination)
+{
+"classname" "light"
+"name" "light_arch_north"
+"origin" "0 432 208"
+"light_radius" "260 260 200"
+"_color" "0.35 0.95 0.62"
+}
+// entity 63 (Facility illumination)
+{
+"classname" "light"
+"name" "light_arch_east"
+"origin" "432 0 208"
+"light_radius" "260 260 200"
+"_color" "1.0 0.58 0.24"
+}
+// entity 64 (Facility illumination)
+{
+"classname" "light"
+"name" "light_arch_south"
+"origin" "0 -432 208"
+"light_radius" "260 260 200"
+"_color" "0.40 0.82 1.0"
+}
+// entity 65 (Facility illumination)
+{
+"classname" "light"
+"name" "light_arch_west"
+"origin" "-432 0 208"
+"light_radius" "260 260 200"
+"_color" "0.74 0.96 0.34"
+}
+// entity 66 (Facility illumination)
+{
+"classname" "light"
+"name" "light_bay1_deck"
+"origin" "0 592 256"
+"light_radius" "480 320 300"
+"_color" "0.72 0.92 0.88"
+}
+// entity 67 (Facility illumination)
+{
+"classname" "light"
+"name" "light_bay1_trench"
+"origin" "-64 784 256"
+"light_radius" "520 360 360"
+"_color" "0.48 0.95 0.68"
+}
+// entity 68 (Facility illumination)
+{
+"classname" "light"
+"name" "light_bay1_reservoir"
+"origin" "-48 1040 272"
+"light_radius" "480 280 280"
+"_color" "0.55 0.90 0.95"
+}
+// entity 69 (Facility illumination)
+{
+"classname" "light"
+"name" "light_bay2_deck"
+"origin" "608 0 256"
+"light_radius" "320 480 300"
+"_color" "0.95 0.78 0.58"
+}
+// entity 70 (Facility illumination)
+{
+"classname" "light"
+"name" "light_bay2_basin"
+"origin" "912 -64 288"
+"light_radius" "420 420 380"
+"_color" "1.0 0.68 0.36"
+}
+// entity 71 (Facility illumination)
+{
+"classname" "light"
+"name" "light_bay2_crucible"
+"origin" "912 224 176"
+"light_radius" "320 260 240"
+"_color" "1.0 0.38 0.12"
+}
+// entity 72 (Facility illumination)
+{
+"classname" "light"
+"name" "light_bay3_refill"
+"origin" "-208 -800 256"
+"light_radius" "420 440 320"
+"_color" "0.62 0.86 1.0"
+}
+// entity 73 (Facility illumination)
+{
+"classname" "light"
+"name" "light_bay3_stage_a"
+"origin" "240 -640 256"
+"light_radius" "320 320 300"
+"_color" "0.75 0.88 1.0"
+}
+// entity 74 (Facility illumination)
+{
+"classname" "light"
+"name" "light_bay3_stage_b"
+"origin" "240 -912 256"
+"light_radius" "320 300 320"
+"_color" "0.70 0.85 1.0"
+}
+// entity 75 (Facility illumination)
+{
+"classname" "light"
+"name" "light_bay3_vault"
+"origin" "240 -1096 176"
+"light_radius" "220 192 220"
+"_color" "1.0 0.90 0.55"
+}
+// entity 76 (Facility illumination)
+{
+"classname" "light"
+"name" "light_bay4_deck"
+"origin" "-608 0 256"
+"light_radius" "320 480 300"
+"_color" "0.84 0.90 0.96"
+}
+// entity 77 (Facility illumination)
+{
+"classname" "light"
+"name" "light_bay4_pit"
+"origin" "-912 0 272"
+"light_radius" "440 440 360"
+"_color" "0.76 0.96 0.48"
+}
+// entity 78 (Sluice status light)
+{
+"classname" "light"
+"name" "bay1_sluice_light"
+"origin" "128 592 96"
+"light_radius" "160 160 160"
+"_color" "1.0 0.35 0.10"
+"noshadows" "1"
+"noPrelight" "1"
+}
+// entity 79 (Douse/sump status light)
+{
+"classname" "light"
+"name" "bay2_douse_light"
+"origin" "600 -248 96"
+"light_radius" "176 176 176"
+"_color" "0.95 0.45 0.10"
+"noshadows" "1"
+"noPrelight" "1"
+}
+// entity 80 (Stage A scale light)
+{
+"classname" "light"
+"name" "bay3_scale_light"
+"origin" "160 -640 112"
+"light_radius" "192 192 192"
+"_color" "1.0 0.20 0.10"
+"noshadows" "1"
+"noPrelight" "1"
+}
+// entity 81 (Stage B goal/vault light)
+{
+"classname" "light"
+"name" "bay3_goal_light"
+"origin" "240 -912 128"
+"light_radius" "224 224 224"
+"_color" "0.20 0.50 1.0"
+"noshadows" "1"
+"noPrelight" "1"
+}
+// entity 82 (Central Hub environment probe)
+{
+"classname" "env_probe"
+"name" "hub_env_probe"
+"origin" "0 0 144"
+}
+// entity 83 (Bay 1 dam/trench fluid environment probe)
+{
+"classname" "env_probe"
+"name" "bay1_env_probe"
+"origin" "-48 784 160"
+}
+// entity 84 (Bay 2 stratified basin/crucible environment probe)
+{
+"classname" "env_probe"
+"name" "bay2_env_probe"
+"origin" "880 -48 160"
+}
+// entity 85 (Bay 3 refill/slosh hall environment probe)
+{
+"classname" "env_probe"
+"name" "bay3_env_probe"
+"origin" "-48 -784 160"
+}
+// entity 86 (Bay 4 target pit/acid vessel environment probe)
+{
+"classname" "env_probe"
+"name" "bay4_env_probe"
+"origin" "-848 0 160"
+}

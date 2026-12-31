@@ -886,6 +886,8 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 	solidClassNames.AddUnique( "func_forcefield" );
 	solidClassNames.AddUnique( "func_fracture" );
 	solidClassNames.AddUnique( "func_liquid" );
+	solidClassNames.AddUnique( "func_destruct" );
+	solidClassNames.AddUnique( "func_fluid" );
 	solidClassNames.AddUnique( "func_splinemover" );
 	solidClassNames.AddUnique( "func_pendulum" );
 	solidClassNames.AddUnique( "func_plat" );

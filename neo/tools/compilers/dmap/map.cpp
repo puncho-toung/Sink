@@ -689,10 +689,11 @@ static bool	ProcessMapEntity( idMapEntity* mapEnt )
 	dmapGlobals.numEntities++;
 
 	// a map-only helper (idDeclEntityDef::IsMapOnlyClass) keeps mapEntity but gets no primitives, so nothing of it reaches the .proc
-	// SJ4-A (C1-MINOR-4): func_destruct cooks its own DSTR fracture geometry from dmapFile in Destruct_CookMap and builds its own runtime models,
-	// so skip parsing its brushes into uEntity and strip its mapEntity primitives before CM_CompileMap.
+	// SJ4-A (C1-MINOR-4) / SJ4-B: func_destruct cooks its own DSTR fracture geometry from dmapFile in Destruct_CookMap, and func_fluid*
+	// seeds its runtime 16u height-field liquid grid in SJ_FluidCaptureMapBrushes, so skip parsing their brushes into uEntity and strip
+	// their mapEntity primitives before CM_CompileMap.
 	const char* classname = mapEnt->epairs.GetString( "classname" );
-	if( idDeclEntityDef::IsMapOnlyClass( classname ) || idDeclEntityDef::IsDestructClass( classname ) )
+	if( idDeclEntityDef::IsMapOnlyClass( classname ) || idDeclEntityDef::IsDestructClass( classname ) || idDeclEntityDef::IsFluidBrushClass( classname ) )
 	{
 		uEntity->dmapOnly = true;
 		c_dmapOnlyEntities++;

@@ -156,6 +156,10 @@ static void DressCheckMapOnlyEntities()
 
 		const idDict& epairs = dmapGlobals.uEntities[i].mapEntity->epairs;
 		const char* classname = epairs.GetString( "classname" );
+		if( idDeclEntityDef::IsDestructClass( classname ) || idDeclEntityDef::IsFluidBrushClass( classname ) )
+		{
+			continue;
+		}
 		int k;
 		for( k = 0; dressEntityClasses[k] != NULL; k++ )
 		{

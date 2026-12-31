@@ -3964,6 +3964,9 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "sj_destructTest",		Cmd_SJDestructTest_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"SJ4-A breakable containment self-test (DQ5/DQ6/supported/apertures/dynamic vessel)" );
 	cmdSystem->AddCommand( "fluid_stats",			Cmd_SJFluidStats_f,			CMD_FL_GAME,				"SJ4-B live 16u fluid, body, fire, and gas telemetry" );
 	cmdSystem->AddCommand( "sj_fluidTest",			Cmd_SJFluidTest_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"SJ4-B fluid FS1-FS14 gate tests and live map breakable-dam + buoyancy + AAS integration test" );
+	cmdSystem->AddCommand( "spawnFluid",			Cmd_SJFluidSpawn_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"spawnFluid [water|slime|blood|oil|lava] [gallons=25] [aim|here|stream|<x y z>] [speed=340]: spawn interactive SJ4 liquid", ArgCompletion_SJFluidSpawn );
+	cmdSystem->AddCommand( "fluid_spawn",			Cmd_SJFluidSpawn_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"alias for spawnFluid [water|slime|blood|oil|lava] [gallons=25] [aim|here|stream|<x y z>] [speed=340]", ArgCompletion_SJFluidSpawn );
+	cmdSystem->AddCommand( "sj_fluidSpawn",			Cmd_SJFluidSpawn_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"alias for spawnFluid [water|slime|blood|oil|lava] [gallons=25] [aim|here|stream|<x y z>] [speed=340]", ArgCompletion_SJFluidSpawn );
 	cmdSystem->AddCommand( "sj_containerTest",		Cmd_SJContainerTest_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"SJ4-C container slosh/spill/fill/shatter/puzzle tests + M2-D snapshot parity" );
 	cmdSystem->AddCommand( "ad9MemReport",			Cmd_AD9MemReport_f,			CMD_FL_GAME,				"Gate AD9-3 / OD-8 memory, AAS, entity/AI, and sunkJolt step timing report" );
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );

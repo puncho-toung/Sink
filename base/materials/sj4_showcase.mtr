@@ -1,0 +1,482 @@
+/*
+===========================================================================
+
+	SunkJolt SJ4 Showcase Materials (base/materials/sj4_showcase.mtr)
+	- textures/sj4_showcase/fuel_floor_oil
+	- textures/sj4_showcase/dam_masonry
+	- textures/sj4_showcase/containment_glass
+	- textures/sj4_showcase/buoyant_wood
+	- textures/sj4_showcase/fluid_{water,slime,oil,lava,blood}
+	- _sj_fluid_{water,slime,blood,oil,lava}
+	- _sj_glass_shard
+
+===========================================================================
+*/
+
+// Dry oil-soaked concrete floor strip carrying the FL7-G / PG1 `fuel oil` keyword
+textures/sj4_showcase/fuel_floor_oil
+{
+	qer_editorimage		textures/base_floor/conc_panel02_d.tga
+	stone
+	fuel				oil
+
+	bumpmap				textures/_baked_bump/conc_panel02_h_local_9baf0f1e.png
+	{
+		blend			diffusemap
+		map				textures/base_floor/conc_panel02_d.tga
+		red				0.34
+		green			0.30
+		blue			0.24
+	}
+	{
+		blend			rmaomap
+		map				textures/base_floor/conc_panel02_rmao.png
+		red				0.42
+		green			1.0
+		blue			1.0
+	}
+}
+
+// Stone masonry dam material (1.8x water density in DestructCooker -> detached chunks sink)
+textures/sj4_showcase/dam_masonry
+{
+	qer_editorimage		textures/rock/lanrock1_d.tga
+	stone
+
+	bumpmap				textures/_baked_bump/lanrock1_local_aefa50d0.png
+	diffusemap			textures/rock/lanrock1_d.tga
+	rmaomap				textures/rock/lanrock1_rmao.png
+}
+
+// Translucent breakable containment glass (2.4x water density in DestructCooker)
+textures/sj4_showcase/containment_glass
+{
+	ssr
+	noSelfShadow
+	noShadows
+	twoSided
+	translucent
+	glass
+	forceOverlays
+
+	qer_editorimage		textures/glass/glass1
+	{
+		program			heatHaze.vfp
+		vertexParm		0		time * 0 , time * 0
+		vertexParm		1		0.35
+		fragmentProgram	heatHaze.vfp
+		fragmentMap		0		_currentRender
+		fragmentMap		1		textures/sfx/vp1
+	}
+	{
+		maskcolor
+		map				makealpha(textures/glass/glass1)
+	}
+	{
+		blend			gl_dst_alpha, gl_one
+		maskalpha
+		cubeMap			env/gen2
+		red				Parm0
+		green			Parm1
+		blue			Parm2
+		texgen			reflect
+	}
+}
+
+// Buoyant wood material (0.65x water density in DestructCooker & SURFTYPE_WOOD -> chunks/props float)
+textures/sj4_showcase/buoyant_wood
+{
+	qer_editorimage		textures/rock/rock01_d.tga
+	wood
+
+	bumpmap				textures/_baked_bump/rock01_h_local_caa966db.png
+	{
+		blend			diffusemap
+		map				textures/rock/rock01_d.tga
+		red				0.78
+		green			0.52
+		blue			0.28
+	}
+	rmaomap				textures/rock/rock01_rmao.png
+}
+
+// ===========================================================================
+// TrenchBroom Translucent Editor Preview Materials for func_fluid* Seed Brushes
+// ===========================================================================
+
+textures/sj4_showcase/fluid_water
+{
+	qer_editorimage		textures/sj4_showcase/water_ed.png
+	translucent
+	nonsolid
+	noimpact
+	noShadows
+	noSelfShadow
+	twoSided
+	water
+	liquid
+
+	{
+		blend			blend
+		map				_white
+		red				0.15
+		green			0.58
+		blue			0.95
+		alpha			0.40
+	}
+}
+
+textures/sj4_showcase/fluid_slime
+{
+	qer_editorimage		textures/sj4_showcase/slime_ed.png
+	translucent
+	nonsolid
+	noimpact
+	noShadows
+	noSelfShadow
+	twoSided
+	liquid
+
+	{
+		blend			blend
+		map				_white
+		red				0.22
+		green			0.88
+		blue			0.18
+		alpha			0.48
+	}
+}
+
+textures/sj4_showcase/fluid_oil
+{
+	qer_editorimage		textures/sj4_showcase/oil_ed.png
+	translucent
+	nonsolid
+	noimpact
+	noShadows
+	noSelfShadow
+	twoSided
+	liquid
+
+	{
+		blend			blend
+		map				_white
+		red				0.14
+		green			0.13
+		blue			0.16
+		alpha			0.62
+	}
+}
+
+textures/sj4_showcase/fluid_lava
+{
+	qer_editorimage		textures/hell/lava1.tga
+	translucent
+	nonsolid
+	noimpact
+	noShadows
+	noSelfShadow
+	twoSided
+	liquid
+
+	{
+		blend			blend
+		map				textures/hell/lavascroll.tga
+		scale			1 , 1
+		alpha			0.78
+	}
+}
+
+textures/sj4_showcase/fluid_blood
+{
+	qer_editorimage		textures/sj4_showcase/blood_ed.png
+	translucent
+	nonsolid
+	noimpact
+	noShadows
+	noSelfShadow
+	twoSided
+	liquid
+
+	{
+		blend			blend
+		map				_white
+		red				0.68
+		green			0.06
+		blue			0.08
+		alpha			0.56
+	}
+}
+
+// ===========================================================================
+// Runtime SJ4 Physical Refractive Liquids, Lava & Glass Shards
+// (_sj_fluid_{water,slime,blood,oil,lava}, _sj_glass_shard)
+//
+// Liquids use UnifiedRenderer0.92 `program refract` + `unlit` + WP-RR10
+// dual-phase divergence-free `flowMap` advection + rank-mapped `flowNoise`
+// phase decorrelation + per-cycle pseudorandom UV offset + world-continuous
+// off-axis macro-eddy UV domains + Beer-Lambert depth absorption +
+// t_FrostChain turbidity + slowly rotating Schlick-Fresnel BumpyEnvironment
+// reflections (`texgen reflect`, `blend gl_dst_alpha, gl_one`, `maskalpha`).
+// Lava uses opaque Forward+ WP-RR10 `flowMap` + `sludgeMap` + counter-
+// rotating prime-scaled `SL_AMBIENT` emissive magma layers.
+// ===========================================================================
+
+material _sj_fluid_water
+{
+	qer_editorimage		textures/sj4_showcase/water_ed.png
+	translucent
+	unlit
+	nonsolid
+	noimpact
+	noShadows
+	noSelfShadow
+	twoSided
+	water
+	liquid
+	flowMap				textures/sj4_showcase/fluid_curl_flow.png
+	flowNoise			textures/sj4_showcase/fluid_flow_noise.png
+	flowParams			0.24 4.2 5.3 0.95
+
+	{
+		blend			bumpmap
+		map				textures/_baked_bump/blood_stream1_h_local_55f8fdfb.png
+		scale			0.87 , 0.87
+		rotate			time * 0.0031 + 0.17
+		translate		time * 0.006 , time * -0.009
+	}
+	{
+		program			refract
+		scale			0.17 , 0.17
+		rotate			0.13
+		vertexParm		0		1.333 , 0.015 , 0.0 , 0.55
+		vertexParm		1		0.014 , 0.0055 , 0.0040 , 0.0
+		vertexParm		2		1.0 , 42.0 , 0.85 , 0.0
+		vertexParm		3		time * 0.0023 , time * -0.0031 , 32.0 , 0.0
+	}
+	{
+		blend			gl_dst_alpha, gl_one
+		maskalpha
+		noGlow
+		cubeMap			env/gen2
+		red				0.55
+		green			0.68
+		blue			0.75
+		texgen			reflect
+	}
+}
+
+material _sj_fluid_slime
+{
+	qer_editorimage		textures/sj4_showcase/slime_ed.png
+	translucent
+	unlit
+	nonsolid
+	noimpact
+	noShadows
+	noSelfShadow
+	twoSided
+	water
+	liquid
+	flowMap				textures/sj4_showcase/fluid_curl_flow.png
+	flowNoise			textures/sj4_showcase/fluid_flow_noise.png
+	flowParams			0.16 5.6 4.7 1.15
+
+	{
+		blend			bumpmap
+		map				textures/_baked_bump/mancubus_slime_local_54558a5c.png
+		scale			0.79 , 0.79
+		rotate			time * -0.0025 + 0.39
+		translate		time * -0.004 , time * 0.005
+	}
+	{
+		program			refract
+		scale			0.21 , 0.21
+		rotate			0.31
+		vertexParm		0		1.39 , 0.0 , 0.0 , 0.72
+		vertexParm		1		0.042 , 0.0065 , 0.048 , 0.035
+		vertexParm		2		1.0 , 56.0 , 0.45 , 0.0
+		vertexParm		3		time * -0.0017 , time * 0.0021 , 115.0 , 0.0
+	}
+	{
+		blend			gl_dst_alpha, gl_one
+		maskalpha
+		noGlow
+		cubeMap			env/gen2
+		red				0.38
+		green			0.82
+		blue			0.30
+		texgen			reflect
+	}
+}
+
+material _sj_fluid_blood
+{
+	qer_editorimage		textures/sj4_showcase/blood_ed.png
+	translucent
+	unlit
+	nonsolid
+	noimpact
+	noShadows
+	noSelfShadow
+	twoSided
+	water
+	liquid
+	flowMap				textures/sj4_showcase/fluid_curl_flow.png
+	flowNoise			textures/sj4_showcase/fluid_flow_noise.png
+	flowParams			0.19 4.8 5.1 1.05
+
+	{
+		blend			bumpmap
+		map				textures/_baked_bump/blood_stream1_h_local_55f8fdfb.png
+		scale			0.83 , 0.83
+		rotate			time * 0.0029 + 0.53
+		translate		time * 0.005 , time * 0.007
+	}
+	{
+		program			refract
+		scale			0.19 , 0.19
+		rotate			0.43
+		vertexParm		0		1.38 , 0.0 , 0.0 , 0.68
+		vertexParm		1		0.012 , 0.075 , 0.082 , 0.050
+		vertexParm		2		1.0 , 48.0 , 0.50 , 0.0
+		vertexParm		3		time * 0.0019 , time * 0.0027 , -25.0 , 0.0
+	}
+	{
+		blend			gl_dst_alpha, gl_one
+		maskalpha
+		noGlow
+		cubeMap			env/gen2
+		red				0.68
+		green			0.26
+		blue			0.24
+		texgen			reflect
+	}
+}
+
+material _sj_fluid_oil
+{
+	qer_editorimage		textures/sj4_showcase/oil_ed.png
+	translucent
+	unlit
+	nonsolid
+	noimpact
+	noShadows
+	noSelfShadow
+	twoSided
+	water
+	liquid
+	flowMap				textures/sj4_showcase/fluid_curl_flow.png
+	flowNoise			textures/sj4_showcase/fluid_flow_noise.png
+	flowParams			0.14 6.0 5.5 0.80
+
+	{
+		blend			bumpmap
+		map				textures/_baked_bump/blood_stream1_h_local_55f8fdfb.png
+		scale			0.73 , 0.73
+		rotate			time * -0.0037 + 0.71
+		translate		time * -0.003 , time * -0.005
+	}
+	{
+		program			refract
+		scale			0.16 , 0.16
+		rotate			0.57
+		vertexParm		0		1.49 , 0.022 , 0.0 , 0.48
+		vertexParm		1		0.034 , 0.044 , 0.062 , 0.035
+		vertexParm		2		1.0 , 64.0 , 0.38 , 0.0
+		vertexParm		3		time * -0.0013 , time * -0.0019 , 65.0 , 0.0
+	}
+	{
+		blend			gl_dst_alpha, gl_one
+		maskalpha
+		noGlow
+		cubeMap			env/gen2
+		red				0.82
+		green			0.78
+		blue			0.88
+		texgen			reflect
+	}
+}
+
+material _sj_fluid_lava
+{
+	qer_editorimage		textures/hell/lava1.tga
+	noSelfShadow
+	noShadows
+	nonsolid
+	noimpact
+	twoSided
+	liquid
+	flowMap				textures/sj4_showcase/fluid_curl_flow.png
+	flowNoise			textures/sj4_showcase/fluid_flow_noise.png
+	flowParams			0.24 5.4 0.73 1.35
+	sludgeMap			textures/sj4_showcase/lava_sludge.png
+	sludgeParams		0.73 0.035 1.0 0.55
+
+	bumpmap				textures/_baked_bump/lava1_local_9ccbc60c.png
+	diffusemap			textures/hell/lavascroll.tga
+	rmaomap				textures/hell/lava1_rmao.png
+
+	{
+		map				textures/hell/lavascroll
+		scale			0.67 , 0.67
+		rotate			time * 0.0037 + 0.17
+		translate		time * 0.007 , time * -0.011
+		maskcolor
+	}
+	{
+		blend			gl_dst_alpha, gl_one
+		map				textures/hell/lava1fx.tga
+		rgb				fireballtable[ time * 0.07 ]
+		scale			0.67 , 0.67
+		rotate			time * 0.0037 + 0.17
+		translate		time * 0.011 , time * -0.006
+	}
+	{
+		map				textures/hell/lavascroll
+		scale			1.29 , 1.29
+		rotate			time * -0.0029 + 0.59
+		translate		time * -0.009 , time * 0.006
+		maskcolor
+	}
+	{
+		blend			gl_dst_alpha, gl_one
+		map				textures/hell/lava1fx.tga
+		rgb				fireballtable[ time * 0.19 ]
+		scale			1.29 , 1.29
+		rotate			time * -0.0029 + 0.59
+		translate		time * -0.013 , time * 0.010
+	}
+	{
+		blend			add
+		map				textures/hell/lava1fx.tga
+		scale			0.43 , 0.43
+		rotate			time * 0.0023 + 0.37
+		translate		time * 0.006 , time * 0.009
+		red				0.30
+		green			0.08
+		blue			0.015
+	}
+}
+
+material _sj_glass_shard
+{
+	translucent
+	nonsolid
+	noimpact
+	noShadows
+	noSelfShadow
+	twoSided
+	glass
+	{
+		blend			blend
+		map				_white
+		vertexColor
+	}
+	{
+		blend			add
+		cubeMap			env/gen2
+		texgen			reflect
+		rgb				0.18
+	}
+}

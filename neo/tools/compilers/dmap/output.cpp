@@ -1771,11 +1771,6 @@ bool WriteOutputFile() //puncho - TC1: return through dmap cleanup before report
 		{
 			continue;
 		}
-		if( entity->mapEntity != NULL &&
-			idStr::Icmp( entity->mapEntity->epairs.GetString( "classname", "" ), "func_destruct" ) == 0 )
-		{
-			continue;
-		}
 
 		WriteOutputEntity( i, procFile, objFile, &cookInput );
 	}

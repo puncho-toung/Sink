@@ -36,7 +36,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 	  * Rim-overflow ballistic spill parcels (enemy hazard coat/DPS + exact 16u grid Q)
 	  * Pool dipping & func_fluid_source / fall-stream refilling
 	  * Fragile glass shatter -> instant puddle + M4-B glass shards + splash hazard
-	  * Clipped interior refract/lava liquid surface mesh
+	  * Clipped interior standard stage/PBR liquid surface mesh
 	- idFuncFluidScale (func_fluid_scale) & idInfoFluidGoal (info_fluid_goal)
 
 ===============================================================================
