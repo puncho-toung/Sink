@@ -1,0 +1,1818 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+Copyright (C) 2015-2025 Robert Beckebans
+Copyright (C) 2020 Admer (id Tech Fox)
+Copyright (C) 2022 Harrie van Ginneken
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+In addition, the Doom 3 BFG Edition Source Code is also subject to certain additional terms. You should have received a copy of these additional terms immediately following the terms and conditions of the GNU General Public License which accompanied the Doom 3 BFG Edition Source Code.  If not, please request a copy in writing from id Software at the address below.
+
+If you have questions concerning this license or the applicable additional terms, you may contact in writing id Software LLC, c/o ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
+
+===========================================================================
+*/
+
+#include "precompiled.h"
+#pragma hdrstop
+
+#include "MapFile_local.h"
+#include "../renderer/Image.h"
+
+/*
+=================
+ComputeAxisBase
+
+WARNING : special case behaviour of atan2(y,x) <-> atan(y/x) might not be the same everywhere when x == 0
+rotation by (0,RotY,RotZ) assigns X to normal
+=================
+*/
+static void ComputeAxisBase( const idVec3& normal, idVec3& texS, idVec3& texT )
+{
+	float RotY, RotZ;
+	idVec3 n;
+
+	// do some cleaning
+	n[0] = ( idMath::Fabs( normal[0] ) < 1e-6f ) ? 0.0f : normal[0];
+	n[1] = ( idMath::Fabs( normal[1] ) < 1e-6f ) ? 0.0f : normal[1];
+	n[2] = ( idMath::Fabs( normal[2] ) < 1e-6f ) ? 0.0f : normal[2];
+
+	RotY = -atan2( n[2], idMath::Sqrt( n[1] * n[1] + n[0] * n[0] ) );
+	RotZ = atan2( n[1], n[0] );
+	// rotate (0,1,0) and (0,0,1) to compute texS and texT
+	texS[0] = -sin( RotZ );
+	texS[1] = cos( RotZ );
+	texS[2] = 0;
+	// the texT vector is along -Z ( T texture coorinates axis )
+	texT[0] = -sin( RotY ) * cos( RotZ );
+	texT[1] = -sin( RotY ) * sin( RotZ );
+	texT[2] = -cos( RotY );
+}
+
+/*
+=================
+idMapBrushSide::GetTextureVectors
+=================
+*/
+void idMapBrushSide::GetTextureVectors( idVec4 v[2] ) const
+{
+	if( projection == PROJECTION_VALVE220 )
+	{
+		v[0][0] = texValve[0][0] * ( 1.0f / texScale[0] );
+		v[0][1] = texValve[0][1] * ( 1.0f / texScale[0] );
+		v[0][2] = texValve[0][2] * ( 1.0f / texScale[0] );
+		v[0][3] = texValve[0][3];
+
+		v[1][0] = texValve[1][0] * ( 1.0f / texScale[1] );
+		v[1][1] = texValve[1][1] * ( 1.0f / texScale[1] );
+		v[1][2] = texValve[1][2] * ( 1.0f / texScale[1] );
+		v[1][3] = texValve[1][3];
+	}
+	else
+	{
+		idVec3 texX, texY;
+
+		ComputeAxisBase( plane.Normal(), texX, texY );
+		for( int i = 0; i < 2; i++ )
+		{
+			v[i][0] = texX[0] * texMat[i][0] + texY[0] * texMat[i][1];
+			v[i][1] = texX[1] * texMat[i][0] + texY[1] * texMat[i][1];
+			v[i][2] = texX[2] * texMat[i][0] + texY[2] * texMat[i][1];
+			v[i][3] = texMat[i][2] + ( origin * v[i].ToVec3() );
+		}
+	}
+}
+
+// RB begin
+inline bool BrushPrimitive_Degenerate( const idVec3& bpTexMatX, const idVec3& bpTexMatY )
+{
+	// 2D cross product
+	return ( bpTexMatX[0] * bpTexMatY[1] - bpTexMatX[1] * bpTexMatY[0] ) == 0;
+}
+
+// heavily inspired by Valve220_from_BP from Netradiant-custom
+void idMapBrushSide::ConvertToValve220Format( const idMat4& entityTransform, idStrList& textureCollections )
+{
+	if( projection == idMapBrushSide::PROJECTION_VALVE220 )
+	{
+		return;
+	}
+
+	// from DoomEdit's void BrushPrimit_Parse( brush_t* b, bool newFormat, const idVec3 origin )
+
+	idVec3 origin = entityTransform.GetTranslation();
+
+	idPlane fixedPlane = plane;
+	fixedPlane.FixDegeneracies( DEGENERATE_DIST_EPSILON );
+
+	idWinding w;
+	w.BaseForPlane( fixedPlane );
+
+	for( int j = 0; j < 3; j++ )
+	{
+		planepts[j].x = w[j].x + origin.x;
+		planepts[j].y = w[j].y + origin.y;
+		planepts[j].z = w[j].z + origin.z;
+	}
+	ClearPlanePointsDouble();	//puncho - Phase 2C P2.4: new points
+
+	idVec3 texX, texY;
+
+	ComputeAxisBase( plane.Normal(), texX, texY );
+
+	texValve[0][0] = texX[0];
+	texValve[0][1] = texX[1];
+	texValve[0][2] = texX[2];
+
+	texValve[1][0] = texY[0];
+	texValve[1][1] = texY[1];
+	texValve[1][2] = texY[2];
+
+	texScale[0] = 1.0f;
+	texScale[1] = 1.0f;
+
+	if( BrushPrimitive_Degenerate( texX, texY ) )
+	{
+		//idLib::Warning( "non orthogonal texture matrix in ConvertToValve220Format" );
+	}
+
+	// rotate initial axes
+	for( int i = 0; i < 2; i++ )
+	{
+		texValve[i][0] = texX[0] * texMat[i][0] + texY[0] * texMat[i][1];
+		texValve[i][1] = texX[1] * texMat[i][0] + texY[1] * texMat[i][1];
+		texValve[i][2] = texX[2] * texMat[i][0] + texY[2] * texMat[i][1];
+		//texValve[i][3] = texMat[i][2] + ( origin * texValve[i].ToVec3() );
+
+		texValve[i][3] = 0;
+		texValve[i].Normalize();
+	}
+
+	idMapFile::AddMaterialToCollection( GetMaterial(), textureCollections );
+
+	const idMaterial* material = declManager->FindMaterial( GetMaterial() );
+
+	idImage* image = material->GetEditorImage();
+	if( image != NULL )
+	{
+		texSize.x = image->GetUploadWidth();
+		texSize.y = image->GetUploadHeight();
+	}
+
+	// remove texture dimensions from texMat
+	idVec3 localMat[2];
+	localMat[0] = texMat[0] * texSize.x;
+	localMat[1] = texMat[1] * texSize.y;
+
+	// from DoomEdit TexMatToFakeTexCoords
+	// compute a fake shift scale rot representation from the texture matrix
+	// these shift scale rot values are to be understood in the local axis base
+	texScale[0] = 1.0f / idMath::Sqrt( localMat[0][0] * localMat[0][0] + localMat[1][0] * localMat[1][0] );
+	texScale[1] = 1.0f / idMath::Sqrt( localMat[0][1] * localMat[0][1] + localMat[1][1] * localMat[1][1] );
+
+	if( IsNAN( texScale[0] ) )
+	{
+		texScale[0] = 0.5f;
+	}
+
+	if( IsNAN( texScale[1] ) )
+	{
+		texScale[1] = 0.5f;
+	}
+
+	if( texMat[0][0] < idMath::FLOAT_EPSILON )
+	{
+		texValve[0] = -texValve[0];
+		texScale[0] = -texScale[0];
+	}
+
+	if( texMat[1][0] < idMath::FLOAT_EPSILON )
+	{
+		texValve[1] = -texValve[1];
+		texScale[1] = -texScale[1];
+	}
+
+	// shift
+	texValve[0][3] = localMat[0][2];
+	texValve[1][3] = localMat[1][2];
+
+	projection = idMapBrushSide::PROJECTION_VALVE220;
+}
+
+
+
+// RB begin
+MapPolygonMesh::MapPolygonMesh()
+{
+	type = TYPE_MESH;
+	originalType = TYPE_MESH;
+	polygons.Resize( 8, 4 );
+
+	contents = CONTENTS_SOLID;
+	opaque = true;
+}
+
+void MapPolygonMesh::ConvertFromBrush( const idMapBrush* mapBrush, int entityNum, int primitiveNum )
+{
+	originalType = TYPE_BRUSH;
+
+	// fix degenerate planes
+	idPlane* planes = ( idPlane* ) _alloca16( mapBrush->GetNumSides() * sizeof( planes[0] ) );
+	for( int i = 0; i < mapBrush->GetNumSides(); i++ )
+	{
+		planes[i] = mapBrush->GetSide( i )->GetPlane();
+		planes[i].FixDegeneracies( DEGENERATE_DIST_EPSILON );
+	}
+
+	idList<idFixedWinding> planeWindings;
+	idBounds bounds;
+	bounds.Clear();
+
+	int numVerts = 0;
+	int numIndexes = 0;
+
+	bool badBrush = false;
+
+	for( int i = 0; i < mapBrush->GetNumSides(); i++ )
+	{
+		idMapBrushSide* mapSide = mapBrush->GetSide( i );
+
+		const idMaterial* material = declManager->FindMaterial( mapSide->GetMaterial() );
+		//contents |= ( material->GetContentFlags() & CONTENTS_REMOVE_UTIL );
+		//materials.AddUnique( material );
+
+		// chop base plane by other brush sides
+		idFixedWinding& w = planeWindings.Alloc();
+		w.BaseForPlane( -planes[i] );
+
+		if( !w.GetNumPoints() )
+		{
+			common->Printf( "Entity %i, Brush %i: base winding has no points\n", entityNum, primitiveNum );
+			badBrush = true;
+			break;
+		}
+
+		for( int j = 0; j < mapBrush->GetNumSides() && w.GetNumPoints(); j++ )
+		{
+			if( i == j )
+			{
+				continue;
+			}
+
+			if( !w.ClipInPlace( -planes[j], 0 ) )
+			{
+				// no intersection
+				//badBrush = true;
+				common->Printf( "Entity %i, Brush %i: no intersection with other brush plane\n", entityNum, primitiveNum );
+				//break;
+			}
+		}
+
+		if( w.GetNumPoints() <= 2 )
+		{
+			continue;
+		}
+
+		// only used for debugging
+		for( int j = 0; j < w.GetNumPoints(); j++ )
+		{
+			const idVec3& v = w[j].ToVec3();
+			bounds.AddPoint( v );
+		}
+	}
+
+	if( badBrush )
+	{
+		//common->Error( "" )
+		return;
+	}
+
+	// copy the data from the windings and build polygons
+	for( int i = 0; i < mapBrush->GetNumSides(); i++ )
+	{
+		idMapBrushSide* mapSide = mapBrush->GetSide( i );
+
+		idFixedWinding& w = planeWindings[i];
+		if( !w.GetNumPoints() )
+		{
+			continue;
+		}
+
+		MapPolygon& polygon = polygons.Alloc();
+		polygon.SetMaterial( mapSide->GetMaterial() );
+
+
+		//for( int j = 0; j < w.GetNumPoints(); j++ )
+
+		// reverse order, so normal does not point inwards
+		for( int j = w.GetNumPoints() - 1; j >= 0; j-- )
+		{
+			polygon.AddIndex( verts.Num() + j );
+		}
+
+		for( int j = 0; j < w.GetNumPoints(); j++ )
+		{
+			idDrawVert& dv = verts.Alloc();
+
+			const idVec3& xyz = w[j].ToVec3();
+
+			dv.xyz = xyz;
+
+			// calculate texture s/t from brush primitive texture matrix
+			idVec4 texVec[2];
+			mapSide->GetTextureVectors( texVec );
+
+			idVec2 st;
+			st.x = ( xyz * texVec[0].ToVec3() ) + texVec[0][3];
+			st.y = ( xyz * texVec[1].ToVec3() ) + texVec[1][3];
+
+			// support Valve 220 projection
+			if( mapSide->GetProjectionType() == idMapBrushSide::PROJECTION_VALVE220 )
+			{
+				const idMaterial* material = declManager->FindMaterial( mapSide->GetMaterial() );
+
+				idVec2i texSize = mapSide->GetTextureSize();
+
+				idImage* image = material->GetEditorImage();
+				if( image != NULL )
+				{
+					texSize.x = image->GetUploadWidth();
+					texSize.y = image->GetUploadHeight();
+				}
+
+				st.x /= texSize[0];
+				st.y /= texSize[1];
+			}
+
+			// flip y
+			//st.y = 1.0f - st.y;
+
+			dv.SetTexCoord( st );
+
+			// copy normal
+			dv.SetNormal( mapSide->GetPlane().Normal() );
+
+			//if( dv->GetNormal().Length() < 0.9 || dv->GetNormal().Length() > 1.1 )
+			//{
+			//	common->Error( "Bad normal in TriListForSide" );
+			//}
+		}
+	}
+
+	SetContents();
+}
+
+void MapPolygonMesh::ConvertFromPatch( const idMapPatch* patch, int entityNum, int primitiveNum )
+{
+	originalType = TYPE_PATCH;
+
+	idSurface_Patch* cp = new idSurface_Patch( *patch );
+
+	if( patch->GetExplicitlySubdivided() )
+	{
+		cp->SubdivideExplicit( patch->GetHorzSubdivisions(), patch->GetVertSubdivisions(), true );
+	}
+	else
+	{
+		cp->Subdivide( DEFAULT_CURVE_MAX_ERROR, DEFAULT_CURVE_MAX_ERROR, DEFAULT_CURVE_MAX_LENGTH, true );
+	}
+
+	for( int i = 0; i < cp->GetNumIndexes(); i += 3 )
+	{
+		verts.Append( ( *cp )[cp->GetIndexes()[i + 1]] );
+		verts.Append( ( *cp )[cp->GetIndexes()[i + 2]] );
+		verts.Append( ( *cp )[cp->GetIndexes()[i + 0]] );
+	}
+
+	for( int i = 0; i < cp->GetNumIndexes(); i += 3 )
+	{
+		MapPolygon& polygon = polygons.Alloc();
+		polygon.SetMaterial( patch->GetMaterial() );
+
+		polygon.AddIndex( i + 0 );
+		polygon.AddIndex( i + 1 );
+		polygon.AddIndex( i + 2 );
+	}
+
+	delete cp;
+
+	SetContents();
+
+	// RB: patch meshes are not opaque
+	// avoid BSP splits caused by patches
+	opaque = false;
+}
+
+bool MapPolygonMesh::Write( idFile* fp, int primitiveNum, const idVec3& origin ) const
+{
+	fp->WriteFloatString( "// primitive %d\n{\n meshDef\n {\n", primitiveNum );
+	//fp->WriteFloatString( "  \"%s\"\n  ( %d %d 0 0 0 )\n", GetMaterial(), GetWidth(), GetHeight() );
+
+	fp->WriteFloatString( "  ( %d %d 0 0 0 )\n", verts.Num(), polygons.Num() );
+
+	fp->WriteFloatString( "  (\n" );
+	idVec2 st;
+	idVec3 n;
+	for( int i = 0; i < verts.Num(); i++ )
+	{
+		const idDrawVert* v = &verts[ i ];
+		st = v->GetTexCoord();
+		n = v->GetNormalRaw();
+
+		//fp->WriteFloatString( "   ( %f %f %f %f %f %f %f %f )\n", v->xyz[0] + origin[0], v->xyz[1] + origin[1], v->xyz[2] + origin[2], st[0], st[1], n[0], n[1], n[2] );
+		fp->WriteFloatString( "   ( %f %f %f %f %f %f %f %f )\n", v->xyz[0], v->xyz[1], v->xyz[2], st[0], st[1], n[0], n[1], n[2] );
+	}
+	fp->WriteFloatString( "  )\n" );
+
+	fp->WriteFloatString( "  (\n" );
+	for( int i = 0; i < polygons.Num(); i++ )
+	{
+		const MapPolygon& poly = polygons[ i ];
+
+		fp->WriteFloatString( "   \"%s\" %d = ", poly.GetMaterial(), poly.indexes.Num() );
+
+		for( int j = 0; j < poly.indexes.Num(); j++ )
+		{
+			fp->WriteFloatString( "%d ", poly.indexes[j] );
+		}
+		fp->WriteFloatString( "\n" );
+	}
+	fp->WriteFloatString( "  )\n" );
+
+	fp->WriteFloatString( " }\n}\n" );
+
+	return true;
+}
+
+bool MapPolygonMesh::WriteJSON( idFile* fp, int primitiveNum, const idVec3& origin ) const
+{
+	fp->WriteFloatString( "\t\t\t\t{\n\t\t\t\t\t\"primitive\": \"%d\",\n", primitiveNum );
+
+	if( originalType == TYPE_BRUSH )
+	{
+		fp->WriteFloatString( "\t\t\t\t\t\"original\": \"brush\",\n" );
+	}
+	else if( originalType == TYPE_PATCH )
+	{
+		fp->WriteFloatString( "\t\t\t\t\t\"original\": \"curve\",\n" );
+	}
+
+	fp->WriteFloatString( "\t\t\t\t\t\"verts\":\n\t\t\t\t\t[\n" );
+	idVec2 st;
+	idVec3 n;
+	for( int i = 0; i < verts.Num(); i++ )
+	{
+		const idDrawVert& v = verts[ i ];
+		st = v.GetTexCoord();
+		n = v.GetNormalRaw();
+
+		//if( IsNAN( v.xyz ) )
+		//{
+		//   continue;
+		//}
+
+		//idVec3 xyz = v.xyz - origin;
+		fp->WriteFloatString( "\t\t\t\t\t\t{ \"xyz\": [%f, %f, %f], \"st\": [%f, %f], \"normal\": [%f, %f, %f] }%s\n", v.xyz[0], v.xyz[1], v.xyz[2], st[0], st[1], n[0], n[1], n[2], ( i == ( verts.Num() - 1 ) ) ? "" : "," );
+	}
+	fp->WriteFloatString( "\t\t\t\t\t],\n" );
+
+	fp->WriteFloatString( "\t\t\t\t\t\"polygons\":\n\t\t\t\t\t[\n" );
+	for( int i = 0; i < polygons.Num(); i++ )
+	{
+		const MapPolygon& poly = polygons[ i ];
+
+		fp->WriteFloatString( "\t\t\t\t\t\t{ \"material\": \"%s\", \"indices\": [", poly.GetMaterial() );
+
+#if 0
+		for( int j = 0; j < poly.indexes.Num(); j++ )
+		{
+			fp->WriteFloatString( "%d%s", poly.indexes[j], ( j == poly.indexes.Num() - 1 ) ? "" : ", " );
+		}
+#else
+		for( int j = poly.indexes.Num() - 1 ; j >= 0; j-- )
+		{
+			fp->WriteFloatString( "%d%s", poly.indexes[j], ( j == 0 ) ? "" : ", " );
+		}
+#endif
+		fp->WriteFloatString( "] }%s\n", ( i == ( polygons.Num() - 1 ) ) ? "" : "," );
+	}
+	fp->WriteFloatString( "\t\t\t\t\t]\n" );
+
+	fp->WriteFloatString( "\t\t\t\t}" );
+
+	return true;
+}
+
+MapPolygonMesh* MapPolygonMesh::Parse( idLexer& src, const idVec3& origin, float version )
+{
+	float		info[7];
+	idToken		token;
+	int			i;
+
+	if( !src.ExpectTokenString( "{" ) )
+	{
+		return NULL;
+	}
+
+	// Parse it
+	if( !src.Parse1DMatrix( 5, info ) )
+	{
+		src.Error( "MapPolygonMesh::Parse: unable to parse meshDef info" );
+		return NULL;
+	}
+
+	const int numVertices = ( int ) info[0];
+	const int numPolygons = ( int ) info[1];
+
+	MapPolygonMesh* mesh = new MapPolygonMesh();
+
+	// parse vertices
+	if( !src.ExpectTokenString( "(" ) )
+	{
+		src.Error( "MapPolygonMesh::Parse: bad mesh vertex data" );
+		delete mesh;
+		return NULL;
+	}
+
+	for( i = 0; i < numVertices; i++ )
+	{
+		float v[8];
+
+		if( !src.Parse1DMatrix( 8, v ) )
+		{
+			src.Error( "MapPolygonMesh::Parse: bad vertex column data" );
+			delete mesh;
+			return NULL;
+		}
+
+		// TODO optimize: preallocate vertices
+		//vert = &( ( *patch )[i * patch->GetWidth() + j] );
+
+		idDrawVert vert;
+
+		vert.xyz[0] = v[0];// - origin[0];
+		vert.xyz[1] = v[1];// - origin[1];
+		vert.xyz[2] = v[2];// - origin[2];
+		vert.SetTexCoord( v[3], v[4] );
+
+		idVec3 n( v[5], v[6], v[7] );
+		vert.SetNormal( n );
+
+		mesh->AddVertex( vert );
+	}
+
+	if( !src.ExpectTokenString( ")" ) )
+	{
+		delete mesh;
+		src.Error( "MapPolygonMesh::Parse: unable to parse vertices" );
+		return NULL;
+	}
+
+	// parse polygons
+	if( !src.ExpectTokenString( "(" ) )
+	{
+		src.Error( "MapPolygonMesh::Parse: bad mesh polygon data" );
+		delete mesh;
+		return NULL;
+	}
+
+	for( i = 0; i < numPolygons; i++ )
+	{
+		// get material name
+		MapPolygon& polygon = mesh->polygons.Alloc();
+
+		src.ReadToken( &token );
+		if( token.type == TT_STRING )
+		{
+			polygon.SetMaterial( token );;
+		}
+		else
+		{
+			src.Error( "MapPolygonMesh::Parse: bad mesh polygon data" );
+			delete mesh;
+			return NULL;
+		}
+
+		int numIndexes = src.ParseInt();
+
+		if( !src.ExpectTokenString( "=" ) )
+		{
+			src.Error( "MapPolygonMesh::Parse: bad mesh polygon data" );
+			delete mesh;
+			return NULL;
+		}
+
+		//idTempArray<int> indexes( numIndexes );
+		for( int j = 0; j < numIndexes; j++ )
+		{
+			//indexes[j] = src.ParseInt();
+
+			int index = src.ParseInt();
+			polygon.AddIndex( index );
+		}
+
+		//polygon->SetIndexes( indexes );
+	}
+
+	if( !src.ExpectTokenString( ")" ) )
+	{
+		delete mesh;
+		src.Error( "MapPolygonMesh::Parse: unable to parse polygons" );
+		return NULL;
+	}
+
+	if( !src.ExpectTokenString( "}" ) )
+	{
+		delete mesh;
+		src.Error( "MapPolygonMesh::Parse: unable to parse mesh primitive end" );
+		return NULL;
+	}
+
+	if( !src.ExpectTokenString( "}" ) )
+	{
+		delete mesh;
+		src.Error( "MapPolygonMesh::Parse: unable to parse mesh primitive end" );
+		return NULL;
+	}
+
+	mesh->SetContents();
+
+	return mesh;
+}
+
+MapPolygonMesh* MapPolygonMesh::ParseJSON( idLexer& src )
+{
+	idToken		token;
+
+	MapPolygonMesh* mesh = new MapPolygonMesh();
+
+	while( true )
+	{
+		if( !src.ReadToken( &token ) )
+		{
+			src.Error( "MapPolygonMesh::ParseJSON: EOF without closing brace" );
+			return NULL;
+		}
+
+		if( token == "}" )
+		{
+			break;
+		}
+
+		if( token == "," )
+		{
+			continue;
+		}
+
+		if( token == "verts" )
+		{
+			idDrawVert vert;
+			float v[8];
+
+			while( true )
+			{
+				if( !src.ReadToken( &token ) )
+				{
+					src.Error( "MapPolygonMesh::ParseJSON: EOF without closing brace" );
+					return NULL;
+				}
+
+				if( token == "}" )
+				{
+					mesh->AddVertex( vert );
+					continue;
+				}
+
+				if( token == "]" )
+				{
+					break;
+				}
+
+				if( token == "," )
+				{
+					continue;
+				}
+
+				if( token == "xyz" )
+				{
+					if( !src.ExpectTokenString( ":" ) )
+					{
+						delete mesh;
+						src.Error( "MapPolygonMesh::ParseJSON: EOF without closing brace" );
+						return NULL;
+					}
+
+					if( !src.Parse1DMatrixJSON( 3, v ) )
+					{
+						delete mesh;
+						src.Error( "MapPolygonMesh::ParseJSON: bad vertex column data" );
+						return NULL;
+					}
+
+					vert.xyz[0] = v[0];
+					vert.xyz[1] = v[1];
+					vert.xyz[2] = v[2];
+				}
+				else if( token == "st" )
+				{
+					if( !src.ExpectTokenString( ":" ) )
+					{
+						delete mesh;
+						src.Error( "MapPolygonMesh::ParseJSON: EOF without closing brace" );
+						return NULL;
+					}
+
+					if( !src.Parse1DMatrixJSON( 2, v ) )
+					{
+						delete mesh;
+						src.Error( "MapPolygonMesh::ParseJSON: bad vertex column data" );
+						return NULL;
+					}
+
+					vert.SetTexCoord( v[0], v[1] );
+				}
+				else if( token == "normal" )
+				{
+					if( !src.ExpectTokenString( ":" ) )
+					{
+						delete mesh;
+						src.Error( "MapPolygonMesh::ParseJSON: EOF without closing brace" );
+						return NULL;
+					}
+
+					if( !src.Parse1DMatrixJSON( 3, v ) )
+					{
+						delete mesh;
+						src.Error( "MapPolygonMesh::ParseJSON: bad vertex column data" );
+						return NULL;
+					}
+
+					idVec3 n( v[0], v[1], v[2] );
+					vert.SetNormal( n );
+				}
+			}
+		}
+
+
+		if( token == "polygons" )
+		{
+			MapPolygon* polygon = NULL;
+
+			while( true )
+			{
+				if( !src.ReadToken( &token ) )
+				{
+					src.Error( "MapPolygonMesh::ParseJSON: EOF without closing brace" );
+					return NULL;
+				}
+
+				if( token == "{" )
+				{
+					polygon = &mesh->polygons.Alloc();
+					continue;
+				}
+
+				if( token == "]" )
+				{
+					break;
+				}
+
+				if( token == "," )
+				{
+					continue;
+				}
+
+				if( token == "material" )
+				{
+					if( !src.ExpectTokenString( ":" ) )
+					{
+						delete mesh;
+						src.Error( "MapPolygonMesh::ParseJSON: EOF without closing brace" );
+						return NULL;
+					}
+
+					src.ReadToken( &token );
+					if( token.type == TT_STRING )
+					{
+						polygon->SetMaterial( token );
+					}
+				}
+				else if( token == "indices" )
+				{
+					idList<int> indices;
+
+					while( true )
+					{
+						if( !src.ReadToken( &token ) )
+						{
+							src.Error( "MapPolygonMesh::ParseJSON: EOF without closing brace" );
+							return NULL;
+						}
+
+						if( token == "]" )
+						{
+							// reverse order from Blender
+							for( int i = indices.Num() - 1; i >= 0; i-- )
+							{
+								polygon->AddIndex( indices[i] );
+							}
+							break;
+						}
+						else if( token.type == TT_NUMBER )
+						{
+							int index = token.GetIntValue();
+							indices.Append( index );
+						}
+						else if( token == "," )
+						{
+							continue;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	mesh->SetContents();
+
+	return mesh;
+}
+
+void MapPolygonMesh::SetContents()
+{
+	if( polygons.Num() < 1 )
+	{
+		contents = CONTENTS_SOLID;
+		opaque = true;
+
+		return;
+	}
+
+	int			c2;
+
+	MapPolygon* poly = &polygons[0];
+
+	const idMaterial* mat = declManager->FindMaterial( poly->GetMaterial() );
+	contents = mat->GetContentFlags();
+
+	//b->contentShader = s->material;
+	bool mixed = false;
+
+	// a brush is only opaque if all sides are opaque
+	opaque = true;
+
+	for( int i = 1 ; i < polygons.Num() ; i++ )
+	{
+		poly = &polygons[i];
+
+		const idMaterial* mat2 = declManager->FindMaterial( poly->GetMaterial() );
+
+		c2 = mat2->GetContentFlags();
+		if( c2 != contents )
+		{
+			mixed = true;
+			contents |= c2;
+		}
+
+		if( mat2->Coverage() != MC_OPAQUE )
+		{
+			opaque = false;
+		}
+	}
+}
+
+unsigned int MapPolygonMesh::GetGeometryCRC() const
+{
+	int i;
+	unsigned int crc = 0;
+	for( i = 0; i < verts.Num(); i++ )
+	{
+#if 0
+		crc ^= StringCRC( ( verts[i].xyz * ( i + 1 ) ).ToString() );
+#else
+		crc ^= FloatCRC( verts[i].xyz.x * ( i + 1 ) );
+		crc ^= FloatCRC( verts[i].xyz.y * ( i + 1 ) );
+		crc ^= FloatCRC( verts[i].xyz.z * ( i + 1 ) );
+#endif
+	}
+
+	for( i = 0; i < polygons.Num(); i++ )
+	{
+		const MapPolygon& poly = polygons[i];
+		crc ^= StringCRC( poly.GetMaterial() + idStr( i ) );
+	}
+
+	return crc;
+}
+
+bool MapPolygonMesh::IsAreaportal() const
+{
+	return ( ( contents & CONTENTS_AREAPORTAL ) != 0 );
+}
+
+void MapPolygonMesh::GetBounds( idBounds& bounds ) const
+{
+	if( !verts.Num() )
+	{
+		bounds.Clear();
+		return;
+	}
+
+
+	bounds[0] = bounds[1] = verts[0].xyz;
+	for( int i = 1; i < verts.Num(); i++ )
+	{
+		const idVec3& p = verts[i].xyz;
+
+		if( p.x < bounds[0].x )
+		{
+			bounds[0].x = p.x;
+		}
+		else if( p.x > bounds[1].x )
+		{
+			bounds[1].x = p.x;
+		}
+		if( p.y < bounds[0].y )
+		{
+			bounds[0].y = p.y;
+		}
+		else if( p.y > bounds[1].y )
+		{
+			bounds[1].y = p.y;
+		}
+		if( p.z < bounds[0].z )
+		{
+			bounds[0].z = p.z;
+		}
+		else if( p.z > bounds[1].z )
+		{
+			bounds[1].z = p.z;
+		}
+	}
+}
+
+bool idMapFile::ConvertToPolygonMeshFormat()
+{
+	int count = GetNumEntities();
+	for( int j = 0; j < count; j++ )
+	{
+		idMapEntity* ent = GetEntity( j );
+		if( ent )
+		{
+			idStr classname = ent->epairs.GetString( "classname" );
+
+			//if( classname == "worldspawn" )
+			{
+				for( int i = 0; i < ent->GetNumPrimitives(); i++ )
+				{
+					idMapPrimitive*	mapPrim;
+
+					mapPrim = ent->GetPrimitive( i );
+					if( mapPrim->GetType() == idMapPrimitive::TYPE_BRUSH )
+					{
+						MapPolygonMesh* meshPrim = new MapPolygonMesh();
+						meshPrim->epairs.Copy( mapPrim->epairs );
+
+						meshPrim->ConvertFromBrush( static_cast<idMapBrush*>( mapPrim ), j, i );
+						ent->primitives[ i ] = meshPrim;
+
+						delete mapPrim;
+
+						continue;
+					}
+					else if( mapPrim->GetType() == idMapPrimitive::TYPE_PATCH )
+					{
+						MapPolygonMesh* meshPrim = new MapPolygonMesh();
+						meshPrim->epairs.Copy( mapPrim->epairs );
+
+						meshPrim->ConvertFromPatch( static_cast<idMapPatch*>( mapPrim ), j, i );
+						ent->primitives[ i ] = meshPrim;
+
+						delete mapPrim;
+
+						continue;
+					}
+				}
+			}
+		}
+	}
+
+	return true;
+}
+
+bool idMapFile::ConvertToValve220Format( bool recalcPlanePoints )
+{
+	valve220Format = true;
+
+	idDict classTypeOverview;
+	idStrList textureCollections;
+
+	int tbGroupID = 7;
+
+	// just an idea but we can assume that we have no TB groups in the file
+	// because we are calling this command for the original Doom 3 BFG .map files
+	/*
+	idList<int> tbGroupIDs;
+
+	// collect TrenchBroom group IDs
+	for( int j = 0; j < count; j++ )
+	{
+		idMapEntity* ent = GetEntity( j );
+		if( ent )
+		{
+			//idStr classname = ent->epairs.GetString( "classname" );
+			const char* name = ent->epairs.GetString( "classname" );
+			const char* groupType = ent->epairs.GetString( "_tb_type" );
+
+			if( idStr::Icmp( name, "func_group" ) == 0 && ( idStr::Icmp( groupType, "_tb_group" ) == 0 || idStr::Icmp( groupType, "_tb_layer" ) == 0 ) )
+			{
+				int id = ent->epairs.GetInt( "_tb_id", -1 );
+				tbGroupIDs.AddUnique( id );
+			}
+		}
+	}
+	*/
+
+	int count = GetNumEntities();
+	for( int j = 0; j < count; j++ )
+	{
+		idMapEntity* ent = GetEntity( j );
+		if( ent )
+		{
+			idStr classname = ent->epairs.GetString( "classname" );
+
+			// build entity transform
+			idVec3 origin;
+			origin.Zero();
+
+			idMat3 rot;
+			rot.Identity();
+
+			idStr name = ent->epairs.GetString( "name" );
+
+			origin = ent->epairs.GetVector( "origin", "0 0 0" );
+
+			// an idDoor without "movedir" moves along "angle" and resets its axis on spawn (idDoor::Spawn),
+			// so there "angle" is a direction and no key orients the entity; only brush entities need the def
+			const char* spawnClass = "";
+			bool angleIsMoveDir = false;
+			if( ent->GetNumPrimitives() > 0 )
+			{
+				const idDeclEntityDef* def = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, classname, false ) );
+				bool isDoor;
+				if( def != NULL )
+				{
+					spawnClass = def->dict.GetString( "spawnclass" );
+					isDoor = ( idStr::Cmp( spawnClass, "idDoor" ) == 0 );
+				}
+				else
+				{
+					isDoor = ( idStr::Icmpn( classname, "func_door", 9 ) == 0 );
+				}
+				angleIsMoveDir = isDoor && !ent->epairs.FindKey( "movedir" ) && ( def == NULL || !def->dict.FindKey( "movedir" ) );
+			}
+
+			if( !angleIsMoveDir && !ent->epairs.GetMatrix( "rotation", "1 0 0 0 1 0 0 0 1", rot ) )
+			{
+				idAngles angles;
+
+				if( ent->epairs.GetAngles( "angles", "0 0 0", angles ) )
+				{
+					if( angles.pitch != 0.0f || angles.yaw != 0.0f || angles.roll != 0.0f )
+					{
+						rot = angles.ToMat3();
+					}
+					else
+					{
+						rot.Identity();
+					}
+				}
+				else
+				{
+					float angle = ent->epairs.GetFloat( "angle" );
+					if( angle != 0.0f )
+					{
+						rot = idAngles( 0.0f, angle, 0.0f ).ToMat3();
+					}
+					else
+					{
+						rot.Identity();
+					}
+				}
+			}
+
+			idMat4 transform( rot, origin );
+			//transform.Identity();
+
+			const idKeyValue* modelPair = ent->epairs.FindKey( "model" );
+			idStr model = ent->epairs.GetString( "model" );
+
+			// HACK: convert every old .lwo, .ase model to an .obj proxy model so it can be displayed properly in TrenchBroom
+			// this wouldn't be necessary for Doom 3 but it is for the BFG edition
+			idStr ext;
+			model.ExtractFileExtension( ext );
+
+			if( ext.Icmp( "lwo" ) == 0 || ext.Icmp( "ase" ) == 0 || ext.Icmp( "dae" ) == 0 )
+			{
+				model.SetFileExtension( "obj" );
+				model = "_tb/" + model;
+
+				ent->epairs.Set( "proxymodel", model );
+			}
+
+			bool isBrushModel = ( ent->GetNumPrimitives() > 0 ) && ( idStr::Icmp( model.c_str(), name.c_str() ) == 0 );
+			bool isLight = idStr::Icmp( classname, "light" ) == 0;
+
+			// is this oldschool brushes & patches?
+			if( isBrushModel )
+			{
+				if( isLight )
+				{
+					// we need to split this up into several entities
+					// turn this entity into a func_static and create a separate light and func_group entity
+
+					auto lightEnt = new( TAG_SYSTEM ) idMapEntity();
+					entities.Append( lightEnt );
+
+					// don't grab brushes or polys
+					lightEnt->epairs.Copy( ent->epairs );
+
+					// we can expect "light_origin" and "light_rotation" at this point from DoomEdit
+					// replace them with "origin" and "angles"
+					{
+						idAngles angles;
+						idMat3 mat;
+						if( !ent->epairs.GetMatrix( "light_rotation", "1 0 0 0 1 0 0 0 1", mat ) )
+						{
+							if( !ent->epairs.GetMatrix( "rotation", "1 0 0 0 1 0 0 0 1", mat ) )
+							{
+								// RB: light_angles is specific for lights that have been modified by the editLights command
+								// these lights have a static model and are not proper grouped using func_group
+								if( ent->epairs.GetAngles( "light_angles", "0 0 0", angles ) )
+								{
+									angles[ 0 ] = idMath::AngleNormalize360( angles[ 0 ] );
+									angles[ 1 ] = idMath::AngleNormalize360( angles[ 1 ] );
+									angles[ 2 ] = idMath::AngleNormalize360( angles[ 2 ] );
+
+									mat = angles.ToMat3();
+								}
+								// RB: TrenchBroom interop
+								// support "angles" like in Quake 3
+								else if( ent->epairs.GetAngles( "angles", "0 0 0", angles ) )
+								{
+									angles[ 0 ] = idMath::AngleNormalize360( angles[ 0 ] );
+									angles[ 1 ] = idMath::AngleNormalize360( angles[ 1 ] );
+									angles[ 2 ] = idMath::AngleNormalize360( angles[ 2 ] );
+
+									mat = angles.ToMat3();
+								}
+								else
+								{
+									ent->epairs.GetFloat( "angle", "0", angles[ 1 ] );
+									angles[ 0 ] = 0;
+									angles[ 1 ] = idMath::AngleNormalize360( angles[ 1 ] );
+									angles[ 2 ] = 0;
+									mat = angles.ToMat3();
+								}
+							}
+						}
+
+						// fix degenerate identity matrices
+						mat[0].FixDegenerateNormal();
+						mat[1].FixDegenerateNormal();
+						mat[2].FixDegenerateNormal();
+
+						lightEnt->epairs.Delete( "light_rotation" );
+						lightEnt->epairs.Delete( "light_angles" );
+						lightEnt->epairs.Delete( "angle" );
+						lightEnt->epairs.Delete( "model" );
+
+						angles = mat.ToAngles();
+						lightEnt->epairs.SetAngles( "angles", angles );
+
+						idVec3 lightOrigin = ent->epairs.GetVector( "light_origin", "0 0 0" );
+						lightEnt->epairs.SetVector( "origin", lightOrigin );
+						lightEnt->epairs.Delete( "light_origin" );
+
+						lightEnt->epairs.SetInt( "_tb_group", tbGroupID );
+					}
+
+					// turn this entity into a func_static and give it a new unique name
+					ent->epairs.Set( "classname", "func_static" );
+					idStr uniqueName = GetUniqueEntityName( "light_model" );
+
+					ent->epairs.Set( "name", uniqueName );
+					ent->epairs.Set( "model", uniqueName );
+
+					// link idLight to func_static entity for syncing color/broken model using new modelTarget key
+					lightEnt->epairs.Set( "modelTarget", uniqueName );
+					ent->epairs.SetInt( "_tb_group", tbGroupID );
+
+					// strip any light specific data
+					ent->epairs.Delete( "light_origin" );
+					ent->epairs.Delete( "light_rotation" );
+					ent->epairs.Delete( "light_radius" );
+					ent->epairs.Delete( "light_center" );
+					ent->epairs.Delete( "angles" );
+					ent->epairs.Delete( "angle" );
+					ent->epairs.Delete( "noshadows" );
+					ent->epairs.Delete( "nodiffuse" );
+					ent->epairs.Delete( "nospecular" );
+					ent->epairs.Delete( "falloff" );
+					ent->epairs.Delete( "texture" );
+
+					// add group entity
+					auto groupEnt = new( TAG_SYSTEM ) idMapEntity();
+					entities.Append( groupEnt );
+
+					groupEnt->epairs.Set( "classname", "func_group" );
+					uniqueName = GetUniqueEntityName( "light_group" );
+					groupEnt->epairs.Set( "name", uniqueName );
+					groupEnt->epairs.Set( "_tb_name", uniqueName );
+					groupEnt->epairs.Set( "_tb_type", "_tb_group" );
+					groupEnt->epairs.SetInt( "_tb_id", tbGroupID );
+
+					tbGroupID++;
+				}
+
+				if( angleIsMoveDir )
+				{
+					// keep the direction verbatim so the -1 (up) and -2 (down) codes survive; Set shares the
+					// pooled value string of "angle", so it must come before Delete( "angle" ) below
+					const char* moveDir;
+					if( ent->epairs.GetString( "angle", "", &moveDir ) )
+					{
+						ent->epairs.Set( "movedir", moveDir );
+					}
+				}
+
+				// brush entities never carry orientation keys: a rotation is baked into the primitives below
+				ent->epairs.Delete( "rotation" );
+				ent->epairs.Delete( "angles" );
+				ent->epairs.Delete( "angle" );
+
+				bool removedOrigin = false;
+				if( !transform.IsIdentity() ) //&& !isLight )
+				{
+					ent->epairs.Delete( "origin" );
+
+					removedOrigin = true;
+				}
+
+				// bake the rotation the engine applies at spawn: it turns the primitives about
+				// the entity origin, which a Valve 220 origin brush moves to originOffset
+				bool bakeRotation = !rot.IsIdentity();
+				idVec3 pivot = ent->originOffset;
+				idVec3 mapPivot = pivot + origin;
+
+				if( bakeRotation )
+				{
+					// these movers run their motion in the entity frame (idPendulum swings in roll on top of the axis,
+					// idRotater spins about x_axis / y_axis, scripted rotateTo / rotateOnce take absolute angles),
+					// so with the rotation baked and the axis left identity they move about world axes
+					static const char* const entityFrameMovers[] = { "idMover", "idElevator", "idMover_Periodic", "idPendulum", "idRotater", "idBobber", "idRiser", NULL };
+					for( int m = 0; entityFrameMovers[m] != NULL; m++ )
+					{
+						if( idStr::Cmp( spawnClass, entityFrameMovers[m] ) == 0 )
+						{
+							common->Warning( "ConvertToValve220Format: %s '%s' (%s) had its rotation ( %s ) baked into its primitives; its motion now runs about world axes, check it", classname.c_str(), name.c_str(), spawnClass, rot.ToAngles().ToString() );
+							break;
+						}
+					}
+				}
+
+				// convert brushes
+				for( int i = 0; i < ent->GetNumPrimitives(); i++ )
+				{
+					idMapPrimitive*	mapPrim;
+
+					mapPrim = ent->GetPrimitive( i );
+					if( mapPrim->GetType() == idMapPrimitive::TYPE_BRUSH )
+					{
+						idMapBrush* brushPrim = static_cast<idMapBrush*>( mapPrim );
+						for( int s = 0; s < brushPrim->GetNumSides(); s++ )
+						{
+							idMapBrushSide* side = brushPrim->GetSide( s );
+
+							// converts the projection in entity space and only translates; Valve 220 sides come back
+							// untouched from it, but they are rotated below like the rest
+							side->ConvertToValve220Format( transform, textureCollections );
+
+							if( bakeRotation )
+							{
+								// the plane is in entity space, the plane points and the texture are in map space
+								side->SetPlane( side->GetPlane().Rotate( pivot, rot ) );
+
+								for( int k = 0; k < 3; k++ )
+								{
+									side->planepts[k] = ( side->planepts[k] - mapPivot ) * rot + mapPivot;
+								}
+								side->ClearPlanePointsDouble();	//puncho - Phase 2C P2.4: the points turned in float are the side's points
+
+								// turn the texture with the face and shift it so it stays attached
+								for( int k = 0; k < 2; k++ )
+								{
+									idVec3 texAxis = side->texValve[k].ToVec3();
+									idVec3 rotatedAxis = texAxis * rot;
+
+									// drop the float noise of the turn ( 1e-8 instead of 0, and -0 ) before it is written
+									for( int c = 0; c < 3; c++ )
+									{
+										if( idMath::Fabs( rotatedAxis[c] ) < 1e-6f )
+										{
+											rotatedAxis[c] = 0.0f;
+										}
+									}
+
+									side->texValve[k][3] += ( mapPivot * texAxis - mapPivot * rotatedAxis ) / side->texScale[k];
+									side->texValve[k].ToVec3() = rotatedAxis;
+								}
+							}
+						}
+
+						// RB: this shouldn't necessary but the initial plane definitions are at the border of the max world size
+						// so with this function we get sane values that are within the brush boundaries
+						if( recalcPlanePoints )
+						{
+							brushPrim->SetPlanePointsFromWindings( transform.GetTranslation(), j, i );
+						}
+					}
+					else if( mapPrim->GetType() == idMapPrimitive::TYPE_PATCH )
+					{
+						idMapPatch* patch = static_cast<idMapPatch*>( mapPrim );
+
+						// idMapEntity::Write adds back only the "origin" key, so bake it like the brush plane points
+						if( removedOrigin )
+						{
+							for( int v = 0; v < patch->GetWidth() * patch->GetHeight(); v++ )
+							{
+								idVec3& xyz = ( *patch )[v].xyz;
+								if( bakeRotation )
+								{
+									xyz = ( xyz - pivot ) * rot + pivot;
+								}
+								xyz += origin;
+							}
+						}
+
+						idMapFile::AddMaterialToCollection( patch->GetMaterial(), textureCollections );
+					}
+				}
+
+				// add origin brush as a replacement for the removed "origin" key
+				if( removedOrigin && ( origin != vec3_origin ) )
+				{
+					idMapBrush* originBrush = idMapBrush::MakeOriginBrush( origin, vec3_one );
+					ent->AddPrimitive( originBrush );
+
+					//ent->CalculateBrushOrigin();
+					ent->originOffset = origin;
+				}
+
+				// collect some statistics
+
+				const idKeyValue* kv = classTypeOverview.FindKey( classname );
+				if( kv && kv->GetValue().Length() )
+				{
+					if( idStr::Icmp( kv->GetValue().c_str(), "PointClass" ) == 0 && idStr::Icmp( kv->GetValue().c_str(), "Mixed" ) != 0 )
+					{
+						classTypeOverview.Set( classname, "Mixed" );
+					}
+				}
+				else
+				{
+					classTypeOverview.Set( classname, "BrushClass" );
+				}
+			}
+			else
+			{
+				// just a regular entity
+
+				// TrenchBroom doesn't allow models for SolidClasses so use helper classes instead
+				if( idStr::Icmp( classname, "func_static" ) == 0 && idStr::Icmp( model.c_str(), classname.c_str() ) != 0 )
+				{
+					ent->epairs.Set( "classname", "misc_model" );
+				}
+				else if( idStr::Icmp( classname, "func_bobbing" ) == 0 && idStr::Icmp( model.c_str(), classname.c_str() ) != 0 )
+				{
+					ent->epairs.Set( "classname", "func_bobbing_model" );
+				}
+				else if( idStr::Icmp( classname, "func_door" ) == 0 && idStr::Icmp( model.c_str(), classname.c_str() ) != 0 )
+				{
+					ent->epairs.Set( "classname", "func_door_model" );
+				}
+				else if( idStr::Icmp( classname, "func_elevator" ) == 0 && idStr::Icmp( model.c_str(), classname.c_str() ) != 0 )
+				{
+					ent->epairs.Set( "classname", "func_elevator_model" );
+				}
+				else if( idStr::Icmp( classname, "func_mover" ) == 0 && idStr::Icmp( model.c_str(), classname.c_str() ) != 0 )
+				{
+					ent->epairs.Set( "classname", "func_mover_amodel" );
+				}
+				else if( idStr::Icmp( classname, "func_rotating" ) == 0 && idStr::Icmp( model.c_str(), classname.c_str() ) != 0 )
+				{
+					ent->epairs.Set( "classname", "func_rotating_model" );
+				}
+				else if( idStr::Icmp( classname, "func_plat" ) == 0 && idStr::Icmp( model.c_str(), classname.c_str() ) != 0 )
+				{
+					ent->epairs.Set( "classname", "func_plat_model" );
+				}
+
+				// replace "rotation" with angles because it is not supported by TrenchBroom
+				if( ent->epairs.FindKey( "rotation" ) )
+				{
+					ent->epairs.Delete( "rotation" );
+
+					idAngles angles = rot.ToAngles();
+					ent->epairs.SetAngles( "angles", angles );
+				}
+
+				const idKeyValue* kv = classTypeOverview.FindKey( classname );
+				if( kv && kv->GetValue().Length() )
+				{
+					if( idStr::Icmp( kv->GetValue().c_str(), "BrushClass" ) == 0 && idStr::Icmp( kv->GetValue().c_str(), "Mixed" ) != 0 )
+					{
+						classTypeOverview.Set( classname, "Mixed" );
+					}
+				}
+				else
+				{
+					classTypeOverview.Set( classname, "PointClass" );
+				}
+			}
+		}
+	}
+
+	idMapEntity* worldspawn = GetEntity( 0 );
+	if( worldspawn )
+	{
+		//worldspawn->epairs.Set( "_tb_textures", "textures/common;textures/editor;textures/decals;textures/decals2" );
+
+		idStr list;
+		for( int i = 0; i < textureCollections.Num(); i++ )
+		{
+			list += textureCollections[ i ];
+
+			if( i != ( textureCollections.Num() - 1 ) )
+			{
+				list += ";";
+			}
+		}
+
+		worldspawn->epairs.Set( "_tb_textures", list );
+		worldspawn->epairs.Set( "_tb_def", "builtin:DOOM-3-all.fgd" );
+	}
+
+	int n = classTypeOverview.GetNumKeyVals();
+
+	idLib::Printf( "BrushClasses:\n" );
+	for( int i = 0; i < n; i++ )
+	{
+		const idKeyValue* kv = classTypeOverview.GetKeyVal( i );
+
+		if( kv->GetValue() == "BrushClass" )
+		{
+			idLib::Printf( "'%s'\n", kv->GetKey().c_str() );
+		}
+	}
+
+	idLib::Printf( "\nPointClasses:\n" );
+	for( int i = 0; i < n; i++ )
+	{
+		const idKeyValue* kv = classTypeOverview.GetKeyVal( i );
+
+		if( kv->GetValue() == "PointClass" )
+		{
+			idLib::Printf( "'%s'\n", kv->GetKey().c_str() );
+		}
+	}
+
+	idLib::Printf( "\nMixedClasses:\n" );
+	for( int i = 0; i < n; i++ )
+	{
+		const idKeyValue* kv = classTypeOverview.GetKeyVal( i );
+
+		if( kv->GetValue() == "Mixed" )
+		{
+			idLib::Printf( "'%s'\n", kv->GetKey().c_str() );
+		}
+	}
+
+	return true;
+}
+
+void idMapFile::ClassifyEntitiesForTrenchBroom( idDict& classTypeOverview )
+{
+	int count = GetNumEntities();
+	for( int j = 0; j < count; j++ )
+	{
+		idMapEntity* ent = GetEntity( j );
+		if( ent )
+		{
+			idStr classname = ent->epairs.GetString( "classname" );
+			idStr name = ent->epairs.GetString( "name" );
+
+			const idKeyValue* modelPair = ent->epairs.FindKey( "model" );
+			idStr model = ent->epairs.GetString( "model" );
+
+			bool isBrushModel = ( ent->GetNumPrimitives() > 0 ) && ( idStr::Icmp( model.c_str(), name.c_str() ) == 0 );
+
+			// is this oldschool brushes & patches?
+			if( isBrushModel )
+			{
+				const idKeyValue* kv = classTypeOverview.FindKey( classname );
+				if( kv && kv->GetValue().Length() )
+				{
+					if( idStr::Icmp( kv->GetValue().c_str(), "PointClass" ) == 0 && idStr::Icmp( kv->GetValue().c_str(), "Mixed" ) != 0 )
+					{
+						classTypeOverview.Set( classname, "Mixed" );
+					}
+				}
+				else
+				{
+					classTypeOverview.Set( classname, "BrushClass" );
+				}
+			}
+			else
+			{
+				const idKeyValue* kv = classTypeOverview.FindKey( classname );
+				if( kv && kv->GetValue().Length() )
+				{
+					if( idStr::Icmp( kv->GetValue().c_str(), "BrushClass" ) == 0 && idStr::Icmp( kv->GetValue().c_str(), "Mixed" ) != 0 )
+					{
+						classTypeOverview.Set( classname, "Mixed" );
+					}
+				}
+				else
+				{
+					classTypeOverview.Set( classname, "PointClass" );
+				}
+			}
+		}
+	}
+}
+
+bool idMapFile::ConvertQuakeToDoom()
+{
+	idStrList textureCollections;
+
+	int count = GetNumEntities();
+	for( int j = 0; j < count; j++ )
+	{
+		idMapEntity* ent = GetEntity( j );
+		if( ent )
+		{
+			bool isWorldspawn = j == 0;
+
+			if( !isWorldspawn )
+			{
+				idStr classname = ent->epairs.GetString( "classname" );
+
+				const idKeyValue* targetnamePair = ent->epairs.FindKey( "targetname" );
+				if( targetnamePair )
+				{
+					ent->epairs.Set( "name", targetnamePair->GetValue() );
+					ent->epairs.Delete( "targetname" );
+				}
+
+				const idKeyValue* namePair = ent->epairs.FindKey( "name" );
+				if( !namePair )
+				{
+					idStr uniqueName = GetUniqueEntityName( classname );
+
+					ent->epairs.Set( "name", uniqueName );
+				}
+				else
+				{
+					// is there a name clash with another entity?
+					bool clash = false;
+
+					for( int i = 1; i < count; i++ )
+					{
+						if( i == j )
+						{
+							continue;
+						}
+
+						idMapEntity* otherEnt = GetEntity( i );
+
+						const idKeyValue* otherNamePair = otherEnt->epairs.FindKey( "name" );
+						if( otherNamePair && !otherNamePair->GetValue().IsEmpty() && idStr::Cmp( namePair->GetValue(), otherNamePair->GetValue() ) == 0 )
+						{
+							// both entities have the same name, give this one a new name
+							idStr uniqueName = GetUniqueEntityName( classname );
+
+							ent->epairs.Set( "name", uniqueName );
+							break;
+						}
+					}
+				}
+
+				if( idStr::Icmp( classname, "func_wall" ) == 0 )
+				{
+					ent->epairs.Set( "classname", "func_static" );
+				}
+
+				if( idStr::Icmp( classname, "func_detail" ) == 0 )
+				{
+					ent->epairs.Set( "classname", "func_static" );
+				}
+
+				// fix light color range
+				if( idStr::Icmp( classname, "light" ) == 0 )
+				{
+					idVec3		color;
+					ent->epairs.GetVector( "_color", "1 1 1", color );
+
+					if( color.x > 1 || color.y > 1 || color.z > 1 )
+					{
+						color.x *= 1.0f / 255;
+						color.y *= 1.0f / 255;
+						color.z *= 1.0f / 255;
+
+						ent->epairs.SetVector( "_color", color );
+					}
+				}
+			}
+
+			if( ent->GetNumPrimitives() > 0 )
+			{
+				if( !isWorldspawn )
+				{
+					const idKeyValue* namePair = ent->epairs.FindKey( "name" );
+					ent->epairs.Set( "model", namePair->GetValue() );
+				}
+
+				// map Wad brushes names to proper Doom 3 compatible material names
+				for( int i = 0; i < ent->GetNumPrimitives(); i++ )
+				{
+					idMapPrimitive*	mapPrim;
+
+					mapPrim = ent->GetPrimitive( i );
+					if( mapPrim->GetType() == idMapPrimitive::TYPE_BRUSH )
+					{
+						idMapBrush* brushPrim = static_cast<idMapBrush*>( mapPrim );
+						for( int s = 0; s < brushPrim->GetNumSides(); s++ )
+						{
+							idMapBrushSide* side = brushPrim->GetSide( s );
+							idStr matName;
+							WadTextureToMaterial( side->GetMaterial(), matName );
+							side->SetMaterial( matName );
+
+							idMapFile::AddMaterialToCollection( side->GetMaterial(), textureCollections );
+						}
+					}
+					else if( mapPrim->GetType() == idMapPrimitive::TYPE_PATCH )
+					{
+						idMapPatch* patch = static_cast<idMapPatch*>( mapPrim );
+						idMapFile::AddMaterialToCollection( patch->GetMaterial(), textureCollections );
+					}
+				}
+			}
+		}
+	}
+
+	idMapEntity* worldspawn = GetEntity( 0 );
+	if( worldspawn )
+	{
+#if 1
+		worldspawn->epairs.Set( "_tb_textures", "textures/common;textures/editor;textures/id1" );
+#else
+		TODO
+
+		idStr list;
+		for( int i = 0; i < textureCollections.Num(); i++ )
+		{
+			list += textureCollections[ i ];
+
+			if( i != ( textureCollections.Num() - 1 ) )
+			{
+				list += ";";
+			}
+		}
+
+		worldspawn->epairs.Set( "_tb_textures", list );
+#endif
+		worldspawn->epairs.Set( "_tb_def", "builtin:DOOM-3-slim.fgd" );
+	}
+
+	return true;
+}
+
+void idMapFile::FixDuplicatedNamesInGroupInstances()
+{
+	int count = GetNumEntities();
+	for( int j = 1; j < count; j++ )
+	{
+		idMapEntity* ent = GetEntity( j );
+		if( ent )
+		{
+			idStr classname = ent->epairs.GetString( "classname" );
+
+			// only fix names in linked group lists
+			const idKeyValue* groupPair = ent->epairs.FindKey( "_tb_group" );
+			if( !groupPair )
+			{
+				continue;
+			}
+
+			const idKeyValue* namePair = ent->epairs.FindKey( "name" );
+			if( !namePair )
+			{
+				idStr uniqueName = GetUniqueEntityName( classname );
+
+				ent->epairs.Set( "name", uniqueName );
+			}
+			else
+			{
+				// is there a name clash with another entity?
+				bool clash = false;
+
+				for( int i = 1; i < count; i++ )
+				{
+					if( i == j )
+					{
+						continue;
+					}
+
+					idMapEntity* otherEnt = GetEntity( i );
+
+					const idKeyValue* otherNamePair = otherEnt->epairs.FindKey( "name" );
+					if( otherNamePair && !otherNamePair->GetValue().IsEmpty() && idStr::Cmp( namePair->GetValue(), otherNamePair->GetValue() ) == 0 )
+					{
+						// both entities have the same name, give this one a new name
+						idStr uniqueName = GetUniqueEntityName( classname );
+
+						ent->epairs.Set( "name", uniqueName );
+
+						if( ent->GetNumPrimitives() > 0 )
+						{
+							ent->epairs.Set( "model", uniqueName );
+						}
+						break;
+					}
+				}
+			}
+
+			// fix light color range
+			if( idStr::Icmp( classname, "light" ) == 0 )
+			{
+				idVec3		color;
+				ent->epairs.GetVector( "_color", "1 1 1", color );
+
+				if( color.x > 1 || color.y > 1 || color.z > 1 )
+				{
+					color.x *= 1.0f / 255;
+					color.y *= 1.0f / 255;
+					color.z *= 1.0f / 255;
+
+					ent->epairs.SetVector( "_color", color );
+				}
+			}
+		}
+	}
+}
+
+void idMapFile::AddMaterialToCollection( const char* material, idStrList& textureCollections )
+{
+	idStr withoutPath = material;
+	withoutPath.StripPath();
+
+	idStr textureCollection = material;
+	textureCollection.StripTrailingOnce( "/" + withoutPath );
+
+	textureCollections.AddUnique( textureCollection );
+}
+
+#include "MapFile_quaketex.h"
+
+void idMapFile::WadTextureToMaterial( const char* material, idStr& matName )
+{
+	for( int i = 0 ; i < numTextureConvertNames ; i++ )
+	{
+		if( !idStr::Icmp( material, textureConvertNames[i].quakeName ) )
+		{
+			matName = textureConvertNames[i].doomName;
+			return;
+		}
+	}
+
+	matName = material;
+}
+

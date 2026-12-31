@@ -492,4 +492,43 @@ private:	// debug
 void AASObstacleTest_Command_f( const idCmdArgs& args );
 #endif
 
+
+#define CACHETYPE_AREA				1
+#define CACHETYPE_PORTAL			2
+
+// Shared routing CVars (aas_runtimeFixes defined in AASFile_sample.cpp; others in AAS_routing.cpp)
+extern idCVar aas_runtimeFixes;
+extern idCVar aas_saturateTravelTime;
+extern idCVar aas_unreachableReject;
+extern idCVar aas_unreachableRejectVerify;
+
+// Process-monotonic revision counters (defined in AAS_obstacles.cpp)
+uint32 AAS_NextGlobalAreaStateRev();
+uint32 AAS_NextGlobalPortalGraphRev();
+
+/*
+============
+idAASLocal::ClusterAreaNum
+============
+*/
+ID_INLINE int idAASLocal::ClusterAreaNum( int clusterNum, int areaNum ) const
+{
+	int side, areaCluster;
+
+	areaCluster = file->GetArea( areaNum ).cluster;
+	if( areaCluster > 0 )
+	{
+		return file->GetArea( areaNum ).clusterAreaNum;
+	}
+	else
+	{
+		if( -areaCluster >= file->GetNumPortals() )
+		{
+			return 0;
+		}
+		side = file->GetPortal( -areaCluster ).clusters[0] != clusterNum;
+		return file->GetPortal( -areaCluster ).clusterAreaNum[side];
+	}
+}
+
 #endif /* !__AAS_LOCAL_H__ */

@@ -51,4 +51,20 @@ extern idCVar com_forceGenericSIMD;
 extern idCVar net_refuseMapWithPeers;
 extern idCVar net_maxSkipReplicatedStatics;
 
+struct obs2DOBB_t
+{
+	idVec2	center;
+	idVec2	axisX;
+	idVec2	axisY;
+	idVec2	halfExtents;
+	float	zMin;
+	float	zMax;
+	float	radius;
+};
+
+bool	Game_ObsExtract2DOBB( const idBounds& localBounds, const idVec3& origin, const idMat3& axis, obs2DOBB_t& out );
+#if !defined( ID_RETAIL )
+void	Game_ObsTest_Reset();
+#endif
+
 #endif /* !__GAME_LOCAL_PRIV_H__ */

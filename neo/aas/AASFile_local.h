@@ -126,4 +126,32 @@ private:
 	bool						reachesNormalized;
 };
 
+
+extern idCVar aas_runtimeFixes;
+
+static ID_INLINE bool AASFile_IsValidBinaryFloat( float v )
+{
+	return !IEEE_FLT_IS_INF_NAN( v ) && idMath::Fabs( v ) < 4294967296.0f;
+}
+
+uint64 AASFile_ComputeContentHash64(
+	unsigned int crc,
+	const idAASSettings& settings,
+	const idPlaneSet& planeList,
+	const idList<aasVertex_t, TAG_AAS>& vertices,
+	const idList<aasEdge_t, TAG_AAS>& edges,
+	const idList<aasIndex_t, TAG_AAS>& edgeIndex,
+	const idList<aasFace_t, TAG_AAS>& faces,
+	const idList<aasIndex_t, TAG_AAS>& faceIndex,
+	const idList<aasArea_t, TAG_AAS>& areas,
+	const idList<aasNode_t, TAG_AAS>& nodes,
+	const idList<aasPortal_t, TAG_AAS>& portals,
+	const idList<aasIndex_t, TAG_AAS>& portalIndex,
+	const idList<aasCluster_t, TAG_AAS>& clusters,
+	bool hasFlatReach,
+	const idList<uint32, TAG_AAS>& areaReachOffset,
+	const idList<aasReachHot_t, TAG_AAS>& reachHot,
+	const idList<aasReachCold_t, TAG_AAS>& reachCold,
+	const idAASFileLocal* self );
+
 #endif /* !__AASFILELOCAL_H__ */

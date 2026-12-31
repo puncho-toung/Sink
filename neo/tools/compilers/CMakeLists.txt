@@ -104,6 +104,7 @@ set(MC_RENDERER_INCLUDES
 	../../renderer/Model_ma.h
 	../../renderer/Model_obj.h
 	../../renderer/ProcCooker.h
+	../../renderer/tr_trisurf_local.h
 	)
 set(MC_RENDERER_SOURCES
 	../../renderer/BinaryImage.cpp
@@ -130,8 +131,10 @@ set(MC_RENDERER_SOURCES
 	../../renderer/Material_parse_keywords.cpp
 	../../renderer/Material_finalize.cpp
 	../../renderer/tr_trisurf.cpp
+	../../renderer/tr_trisurf_staging.cpp
 	#../../renderer/VertexCache.cpp
 	../../renderer/ModelManager.cpp
+	../../renderer/ModelManager_import.cpp
 	../../renderer/Model.cpp
 	../../renderer/Model_convert.cpp
 	../../renderer/Model_gltf.cpp

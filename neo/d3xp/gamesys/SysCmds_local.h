@@ -94,7 +94,6 @@ void Cmd_CMSelfTest_f( const idCmdArgs& args );
 void Cmd_ClipSelfTest_f( const idCmdArgs& args );
 void Cmd_ClipTraceTest_f( const idCmdArgs& args );
 void Cmd_ClipSectorTest_f( const idCmdArgs& args );
-void Cmd_PoseCacheTest_f( const idCmdArgs& args );
 #endif
 void Cmd_ClipCensus_f( const idCmdArgs& args );
 void Cmd_CheckPVSAreas_f( const idCmdArgs& args );
@@ -116,17 +115,35 @@ void Cmd_TransitionTest_f( const idCmdArgs& args );
 void Cmd_ListEvents_f( const idCmdArgs& args );
 void Cmd_EventStorm_f( const idCmdArgs& args );
 void Cmd_EventChain_f( const idCmdArgs& args );
-void AASStaticPropTest_Command_f( const idCmdArgs& args );
+#endif
+
+// SysCmds_tests_aas.cpp
+void Cmd_AASDumpText_f( const idCmdArgs& args );
+void Cmd_AASVerifyBinary_f( const idCmdArgs& args );
+#if !defined( ID_RETAIL )
+void Cmd_AASBinaryTest_f( const idCmdArgs& args );
+void AASToolkitTest_Command_f( const idCmdArgs& args );
+void Cmd_ClipParallelTest_f( const idCmdArgs& args );
+void Cmd_PoseCacheTest_f( const idCmdArgs& args );
 void Cmd_AASSunkJoltObsTest_f( const idCmdArgs& args );
 #endif
+
+// SysCmds_tests_physics.cpp
 void Cmd_SJScaleTest_f( const idCmdArgs& args );
 void Cmd_SJWeaponImpulseTest_f( const idCmdArgs& args );
 void Cmd_SJRagdollTest_f( const idCmdArgs& args );
 void Cmd_SJDestructTest_f( const idCmdArgs& args );
+void Cmd_AISpawnHorde_f( const idCmdArgs& args );
+void Cmd_AD9MemReport_f( const idCmdArgs& args );
+
+// SysCmds_tests_fluid.cpp & FluidGrid_snapshot.cpp
 void Cmd_SJFluidStats_f( const idCmdArgs& args );
 void Cmd_SJFluidTest_f( const idCmdArgs& args );
 void Cmd_SJContainerTest_f( const idCmdArgs& args );
-void Cmd_AISpawnHorde_f( const idCmdArgs& args );
-void Cmd_AD9MemReport_f( const idCmdArgs& args );
+
+// Game_local_obstacles_tests.cpp
+#if !defined( ID_RETAIL )
+void AASStaticPropTest_Command_f( const idCmdArgs& args );
+#endif
 
 #endif /* !__SYSCMDS_LOCAL_H__ */

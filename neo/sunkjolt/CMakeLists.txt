@@ -28,7 +28,7 @@ else()
 endif()
 include("${PHYSICS_REPO_ROOT}/Jolt/Jolt.cmake")
 target_sources(Jolt PRIVATE SJ_Lcp.cpp SJ_Lcp.h)
-add_library(sunkjolt STATIC SJ_Collider.h SJ_Colliders.h SJ_Colliders.cpp SJ_Rigids.cpp SJ_Ragdoll.h SJ_Ragdoll.cpp SJ_Trace.h SJ_TraceShape.h SJ_TraceShape.cpp
+add_library(sunkjolt STATIC SJ_Collider.h SJ_Colliders.h SJ_Colliders.cpp SJ_Rigids_local.h SJ_Rigids.cpp SJ_Rigids_state.cpp SJ_Ragdoll.h SJ_Ragdoll.cpp SJ_Trace.h SJ_TraceShape.h SJ_TraceShape.cpp
 	SJ_Map.cpp SJ_Map.h SJ_WorldMesh.cpp SJ_WorldMesh.h SJ_Seams.inl SJ_RoundedSeams.inl SJ_Sheets.inl SJ_Runtime.cpp SJ_Runtime.h SJ_Probe.h SJ_Lcp.h)
 target_link_libraries(sunkjolt PRIVATE Jolt::Jolt)
 target_compile_features(sunkjolt PRIVATE cxx_std_17)

@@ -803,7 +803,9 @@ set(GAMED3XP_INCLUDES
 	d3xp/AimAssist.h
 	d3xp/BrittleFracture.h
 	d3xp/Camera.h
+	d3xp/Camera_local.h
 	d3xp/Destructible.h
+	d3xp/Destructible_local.h
 	d3xp/DynamicBounce.h
 	d3xp/Entity.h
 	d3xp/Entity_local.h
@@ -812,11 +814,14 @@ set(GAMED3XP_INCLUDES
 	d3xp/EnvironmentProbe.h
 	d3xp/FluidAperture.h
 	d3xp/FluidContainer.h
+	d3xp/FluidContainer_local.h
 	d3xp/FluidEntities.h
 	d3xp/FluidGrid.h
+	d3xp/FluidGrid_local.h
 	d3xp/FluidReactions.h
 	d3xp/FluidSystem.h
 	d3xp/FluidVisuals.h
+	d3xp/FluidVisuals_local.h
 	d3xp/Fx.h
 	d3xp/Game.h
 	d3xp/GameEdit.h
@@ -841,6 +846,7 @@ set(GAMED3XP_INCLUDES
 	d3xp/PlayerView.h
 	d3xp/PredictedValue.h
 	d3xp/Projectile.h
+	d3xp/Projectile_local.h
 	d3xp/Pvs.h
 	d3xp/SecurityCamera.h
 	d3xp/SmokeParticles.h
@@ -855,13 +861,16 @@ set(GAMED3XP_INCLUDES
 set(GAMED3XP_SOURCES
 	d3xp/Achievements.cpp
 	d3xp/Actor.cpp
+	d3xp/Actor_events.cpp
 	d3xp/AF.cpp
 	d3xp/AFEntity.cpp
 	d3xp/AFEntity_vehicles.cpp
 	d3xp/AimAssist.cpp
 	d3xp/BrittleFracture.cpp
 	d3xp/Camera.cpp
+	d3xp/Camera_gltf.cpp
 	d3xp/Destructible.cpp
+	d3xp/Destructible_break.cpp
 	d3xp/DynamicBounce.cpp
 	d3xp/Entity.cpp
 	d3xp/Entity_physics.cpp
@@ -871,10 +880,17 @@ set(GAMED3XP_SOURCES
 	d3xp/EnvironmentProbe.cpp
 	d3xp/FluidAperture.cpp
 	d3xp/FluidContainer.cpp
+	d3xp/FluidContainer_world.cpp
 	d3xp/FluidEntities.cpp
 	d3xp/FluidGrid.cpp
+	d3xp/FluidGrid_step.cpp
+	d3xp/FluidGrid_bodies.cpp
+	d3xp/FluidGrid_snapshot.cpp
+	d3xp/FluidGrid_tests.cpp
 	d3xp/FluidReactions.cpp
 	d3xp/FluidVisuals.cpp
+	d3xp/FluidVisuals_mesh.cpp
+	d3xp/FluidVisuals_fx.cpp
 	d3xp/Fx.cpp
 	d3xp/GameEdit.cpp
 	d3xp/GameSpawnVerify.cpp
@@ -884,6 +900,8 @@ set(GAMED3XP_SOURCES
 	d3xp/Game_local_frame.cpp
 	d3xp/Game_local_spawn.cpp
 	d3xp/Game_local_world.cpp
+	d3xp/Game_local_obstacles.cpp
+	d3xp/Game_local_obstacles_tests.cpp
 	d3xp/Game_transition.cpp
 	d3xp/Game_interest.cpp
 	d3xp/Game_network.cpp
@@ -893,6 +911,8 @@ set(GAMED3XP_SOURCES
 	d3xp/Leaderboards.cpp
 	d3xp/Light.cpp
 	d3xp/Misc.cpp
+	d3xp/Misc_static.cpp
+	d3xp/Misc_effects.cpp
 	d3xp/MediaVolumeEntity.cpp	# TRACK M ( WP-B1 )
 	d3xp/FxVolumeEntity.cpp		# WP-SPRITE-FX ( Stage 4 )
 	d3xp/FuncCloth.cpp			# GX1-2: brush-authored GPU cloth panel
@@ -911,6 +931,7 @@ set(GAMED3XP_SOURCES
 	d3xp/PlayerView.cpp
 	d3xp/precompiled.cpp
 	d3xp/Projectile.cpp
+	d3xp/Projectile_types.cpp
 	d3xp/Pvs.cpp
 	d3xp/SecurityCamera.cpp
 	d3xp/SmokeParticles.cpp
@@ -949,6 +970,9 @@ set(GAMED3XP_GAMESYS_SOURCES
 	d3xp/gamesys/SysCmds.cpp
 	d3xp/gamesys/SysCmds_tools.cpp
 	d3xp/gamesys/SysCmds_tests.cpp
+	d3xp/gamesys/SysCmds_tests_aas.cpp
+	d3xp/gamesys/SysCmds_tests_physics.cpp
+	d3xp/gamesys/SysCmds_tests_fluid.cpp
 	d3xp/gamesys/SysCvar.cpp
 	#d3xp/gamesys/TypeInfo.cpp
 	)

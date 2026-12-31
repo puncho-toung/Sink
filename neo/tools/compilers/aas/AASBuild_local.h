@@ -225,4 +225,46 @@ void						AASVis_RemoveOverlay( const idStr& aasName );
 // for process-group / job-object router bake cancellation and staged .tmp cleanup.
 void						AASBuild_RegisterCancelHandlers();
 
+
+// Shared RAII staged temp path tracker (out-of-line methods defined in AASBuild.cpp)
+struct aasScopedTmpPath_t
+{
+	idStr	relTmp;
+	int		slot;
+	bool	committed;
+
+	aasScopedTmpPath_t() : slot( -1 ), committed( true ) {}
+	explicit aasScopedTmpPath_t( const idStr& inRelTmp );
+	~aasScopedTmpPath_t();
+	void	Reset( const idStr& inRelTmp );
+	bool	Commit( const char* finalRelPath );
+	void	ReleaseWithoutDelete();
+};
+
+// Dual-target (-DDMAP / gameEdit) entityDef lookup & func_aas_solid filter (defined in AASBuild.cpp)
+const idDict*	AASBuild_FindEntityDefDict( const char* name, bool makeDefault );
+bool			AASBuild_SolidListsType( const idMapEntity* mapEnt, int entityNum, const idStr& type );
+
+// Router bake CVars & staging helpers (defined in AASBuild_router.cpp)
+extern idCVar	aas_routerBake;
+extern idCVar	aas_routerFormatVersion;
+extern idCVar	aas_routerBakeFly;
+
+void	AASBuild_RemoveRouterLists( const char* listsName );
+void	AASBuild_RemoveRouterArtifactsOnly( const idStr& aasName );
+void	AASBuild_RemoveRouterFiles( const idStr& aasName );
+bool	AASBuild_StageProfileForFile(
+	const idStr& aasName,
+	idAASFileLocal* file,
+	int profile,
+	bool bake,
+	bool keepMaps,
+	bool commitOutput,
+	int requestedFmt,
+	aasScopedTmpPath_t& outScopedListsTmp,
+	aasScopedTmpPath_t& outScopedCertTmp,
+	idStr& outFinalListsName,
+	int& outBakedFmt,
+	bool& outDidBake );
+
 #endif /* !__AASBUILD_LOCAL_H__ */
